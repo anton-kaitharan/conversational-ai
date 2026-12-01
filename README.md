@@ -14,13 +14,13 @@ Phase 1 implements local Kokoro TTS. Phase 0 setup is complete. Speech recogniti
 
 ## TTS dependencies and model cache
 
-The Kokoro runtime is isolated as the `tts` extra. It includes Kokoro, SoundFile for WAV output, and SoundDevice for playback, plus their required transitive dependencies. Install only after reviewing the estimated sizes below:
+The Kokoro runtime is isolated as the `tts` extra. The approved dependencies are installed from the checked-in lock file:
 
 ```powershell
 uv sync --extra tts --locked
 ```
 
-uv cache and the virtual environment stay on the E: workspace drive. By default, Kokoro's Hugging Face cache is `<workspace>/.models/huggingface`; `HF_HOME` can override it. Model files are fetched on first use, so complete the model download approval checkpoint before running the CLI.
+The virtual environment, uv cache, temporary directory, and Hugging Face cache are on E:. Kokoro files are under `<workspace>/.models/huggingface` (override with `HF_HOME`). Only the Kokoro checkpoint, config, and the three selected voice packs are present in the snapshot. The runtime works offline after these assets are cached.
 
 ## Run Santa TTS
 
@@ -51,13 +51,31 @@ uv run --no-sync python scripts/santa_tts.py --compare "Your custom text." --voi
 
 The exact comparison dialogue is: “Ho, ho, ho! Merry Christmas! Welcome, my little friend. Tell me, what would you like for Christmas?”
 
+### Phase 1 results
+
+- Approved install: 97 package artifacts, about **233 MB downloaded**; CPU-only PyTorch (`2.15.0+cpu`), Kokoro `0.9.4`, SoundDevice `0.5.2`, SoundFile `0.13.1`. No CUDA runtime was installed.
+- Approved model download: only `kokoro-v1_0.pth` (327.21 MB), `config.json`, and voice packs `am_santa.pt`, `am_michael.pt`, `bm_george.pt` (about 0.52 MB each), in `.models/huggingface`. No other model or spaCy language model was downloaded.
+- All nine voice/speed WAVs are in `artifacts/voice_comparison/`; `comparison_report.json` records the measured metrics. Listen to each WAV and choose the final voice:
+
+| Voice | 0.85x | 1.0x | 1.15x |
+|---|---|---|---|
+| `am_santa` | [Listen](artifacts/voice_comparison/am_santa_speed_0.85.wav) | [Listen](artifacts/voice_comparison/am_santa_speed_1.wav) | [Listen](artifacts/voice_comparison/am_santa_speed_1.15.wav) |
+| `am_michael` | [Listen](artifacts/voice_comparison/am_michael_speed_0.85.wav) | [Listen](artifacts/voice_comparison/am_michael_speed_1.wav) | [Listen](artifacts/voice_comparison/am_michael_speed_1.15.wav) |
+| `bm_george` | [Listen](artifacts/voice_comparison/bm_george_speed_0.85.wav) | [Listen](artifacts/voice_comparison/bm_george_speed_1.wav) | [Listen](artifacts/voice_comparison/bm_george_speed_1.15.wav) |
+
+- Provisional recommendation: `am_santa` at **1.0x**. It is the requested Santa voice and had its best real-time factor among its three tested speeds (1.137). Final choice awaits your listening preference.
+- CPU synthesis for the sample took 7.87–11.34 seconds for 6.63–10.40 seconds of generated speech (RTF 1.076–1.231; lower is faster). Model/pipeline setup took 5.88 seconds for American English and 7.59 seconds after adding the British English pipeline. In the comparison process, post-synthesis working set ranged about 1,022–1,240 MiB; observed process peak was 1,272 MiB. A separate playback run measured 5.62 s setup, 10.41 s synthesis, 7.35 s audio, RTF 1.416, 741 MiB working set afterward, and 1,248 MiB peak. Performance is CPU-bound and not yet real-time.
+- Speaker playback succeeded through Windows SoundDevice/PortAudio device **6, Speakers (Realtek(R) Audio), MME**. The WASAPI endpoint 16 rejects Kokoro's 24 kHz stream rate; use the MME device or select another endpoint accepting 24 kHz. Numeric CLI IDs are parsed as IDs.
+- Misaki's default English POS-model path attempts a separate `en_core_web_sm` download when absent. To honor the approved model set and remain offline, the adapter uses a small rule-based POS fallback with Misaki's lexicon and eSpeak fallback instead; this avoids that extra model download.
+- Verification: 6 unit tests passed; `uv lock --check` and Python byte compilation passed. Real inference and speaker playback were performed on Windows.
+
 ### Download estimate before approval
 
 - Windows CPython 3.11 TTS dependency set: approximately **233 MB compressed across 97 package artifacts**, based on the resolved `uv.lock` and matching wheel sizes; installed size and temporary cache will be larger. Kokoro's transitive requirements include PyTorch and English text/phoneme processing libraries. Linux-only CUDA dependencies in the universal lock are excluded from the Windows install plan.
 - Kokoro model assets required by the requested voices: approximately **329 MB** (327 MB model checkpoint, about 523 kB per voice for three voice packs, and a small config). The full repository is about 363 MB, but all voice files are not downloaded because the adapter requests only the selected voices.
 - Approximate combined download: **562 MB**, plus temporary/cache/install overhead. The 9 generated comparison WAVs will need additional space, typically a few MB depending on the generated durations.
 
-No runtime dependencies or model assets have been downloaded yet. The lock resolves the TTS group but is not an installation.
+This was the pre-approval estimate; the approved install and selected assets have since been downloaded as recorded in “Phase 1 results.”
 
 ## Diagnostics
 

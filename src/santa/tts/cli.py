@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Sequence
 
 from .engine import SynthesisResult
-from .kokoro import KokoroTTSEngine, TTSError, TTSConfig
+from .kokoro import KokoroTTSEngine, TTSError, TTSConfig, _parse_device
 
 DEFAULT_COMPARISON_VOICES = ("am_santa", "am_michael", "bm_george")
 DEFAULT_COMPARISON_SPEEDS = (0.85, 1.0, 1.15)
@@ -142,7 +142,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 text,
                 voice=args.voice,
                 speed=args.speed,
-                output_device=args.device,
+                output_device=_parse_device(args.device),
             )
         if args.output:
             output_path = engine.save_wav(result, args.output)

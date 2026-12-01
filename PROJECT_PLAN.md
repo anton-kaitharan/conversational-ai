@@ -10,7 +10,7 @@
 - Diagnostics work with standard library only and do not alter the host.
 - Model/runtime dependency downloads are not performed without separate size reporting and explicit approval.
 
-## Phase 1 — Local Santa text-to-speech (current)
+## Phase 1 — Local Santa text-to-speech (complete)
 
 **Scope:** implement Kokoro-82M local English TTS with the `am_santa` default voice, configurable voice/speed/output device, reusable model lifetime, sentence-level output, WAV writing, direct playback, latency/resource metrics, CLI, and basic unit tests.
 
@@ -21,7 +21,7 @@
 - CLI reports model load time, synthesis time, audio duration, real-time factor, and process working-set memory.
 - Tests cover segmentation, voice/language reuse, validation, file output, playback routing, and missing-dependency errors.
 - Compare `am_santa`, `am_michael`, `bm_george` at selectable speeds using the sample dialogue.
-- Dependency resolution and model download require size reporting and approval before install/download. Hardware playback and real-voice comparisons remain pending until then.
+- Dependencies and selected model assets were installed/downloaded after size reporting and explicit approval. Real comparisons and Windows speaker playback are complete; measured results are recorded below and in README.
 
 ## Phase 2 — Audio and speech input (not started)
 
@@ -61,9 +61,12 @@ The application coordinates interfaces only. ASR, dialogue, TTS, audio, and robo
 - `santa.tts.kokoro` lazily loads Kokoro on CPU, shares one `KModel` across American/British language pipelines, caches requested voice embeddings, routes WAV output through SoundFile, and routes speaker playback through SoundDevice.
 - `santa.tts.cli` accepts arbitrary text, supports WAV output and sentence-level files, and generates a 3-voice by 3-speed comparison with JSON metrics.
 - The default model cache is `<workspace>/.models/huggingface`; an explicit `HF_HOME` setting is respected.
-- Runtime dependencies are declared under the `tts` optional extra and resolved in `uv.lock`. They have not been installed yet.
+- Runtime dependencies are declared under the `tts` optional extra, locked, and installed in the project `.venv` with CPU-only PyTorch. Model files are cached on E: under `.models/huggingface`.
 - The default comparison speeds are 0.85x, 1.0x, and 1.15x. These are comparison points, not a quality claim.
-- Unit tests use a fake Kokoro backend so they run without model files or audio hardware. A real inference/playback run still needs the approved package/model downloads.
+- Unit tests use a fake Kokoro backend so they run without model files or audio hardware. All 6 tests pass. Real inference generated nine ignored WAV artifacts and a JSON metrics report; real playback succeeded on Windows MME Realtek device 6.
+- Measured CPU RTF for the sample dialogue ranged 1.076–1.231 across comparisons, with 1,022–1,240 MiB post-synthesis working set and 1,272 MiB observed peak. Actual speaker test at `am_santa`/1.0x had RTF 1.416, 741 MiB working set after playback, and 1,248 MiB peak. Not yet real-time on this hardware.
+- Kokoro/Misaki is configured to avoid downloading `en_core_web_sm`: a lightweight fallback tagger is used with Misaki's lexicon and eSpeak fallback. Only the explicitly approved Kokoro checkpoint, config, and three selected voice files are cached.
+- `am_santa` at 1.0x is the provisional recommendation; user listening is required before making the final voice/speed choice.
 
 ## Phase 0 host notes (2026-12-01)
 

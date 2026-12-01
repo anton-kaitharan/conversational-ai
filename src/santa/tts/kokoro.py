@@ -7,9 +7,10 @@ import os
 import re
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from .engine import SpeechChunk, SynthesisMetrics, SynthesisResult
 
@@ -80,13 +81,103 @@ def _working_set_bytes() -> tuple[int | None, int | None]:
 
     counters = ProcessMemoryCountersEx()
     counters.cb = ctypes.sizeof(counters)
-    process = ctypes.windll.kernel32.GetCurrentProcess()
-    ok = ctypes.windll.psapi.GetProcessMemoryInfo(
-        process, ctypes.byref(counters), counters.cb
-    )
+    kernel32 = ctypes.WinDLL("kernel32.dll", use_last_error=True)
+    psapi = ctypes.WinDLL("psapi.dll", use_last_error=True)
+    kernel32.GetCurrentProcess.argtypes = []
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    psapi.GetProcessMemoryInfo.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(ProcessMemoryCountersEx),
+        wintypes.DWORD,
+    ]
+    psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+    process = kernel32.GetCurrentProcess()
+    ok = psapi.GetProcessMemoryInfo(process, ctypes.byref(counters), counters.cb)
     if not ok:
         return None, None
     return int(counters.WorkingSetSize), int(counters.PeakWorkingSetSize)
+
+
+def _fallback_tag(word: str) -> str:
+    """Small rule-based tagger used with Misaki's lexicon when no tagger model is allowed."""
+
+    lower = word.lower()
+    if lower in {"a", "an", "the"}:
+        return "DT"
+    if lower in {"i", "you", "we", "they", "he", "she", "it", "me", "us", "them", "him", "her"}:
+        return "PRP"
+    if lower in {"my", "your", "our", "their", "his", "its"}:
+        return "PRP$"
+    if lower in {"what", "who", "whom"}:
+        return "WP"
+    if lower in {"when", "where", "why", "how"}:
+        return "WRB"
+    if lower in {"and", "or", "but"}:
+        return "CC"
+    if lower == "to":
+        return "TO"
+    if lower in {"in", "on", "at", "for", "from", "with", "of", "by", "as", "into", "over", "under"}:
+        return "IN"
+    if lower in {"will", "would", "can", "could", "shall", "should", "may", "might", "must"}:
+        return "MD"
+    if lower in {"am", "are", "have", "do"}:
+        return "VBP"
+    if lower in {"is", "has", "does"}:
+        return "VBZ"
+    if lower in {"was", "were", "had", "did"}:
+        return "VBD"
+    if lower in {"be", "like", "tell", "welcome", "wish", "want", "love", "hope"}:
+        return "VB"
+    if lower.endswith("ing"):
+        return "VBG"
+    if lower.endswith("ed"):
+        return "VBD"
+    if word in {".", ",", "!", "?", ";", ":"}:
+        return word
+    return ""
+
+
+@contextmanager
+def _misaki_without_pos_model() -> Iterator[None]:
+    """Construct Misaki English G2P without its implicit en_core_web_sm download."""
+
+    try:
+        import spacy
+        from misaki import en
+    except ImportError as exc:
+        raise TTSError("Kokoro's English tokenizer dependencies are unavailable") from exc
+
+    original_init = en.G2P.__init__
+    original_tokenize = en.G2P.tokenize
+
+    def initialize(
+        self: Any,
+        version: str | None = None,
+        trf: bool = False,
+        british: bool = False,
+        fallback: Any = None,
+        unk: str = "❓",
+    ) -> None:
+        self.version = version
+        self.british = british
+        self.nlp = spacy.blank("en")
+        self.lexicon = en.Lexicon(british)
+        self.fallback = fallback if fallback else None
+        self.unk = unk
+
+    def tokenize(self: Any, text: str, tokens: Any, features: Any) -> Any:
+        result = original_tokenize(self, text, tokens, features)
+        for token in result:
+            token.tag = _fallback_tag(token.text)
+        return result
+
+    en.G2P.__init__ = initialize
+    en.G2P.tokenize = tokenize
+    try:
+        yield
+    finally:
+        en.G2P.__init__ = original_init
+        en.G2P.tokenize = original_tokenize
 
 
 class KokoroTTSEngine:
@@ -153,7 +244,12 @@ class KokoroTTSEngine:
                 "with `uv sync --extra tts` after approving its download size."
             ) from exc
         self._model_factory = self._model_factory or KModel
-        self._pipeline_factory = self._pipeline_factory or KPipeline
+        if self._pipeline_factory is None:
+            def offline_pipeline_factory(**kwargs: Any) -> Any:
+                with _misaki_without_pos_model():
+                    return KPipeline(**kwargs)
+
+            self._pipeline_factory = offline_pipeline_factory
         return self._model_factory, self._pipeline_factory
 
     def _pipeline_for(self, voice: str) -> Any:

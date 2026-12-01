@@ -13,7 +13,7 @@ from unittest.mock import Mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from santa.tts.kokoro import KokoroTTSEngine, TTSConfig, TTSError  # noqa: E402
+from santa.tts.kokoro import KokoroTTSEngine, TTSConfig, TTSError, _parse_device  # noqa: E402
 
 
 class FakeTensor:
@@ -99,6 +99,11 @@ class TTSAdapterTests(unittest.TestCase):
             self.engine.synthesize("Hi", voice="jf_alpha")
         with self.assertRaises(ValueError):
             self.engine.synthesize("Hi", speed=2.1)
+
+    def test_numeric_output_device_setting_is_parsed_as_id(self) -> None:
+        self.assertEqual(_parse_device("16"), 16)
+        self.assertEqual(_parse_device("Speakers"), "Speakers")
+        self.assertIsNone(_parse_device(" "))
 
     def test_missing_kokoro_package_has_actionable_error(self) -> None:
         engine = KokoroTTSEngine(TTSConfig())
