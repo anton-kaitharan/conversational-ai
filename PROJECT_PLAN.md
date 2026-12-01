@@ -64,7 +64,7 @@ The application coordinates interfaces only. ASR, dialogue, TTS, audio, and robo
 - Runtime dependencies are declared under the `tts` optional extra, locked, and installed in the project `.venv` with CPU-only PyTorch. Model files are cached on E: under `.models/huggingface`.
 - The default comparison speeds are 0.85x, 1.0x, and 1.15x. These are comparison points, not a quality claim.
 - Unit tests use a fake Kokoro backend so they run without model files or audio hardware. All 6 tests pass. Real inference generated nine ignored WAV artifacts and a JSON metrics report; real playback succeeded on Windows MME Realtek device 6.
-- Measured CPU RTF for the sample dialogue ranged 1.076–1.231 across comparisons, with 1,022–1,240 MiB post-synthesis working set and 1,272 MiB observed peak. Actual speaker test at `am_santa`/1.0x had RTF 1.416, 741 MiB working set after playback, and 1,248 MiB peak. Not yet real-time on this hardware.
+- Measured CPU RTF for the sample dialogue ranged 1.076–1.231 across comparisons, with 1,022–1,183 MiB post-synthesis working set and 1,272 MiB observed peak. Actual speaker test at `am_santa`/1.0x had RTF 1.416, 741 MiB working set after playback, and 1,248 MiB peak. Not yet real-time on this hardware.
 - Kokoro/Misaki is configured to avoid downloading `en_core_web_sm`: a lightweight fallback tagger is used with Misaki's lexicon and eSpeak fallback. Only the explicitly approved Kokoro checkpoint, config, and three selected voice files are cached.
 - `am_santa` at 1.0x is the provisional recommendation; user listening is required before making the final voice/speed choice.
 
