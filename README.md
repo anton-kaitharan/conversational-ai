@@ -4,13 +4,41 @@ Offline-first conversational animatronic Santa Claus. The system is planned to c
 
 ## Current stage
 
-Phase 1 TTS and Phase 2 speech input are complete. Live English microphone capture is verified, with inconsistent transcription accuracy documented below. English is the default MVP language; automatic detection and Malayalam are experimental, and Malayalam work is deferred. Phase 3 conversation generation is not started because Ollama has no local models; Phase 4 robotics remains unimplemented. See [PROJECT_PLAN.md](PROJECT_PLAN.md) for boundaries and acceptance criteria.
+Phase 1 TTS and Phase 2 speech input are complete. Live English microphone capture is verified, with inconsistent transcription accuracy documented below. English is the default MVP language; automatic detection and Malayalam are experimental, and Malayalam work is deferred. Phase 3 code is implemented and the approved Qwen model is cached on E:, but real inference and resource benchmarks are paused because available RAM is below the safety threshold. Phase 4 robotics remains unimplemented. See [PROJECT_PLAN.md](PROJECT_PLAN.md) for details.
 
 ## Environment
 
 - Windows 11; CPython 3.11; `uv` project management.
 - Local model targets: Faster Whisper Base multilingual on CPU INT8, Kokoro-82M `am_santa`, a future approved Ollama model, and Silero VAD ONNX CPU.
 - See `.env.example` for proposed project-local paths. Copy it to `.env` only when needed; `.env` is ignored by Git.
+
+## Phase 3 local Santa conversation
+
+Ollama's Windows user environment variable `OLLAMA_MODELS` points to `<workspace>/.models/ollama` on E:. `.models/` is Git-ignored. The approved local model is `qwen2.5:3b` (Q4_K_M, 3.1B parameters, 1.9 GB shown by Ollama; model files total 1,929,913,289 bytes). No other LLM was downloaded. The model's Qwen Research License limits its grant to non-commercial use; review the [official license](https://huggingface.co/Qwen/Qwen2.5-3B/blob/main/LICENSE) before use or distribution and obtain separate permission for commercial use.
+
+Start an interactive text conversation from the project directory:
+
+```powershell
+$env:OLLAMA_MODELS = (Join-Path (Get-Location) '.models\ollama')
+uv run --no-sync python scripts\santa_chat.py
+```
+
+Use `/reset` for a fresh visitor and `/exit` to leave. The CLI defaults to local `http://127.0.0.1:11434`, 2048 context tokens, 64 output tokens, temperature 0.7, a 120-second timeout, and 5-minute Ollama model keep-alive. Options are configurable through process environment variables listed in `.env.example` or CLI flags; the template is not automatically loaded. Sessions are held in memory only, expire after five minutes of inactivity, and retain at most eight turns. Obvious contact details in visitor text are redacted from context; generated responses are checked for a limited set of privacy, secrecy, gift-promise, child-judgment, markdown, and formatting failures before each sentence is printed. These heuristic checks reduce risk but cannot guarantee detection of every unsafe response.
+
+The interactive CLI and ten-prompt benchmark refuse to load Qwen with less than 2.5 GiB free RAM. Close unnecessary applications before launching. Use `--combined` to test Qwen with cached Whisper, Kokoro, and Silero models, which requires at least 4 GiB free RAM. The benchmark records responses and model timing only to the terminal; no conversation log is written.
+
+```powershell
+uv run --no-sync python scripts\benchmark_santa_llm.py
+uv run --no-sync python scripts\benchmark_santa_llm.py --combined
+ollama ps
+nvidia-smi
+```
+
+### Phase 3 current verification checkpoint
+
+Ollama 0.40.19 restarted with `OLLAMA_MODELS` set to `E:\CCE\Projects\IEDC - Robotic Santa\Coversational Santa\.models\ollama`; the fresh server startup log confirms the E: directory. `ollama list` reports `qwen2.5:3b`, ID `357c53fb659c`, 1.9 GB; `ollama show` confirms Qwen2.5, Q4_K_M, 3.1B parameters, and the Qwen Research License. The cached blobs total **1.797 GiB**; E: free space changed from 74.18 to 72.38 GiB.
+
+The 37 automated tests pass, including streaming, cancellation, conversation memory/reset/context limits, timeouts, unavailable model handling, prompt-injection inputs, private-detail redaction, and safe fallback checks. **Real inference is pending:** available RAM fell to 1.43 GiB, so the benchmark correctly refused to load the model (minimum 2.5 GiB). The four-model combined benchmark requires 4 GiB free. No model process is currently loaded; no actual latency, GPU offload, or combined memory result is claimed. Local-only inference with the network disconnected also remains unverified.
 
 ## TTS dependencies and model cache
 

@@ -36,11 +36,11 @@
 - English is the default; auto language detection and Malayalam remain experimental. Malayalam work is deferred until the English pipeline is complete and optimized.
 - Finalized utterances are submitted once to a bounded single-worker queue. Stale items expire and overload drops are visible. Weak audio and empty transcripts are rejected/configurable. Do not add larger Whisper models or CUDA.
 
-## Phase 3 — Local conversation (not started)
+## Phase 3 — Local conversation (implementation ready; inference paused for RAM)
 
-**Scope:** Ollama client for local Qwen 2.5 3B with bounded context and Santa response policy.
+**Scope:** a local-only Ollama client for Qwen2.5 3B, bounded in-memory session management, safe Santa dialogue policy, text CLI, streaming, performance/resource benchmarks, and graceful failure behavior.
 
-**Acceptance criteria:** no external network dependency; bounded latency/context; handles unavailable Ollama and malformed responses cleanly.
+**Acceptance criteria:** local endpoint only; model availability checks; streamed responses; request cancellation and timeouts; model reuse; context/history/inactivity limits; application-level output checks and safe fallbacks; multi-turn CLI; actual local inference and resource benchmarks; all tests pass. Do not begin Phase 4.
 
 ## Phase 4 — Robotics integration (not started)
 
@@ -61,6 +61,20 @@ src/santa/
 ```
 
 The application coordinates interfaces only. ASR, dialogue, TTS, audio, and robotics adapters own their respective external APIs. Conversation policy remains independent from device/model libraries. Model artifacts live outside source control. CPU is the default inference target; GPU support is deferred until measured latency shows a clear need and the required software is confirmed compatible.
+
+## Phase 3 implementation and pre-inference checkpoint
+
+- No new Python dependency was needed: the Ollama REST API client uses the standard library. The local client accepts only `localhost`, `127.0.0.1`, or `::1` endpoints.
+- `OLLAMA_MODELS` is saved as a Windows user environment variable and set to `E:\CCE\Projects\IEDC - Robotic Santa\Coversational Santa\.models\ollama`. The Ollama app was restarted after setting the variable. The fresh `%LOCALAPPDATA%\Ollama\server.log` startup configuration confirms the E: path before model pull. `.models/` is Git-ignored.
+- Only the approved `qwen2.5:3b` model was pulled. `ollama list` reports 1.9 GB and ID `357c53fb659c`; `ollama show` reports Qwen2 architecture, 3.1B parameters, Q4_K_M, 32768 model context, and Qwen Research License. Files under `.models\ollama\blobs` total **1,929,913,289 bytes (1.797 GiB)**. E: free space changed from 74.18 GiB before pull to 72.38 GiB afterward. No other model was downloaded.
+- The Qwen2.5 3B model is distributed under the Qwen Research License, which limits the grant to non-commercial purposes; consult the [official model license](https://huggingface.co/Qwen/Qwen2.5-3B/blob/main/LICENSE) for terms and seek separate permission for commercial use. The quantized Ollama model uses those base-model terms.
+- Implemented `LLMEngine`/`OllamaEngine` against local `/api/chat`, streaming tokens and Ollama timing metadata, configurable endpoint/model/options, availability checks, cancellation, timeouts, and error mapping. The implementation has no SDK/runtime dependencies.
+- Implemented Santa prompt and in-memory sessions with reset, 5-minute inactivity timeout, eight-turn history, bounded approximate context truncation, input redaction for obvious emails/phone numbers/street addresses, sentence-level output safety checks, and fixed safe fallbacks. The output checks are heuristic safeguards, not a guarantee that every unsafe model response will be caught.
+- Added `scripts/santa_chat.py` interactive CLI. It supports streaming safe sentences, `/reset`, `/exit`, model/endpoint/options selection, and timing metrics: cold load, first token, first complete sentence, total time, prompt-evaluation rate, and generation rate. The CLI also refuses to start inference when free RAM is below 2.5 GiB by default; this threshold is configurable.
+- Added `scripts/benchmark_santa_llm.py` for ten representative questions across two multi-turn visitor sessions, including memory, story, general knowledge, gifts, prompt-injection, and child-privacy cases. It samples total available system RAM and NVIDIA VRAM, reports `ollama ps`, and has memory guards (2.5 GiB free before standalone model load; 4 GiB before combined-stack load). `--combined` loads the already-cached Whisper, Kokoro, and Silero assets before the LLM; it forces Hugging Face offline mode to prevent accidental model downloads.
+- **Inference and combined-resource tests have not run:** at the preflight, system memory was down to **1.43 GiB available** (11.86 GiB total), below the benchmark's 2.5 GiB LLM threshold and 4 GiB combined threshold. The guard exited before loading Qwen; `ollama ps` remains empty and no inference or GPU offload is claimed. Per the acceptance requirement, wait for the user to close unnecessary applications and confirm sufficient free memory before running the benchmark.
+- Actual offline inference has not yet been verified; the client is local-only and the model is cached, but a disconnected-network inference test remains pending with the resource-gated benchmark.
+- Automated test suite currently passes **38 tests** across dialogue, STT, and TTS. `uv lock --check`, Python compilation, and `git diff --check` pass. Real generation quality, cold/warm latency, token throughput, system peak RAM/VRAM, GPU offload, and full-stack coexistence remain unverified until the memory gate is cleared.
 
 ## Phase 2 implementation and verification results
 
