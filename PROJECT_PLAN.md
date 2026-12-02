@@ -23,11 +23,18 @@
 - Compare `am_santa`, `am_michael`, `bm_george` at selectable speeds using the sample dialogue.
 - Dependencies and selected model assets were installed/downloaded after size reporting and explicit approval. Real comparisons and Windows speaker playback are complete; measured results are recorded below and in README.
 
-## Phase 2 — Audio and speech input (not started)
+## Phase 2 — Audio and speech input (complete; English-first MVP)
 
-**Scope:** microphone discovery/selection, SoundDevice capture, Silero VAD, and Faster Whisper multilingual CPU INT8 transcription.
+**Scope:** microphone discovery/selection, SoundDevice capture with bounded buffers and 16 kHz conversion, Silero VAD endpointing, and Faster Whisper multilingual CPU INT8 transcription. English is the default MVP language; Malayalam recognition and TTS are deferred.
 
-**Acceptance criteria:** sustained capture without unbounded buffering; configurable device and thresholds; transcripts include language/confidence metadata; graceful handling of silence and device loss.
+**Acceptance criteria**
+- Reusable microphone adapter enumerates host APIs, checks supported rates, captures mono, resamples to 16 kHz when needed, bounds memory, and handles errors/cleanup.
+- Streaming Silero VAD uses 300 ms pre-roll, 600 ms silence endpoint, configurable threshold/minimum/maximum durations, rejects short noise, and resets between utterances.
+- Reusable `STTEngine`/`FasterWhisperEngine` loads Base multilingual once, runs CPU INT8 with bounded threads, defaults to English, retains explicit experimental auto/Malayalam modes, and returns language/confidence and latency metadata.
+- CLI lists microphones, tests capture without writing recordings, transcribes WAVs, listens continuously, and benchmarks WAV inference.
+- No recordings or transcripts persist by default. Automated tests use fake models/devices; prerecorded and human live microphone results are reported separately.
+- English is the default; auto language detection and Malayalam remain experimental. Malayalam work is deferred until the English pipeline is complete and optimized.
+- Finalized utterances are submitted once to a bounded single-worker queue. Stale items expire and overload drops are visible. Weak audio and empty transcripts are rejected/configurable. Do not add larger Whisper models or CUDA.
 
 ## Phase 3 — Local conversation (not started)
 
@@ -47,13 +54,31 @@
 src/santa/
   audio/                 SoundDevice input/output adapters
   vad/                   Silero adapter and speech segmentation
-  asr/                   Faster Whisper adapter
+  asr/                   Faster Whisper contract, adapter and CLI
   dialogue/              Ollama client, prompts, turn policy
   tts/                   engine contract, Kokoro adapter, CLI
   robotics/              future PySerial/ESP32 protocol and motion
 ```
 
 The application coordinates interfaces only. ASR, dialogue, TTS, audio, and robotics adapters own their respective external APIs. Conversation policy remains independent from device/model libraries. Model artifacts live outside source control. CPU is the default inference target; GPU support is deferred until measured latency shows a clear need and the required software is confirmed compatible.
+
+## Phase 2 implementation and verification results
+
+- Locked Phase 2 versions: `faster-whisper==1.2.1`, `silero-vad[onnx-cpu]==6.3`; the Windows Python 3.11 lock selects `ctranslate2==4.9.1`, `av==18.1.1`, and `onnxruntime==1.32.0`. Phase 1 already provides NumPy and CPU PyTorch. No CUDA runtime is added.
+- Approved sync fetched 5 uncached Windows artifacts (about **73.4 MiB**) and installed 7 packages from the lock; existing NumPy, CPU PyTorch, SoundDevice and SoundFile remained available. No CUDA runtime was installed.
+- Only `Systran/faster-whisper-base` was downloaded. Cached model files total **147,883,848 bytes (141.0 MiB)**. Silero VAD's ONNX file is bundled with `silero-vad==6.3`; no separate VAD weight download occurred.
+- E: free space changed from 74.52 GiB before sync to 74.18 GiB after installation and model caching. C: was 1.75 GiB immediately before sync and is now 1.21 GiB. uv cache, Hugging Face cache and TEMP/TMP were routed to E:; no package or model was intentionally placed on C:. The C: decrease is unexplained and should be watched.
+- Implemented pending installed dependencies: bounded SoundDevice capture, mono conversion/rate probing, streaming Silero segmentation, Faster Whisper adapter, and `scripts/santa_stt.py` subcommands `list-mics`, `test-mic`, `transcribe`, `listen`, and `benchmark`.
+- 21 deterministic tests pass using fake backends; Phase 1 tests remain passing. Offline prerecorded English inference succeeded with forced-English probability 1.00; automatic detection returned `en` at 0.99 probability (4.38 s; RTF 0.596). Cached model load took 2.68–2.72 s; the first load while downloading and initializing took 52.78 s. A 7.35 s sample transcribed in 1.71 s (forced English RTF 0.233); 3 warmed forced-English runs took 1.95–2.10 s (median 2.06 s; RTF 0.266–0.286), with 237–276% CPU utilization and 327 MiB peak working set.
+- Silero ONNX CPU VAD detected two consecutive prerecorded utterances, rejected silence, and ended each 608 ms after the last speech frame; processing took 0.69 s. Integrated prerecorded VAD/STT transcription succeeded twice (2.84 s and 2.29 s).
+- Kokoro and Faster Whisper were loaded simultaneously: 938 MiB working set after both loads and 1,067 MiB after warming the Santa voice, with 1,132 MiB process peak.
+- Windows enumeration reported Realtek MME microphone device 2 supports mono 16/22.05/32/44.1/48 kHz; Realtek WASAPI device 20 supports 48 kHz; Airdopes headset devices 3 (MME) and 21 (WASAPI) support 16 kHz. The input-volume slider was not inspected or changed.
+- **Live human microphone test (user-run, 2026-12-02):** Realtek device 2 at 16 kHz captured 10.05 seconds, RMS 0.00705, peak 0.20744, and zero dropped blocks. Forced-English examples included “My favorite color is blue.” and “Can you tell me a Christmas story?”; other phrases were misrecognized and one result was empty. English speech pickup is verified, but transcription accuracy is inconsistent. These are human results, separate from prerecorded model tests above.
+- Live endpoint latency was approximately 600–610 ms; peak STT process working set approximately 586 MiB. The user reports no microphone recordings were saved.
+- Faster Whisper uses `no_speech_threshold=0.6`, `log_prob_threshold=-1.0`, `compression_ratio_threshold=2.4`, and `condition_on_previous_text=False`. Minimum audio RMS defaults to 0.002 and is configurable; empty transcripts are rejected by default and configurable. The bounded single-worker queue expires items older than 8 seconds by default, visibly reports stale and overflow drops, and submits each VAD-finalized utterance at most once. Repeated speech-detected markers indicate VAD start events, not duplicate submissions.
+- Malayalam recognition was unreliable and caused long inference/backlog; Malayalam is deferred. English is default, while auto and Malayalam remain explicit experimental options.
+- Current preflight (2026-12-02): Ollama 0.40.19 is installed and running, but `ollama list` is empty and `ollama ps` has no model. `OLLAMA_MODELS` is unset; `%USERPROFILE%\.ollama\models` is the current default and its blob directory is empty. Latest drive query: C: 11.31 GiB free (249.22 GiB total), E: 74.18 GiB free (178 GiB total). Windows reports 11.86 GiB total RAM and 1.29 GiB currently free. GTX 1650 has 4096 MiB VRAM, 3938 MiB free, driver 577.00. Point-in-time memory results do not establish untested model memory use. A read-only size scan found 2.77 GiB under `%USERPROFILE%\.cache`: Codex runtimes 2.01 GiB, Selenium 0.36 GiB, Torch 0.23 GiB, Hugging Face 0.16 GiB; this does not explain the previously reported C: free-space change. Nothing was deleted or moved.
+- Phase 3 model approval gate: Ollama's official registry lists Qwen2.5 3B Q4_K_M at **1.9 GB**, under the Qwen License (not Apache 2.0); Qwen2.5 1.5B Q4_K_M is **986 MB**, Apache 2.0. The 3B weight payload is less than the currently free VRAM, but actual offload and combined Whisper/Kokoro/LLM RAM/VRAM have not been measured. With only 1.29 GiB host RAM free at preflight, full-stack memory safety cannot be claimed. Recommendation is the preferred Qwen2.5 3B once explicitly approved; it is the stronger candidate for natural contextual responses, while the 1.5B model trades capability for storage and memory. Runtime/context overhead increases memory beyond the blob size. Ollama currently stores models on C:, so an approved E: download will first require a deliberate per-process or service storage-path configuration; no environment or system settings were changed.
 
 ## Phase 1 TTS implementation notes
 
@@ -66,7 +91,7 @@ The application coordinates interfaces only. ASR, dialogue, TTS, audio, and robo
 - Unit tests use a fake Kokoro backend so they run without model files or audio hardware. All 6 tests pass. Real inference generated nine ignored WAV artifacts and a JSON metrics report; real playback succeeded on Windows MME Realtek device 6.
 - Measured CPU RTF for the sample dialogue ranged 1.076–1.231 across comparisons, with 1,022–1,183 MiB post-synthesis working set and 1,272 MiB observed peak. Actual speaker test at `am_santa`/1.0x had RTF 1.416, 741 MiB working set after playback, and 1,248 MiB peak. Not yet real-time on this hardware.
 - Kokoro/Misaki is configured to avoid downloading `en_core_web_sm`: a lightweight fallback tagger is used with Misaki's lexicon and eSpeak fallback. Only the explicitly approved Kokoro checkpoint, config, and three selected voice files are cached.
-- `am_santa` at 1.0x is the provisional recommendation; user listening is required before making the final voice/speed choice.
+- `am_santa` at 1.0x is the user-selected voice and default.
 
 ## Phase 0 host notes (2026-12-01)
 

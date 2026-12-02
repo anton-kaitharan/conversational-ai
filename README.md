@@ -4,12 +4,12 @@ Offline-first conversational animatronic Santa Claus. The system is planned to c
 
 ## Current stage
 
-Phase 1 implements local Kokoro TTS. Phase 0 setup is complete. Speech recognition, conversation generation, and robotics remain unimplemented. See [PROJECT_PLAN.md](PROJECT_PLAN.md) for boundaries and acceptance criteria.
+Phase 1 TTS and Phase 2 speech input are complete. Live English microphone capture is verified, with inconsistent transcription accuracy documented below. English is the default MVP language; automatic detection and Malayalam are experimental, and Malayalam work is deferred. Phase 3 conversation generation is not started because Ollama has no local models; Phase 4 robotics remains unimplemented. See [PROJECT_PLAN.md](PROJECT_PLAN.md) for boundaries and acceptance criteria.
 
 ## Environment
 
 - Windows 11; CPython 3.11; `uv` project management.
-- Local model targets: Faster Whisper Base multilingual on CPU INT8, Kokoro-82M `am_santa`, Ollama Qwen 2.5 3B, and Silero VAD ONNX CPU.
+- Local model targets: Faster Whisper Base multilingual on CPU INT8, Kokoro-82M `am_santa`, a future approved Ollama model, and Silero VAD ONNX CPU.
 - See `.env.example` for proposed project-local paths. Copy it to `.env` only when needed; `.env` is ignored by Git.
 
 ## TTS dependencies and model cache
@@ -63,7 +63,7 @@ The exact comparison dialogue is: “Ho, ho, ho! Merry Christmas! Welcome, my li
 | `am_michael` | [Listen](artifacts/voice_comparison/am_michael_speed_0.85.wav) | [Listen](artifacts/voice_comparison/am_michael_speed_1.wav) | [Listen](artifacts/voice_comparison/am_michael_speed_1.15.wav) |
 | `bm_george` | [Listen](artifacts/voice_comparison/bm_george_speed_0.85.wav) | [Listen](artifacts/voice_comparison/bm_george_speed_1.wav) | [Listen](artifacts/voice_comparison/bm_george_speed_1.15.wav) |
 
-- Provisional recommendation: `am_santa` at **1.0x**. It is the requested Santa voice and had its best real-time factor among its three tested speeds (1.137). Final choice awaits your listening preference.
+- Selected voice: `am_santa` at **1.0x**, based on your listening preference. It also had its best real-time factor among its three tested speeds (1.137).
 - CPU synthesis for the sample took 7.87–11.34 seconds for 6.63–10.40 seconds of generated speech (RTF 1.076–1.231; lower is faster). Model/pipeline setup took 5.88 seconds for American English and 7.59 seconds after adding the British English pipeline. In the comparison process, post-synthesis working set ranged about 1,022–1,183 MiB; observed process peak was 1,272 MiB. A separate playback run measured 5.62 s setup, 10.41 s synthesis, 7.35 s audio, RTF 1.416, 741 MiB working set afterward, and 1,248 MiB peak. Performance is CPU-bound and not yet real-time.
 - Speaker playback succeeded through Windows SoundDevice/PortAudio device **6, Speakers (Realtek(R) Audio), MME**. The WASAPI endpoint 16 rejects Kokoro's 24 kHz stream rate; use the MME device or select another endpoint accepting 24 kHz. Numeric CLI IDs are parsed as IDs.
 - Misaki's default English POS-model path attempts a separate `en_core_web_sm` download when absent. To honor the approved model set and remain offline, the adapter uses a small rule-based POS fallback with Misaki's lexicon and eSpeak fallback instead; this avoids that extra model download.
@@ -89,4 +89,39 @@ The script uses the Python standard library and reports Python, OS, memory, logi
 
 ## Planned modules
 
-`src/santa/` contains the TTS engine contract and Kokoro adapter. Future modules will add audio input, VAD, ASR, dialogue, and the robotics serial adapter behind separate interfaces.
+`src/santa/` contains the TTS engine contract and Kokoro adapter, bounded microphone capture/resampling, streaming VAD segmentation, and the Faster Whisper STT contract/engine. Dialogue and the robotics serial adapter remain future interfaces.
+
+## Phase 2 installed dependencies, model and measured results
+
+Installed from the existing lock: Faster Whisper 1.2.1, Silero VAD 6.3 with ONNX CPU, CTranslate2 4.9.1, PyAV 18.1.1, ONNX Runtime 1.32.0 and small dependencies. uv fetched the five uncached Windows artifacts (about **73.4 MiB**) and installed seven packages. NumPy and CPU PyTorch were reused; CUDA was not installed.
+
+Only `Systran/faster-whisper-base` was downloaded. Its selected files occupy **147,883,848 bytes (141.0 MiB)** in `.models/huggingface`; Silero VAD's ONNX asset is included with its installed package. E: free space changed from **74.52 GiB before sync** to **74.18 GiB after installation and model caching**; C: was **1.75 GiB before sync** and is now **1.20 GiB**. uv cache, Hugging Face model cache, and TEMP/TMP were configured on E:. No package or model was intentionally placed on C:, but its observed free-space decrease remains unexplained and should be watched.
+
+Offline inference on the Kokoro `am_santa` sample transcribed: “Ho ho ho! Merry Christmas! Welcome my little friend! Tell me what would you like for Christmas?” Forced English detection returned probability 1.00. Automatic language detection returned English with probability 0.99 (4.38 s, RTF 0.596). A cached offline model load took **2.68–2.72 s**; an initial load while fetching the model took **52.78 s** (download and initialization combined). Forced-English transcription of the 7.35-second sample took 1.71 s (RTF 0.233). Three warmed forced-English runs took 1.95–2.10 s (median 2.06 s, RTF 0.266–0.286); CPU utilization was 237–276% across cores, with 327 MiB process peak working set.
+
+Actual Silero ONNX CPU VAD found two consecutive prerecorded utterances, rejected silence, and measured **608 ms** from the final speech frame to the 600 ms silence endpoint. VAD processed the repeated sample sequence in 0.69 s. The VAD-to-STT runs transcribed both utterances; their STT latencies were 2.84 s and 2.29 s.
+
+Kokoro and Faster Whisper were both loaded and exercised in one process. Combined working set was **938 MiB after both models loaded** and **1,067 MiB after warming the Santa voice**; process peak was **1,132 MiB**. This is practical on the target 8 GB machine. The readings include the Python process and libraries.
+
+### Live microphone verification (user-run)
+
+Windows microphone access registry values were `Allow` for both the user and machine. SoundDevice enumerated Realtek MME microphone **device 2** with 16/22.05/32/44.1/48 kHz support; the Realtek WASAPI input is device 20 at 48 kHz; Airdopes headset input is device 3 (MME) or 21 (WASAPI) at 16 kHz. The input-volume slider was not inspected or changed. The user completed a live human test on Realtek device 2 at 16 kHz: 10.05 seconds, RMS **0.00705**, peak **0.20744**, and zero dropped blocks. This verifies speech pickup. Forced-English recognition was usable but inconsistent: some sample phrases transcribed correctly, others were misrecognized, and one was empty. Endpoint latency was about **600–610 ms** and peak STT working set about **586 MiB**. No recordings were retained.
+
+Use these commands in PowerShell from the project directory. The first gives a live RMS/peak meter for 10 seconds; speak normally near the selected microphone. The second runs live VAD and transcription until Ctrl+C. No audio recordings or transcripts are written to disk.
+
+```powershell
+$env:UV_CACHE_DIR = (Join-Path (Get-Location) '.cache\uv')
+$env:TEMP = (Join-Path (Get-Location) '.cache\tmp')
+$env:TMP = $env:TEMP
+$env:HF_HOME = (Join-Path (Get-Location) '.models\huggingface')
+$env:HF_HUB_OFFLINE = '1'
+uv run --no-sync python scripts\santa_stt.py list-mics
+uv run --no-sync python scripts\santa_stt.py test-mic --device 2 --duration 10
+uv run --no-sync python scripts\santa_stt.py listen --device 2
+```
+
+For continuous recognition, say two English sentences separated by a pause, for example: “Hello Santa, can you hear me? I would like a red bicycle for Christmas.” The CLI defaults to forced English. Use `--language auto` only for an experiment; Malayalam with `--language ml` is deferred. Check `[SPEECH DETECTED]`, `[TRANSCRIBING]`, and the transcript. Each speech-start marker corresponds to a VAD start; finalized utterances are submitted once. Queued utterances older than 8 seconds and overload drops are reported. Press Ctrl+C to stop. If RMS stays near zero, compare devices 20, 3, and 21 in `test-mic`; inspect **Settings → System → Sound → Input** for selected microphone/input volume and **Settings → Privacy & security → Microphone** for desktop-app access.
+
+Phase 2 is verified for live English speech pickup and bounded English-first STT. Accuracy is not perfect; Malayalam remains deferred. Weak audio below RMS 0.002 is rejected by default (`SANTA_ASR_MIN_RMS`); empty transcripts are rejected by default (`SANTA_ASR_REJECT_EMPTY=1`). Faster Whisper uses no-speech threshold 0.6, log-probability threshold -1.0, compression ratio threshold 2.4, and disabled prior-text conditioning. These can be configured in `.env`; auto mode is opt-in with `--language auto` or `SANTA_ASR_LANGUAGE=auto`.
+
+Current Ollama preflight found Ollama 0.40.19 installed and running, but no local models. Its current model directory is `%USERPROFILE%\.ollama\models` (blobs empty), not the proposed E: path. Latest free space is C: **11.31 GiB**, E: **74.18 GiB**; available RAM was **1.29 GiB of 11.86 GiB**; GTX 1650 has 4 GiB VRAM, with 3.85 GiB free. A read-only scan found 2.77 GiB in the user's C: `.cache` (mostly 2.01 GiB of Codex runtimes, plus Selenium 0.36 GiB, Torch 0.23 GiB, and Hugging Face 0.16 GiB); it does not establish the cause of the previously reported free-space change. Nothing was deleted or moved. Phase 3 has not begun and no model was downloaded. Ollama's registry lists Qwen2.5 3B Q4_K_M at **1.9 GB** under the Qwen License, and Qwen2.5 1.5B Q4_K_M at **986 MB** under Apache 2.0. The 3B weights fit within reported free VRAM by file size, but actual offload and combined memory use are unverified; current free host RAM was only 1.29 GiB. Recommendation: request approval for one Qwen2.5 3B download after directing Ollama storage to E:. Ollama currently points at C:, and no storage settings were changed. See [PROJECT_PLAN.md](PROJECT_PLAN.md) for the detailed preflight.

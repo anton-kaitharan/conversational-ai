@@ -1,0 +1,211 @@
+"""Bounded, non-recording microphone capture for the local speech pipeline."""
+
+from __future__ import annotations
+
+import queue
+import threading
+from dataclasses import dataclass
+from typing import Any, Iterator
+
+
+class AudioCaptureError(RuntimeError):
+    """A microphone could not be opened or stopped cleanly."""
+
+
+@dataclass(frozen=True)
+class InputDevice:
+    index: int
+    name: str
+    host_api: str
+    channels: int
+    default_sample_rate: float
+    supported_sample_rates: tuple[int, ...]
+
+
+def list_input_devices() -> list[InputDevice]:
+    try:
+        import sounddevice as sd
+    except ImportError as exc:
+        raise AudioCaptureError("SoundDevice is unavailable; install the approved audio dependencies") from exc
+    host_apis = sd.query_hostapis()
+    results = []
+    for index, device in enumerate(sd.query_devices()):
+        channels = int(device["max_input_channels"])
+        if channels <= 0:
+            continue
+        supported = []
+        for rate in (8_000, 16_000, 22_050, 32_000, 44_100, 48_000):
+            try:
+                sd.check_input_settings(device=index, channels=1, dtype="float32", samplerate=rate)
+                supported.append(rate)
+            except Exception:
+                pass
+        results.append(
+            InputDevice(
+                index=index,
+                name=str(device["name"]),
+                host_api=str(host_apis[int(device["hostapi"])]["name"]),
+                channels=channels,
+                default_sample_rate=float(device["default_samplerate"]),
+                supported_sample_rates=tuple(supported),
+            )
+        )
+    return results
+
+
+def _choose_rate(sd: Any, device: int | str | None, preferred: int) -> int:
+    try:
+        sd.check_input_settings(device=device, channels=1, dtype="float32", samplerate=preferred)
+        return preferred
+    except Exception:
+        details = sd.query_devices(device, "input")
+        native = int(round(float(details["default_samplerate"])))
+        try:
+            sd.check_input_settings(device=device, channels=1, dtype="float32", samplerate=native)
+        except Exception as exc:
+            raise AudioCaptureError(
+                f"Input device {device!r} does not support mono float32 capture at {preferred} Hz "
+                f"or its reported default {native} Hz: {exc}"
+            ) from exc
+        return native
+
+
+def resample_mono(samples: Any, source_rate: int, target_rate: int = 16_000) -> Any:
+    """Convert mono float audio using NumPy interpolation without extra DSP packages."""
+
+    if source_rate <= 0 or target_rate <= 0:
+        raise ValueError("Sample rates must be positive")
+    import numpy as np
+
+    mono = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if source_rate == target_rate or mono.size == 0:
+        return mono.copy()
+    output_length = max(1, round(mono.size * target_rate / source_rate))
+    filtered = mono
+    if source_rate > target_rate and mono.size > 1:
+        taps = 127
+        offsets = np.arange(taps, dtype=np.float64) - (taps - 1) / 2
+        cutoff = 0.45 * target_rate / source_rate
+        kernel = 2 * cutoff * np.sinc(2 * cutoff * offsets)
+        kernel *= np.blackman(taps)
+        kernel /= kernel.sum()
+        pad = taps // 2
+        padded = np.pad(mono, (pad, pad), mode="reflect")
+        filtered = np.convolve(padded, kernel, mode="valid").astype(np.float32)
+    new_positions = np.arange(output_length, dtype=np.float64) * source_rate / target_rate
+    return np.interp(new_positions, np.arange(filtered.size), filtered).astype(np.float32)
+
+
+class MicrophoneCapture:
+    """Capture into a bounded queue; callbacks only copy/enqueue, never run inference."""
+
+    def __init__(
+        self,
+        *,
+        device: int | str | None = None,
+        target_rate: int = 16_000,
+        block_size: int = 1024,
+        queue_blocks: int = 32,
+    ) -> None:
+        if block_size <= 0 or queue_blocks <= 0:
+            raise ValueError("block_size and queue_blocks must be positive")
+        self.device = device
+        self.target_rate = target_rate
+        self.block_size = block_size
+        self._queue: queue.Queue[Any] = queue.Queue(maxsize=queue_blocks)
+        self._stream: Any = None
+        self._numpy: Any = None
+        self._source_rate = 0
+        self._channels = 1
+        self._stopped = threading.Event()
+        self._callback_error: str | None = None
+        self.dropped_blocks = 0
+
+    @property
+    def source_rate(self) -> int:
+        return self._source_rate
+
+    def start(self) -> "MicrophoneCapture":
+        if self._stream is not None:
+            return self
+        try:
+            import numpy as np
+            import sounddevice as sd
+        except ImportError as exc:
+            raise AudioCaptureError("SoundDevice and NumPy are required for microphone capture") from exc
+        self._numpy = np
+        self._source_rate = _choose_rate(sd, self.device, self.target_rate)
+        stream = None
+        try:
+            info = sd.query_devices(self.device, "input")
+            self._channels = 1 if int(info["max_input_channels"]) == 1 else min(2, int(info["max_input_channels"]))
+            stream = sd.InputStream(
+                device=self.device,
+                samplerate=self._source_rate,
+                channels=self._channels,
+                dtype="float32",
+                blocksize=self.block_size,
+                callback=self._callback,
+                finished_callback=self._stopped.set,
+            )
+            self._stream = stream
+            stream.start()
+        except Exception as exc:
+            self._stream = None
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+            raise AudioCaptureError(
+                f"Unable to open microphone {self.device!r} at {self._source_rate} Hz: {exc}. "
+                "Check available devices with `python scripts/santa_stt.py list-mics`."
+            ) from exc
+        return self
+
+    def _callback(self, indata: Any, _frames: int, _time_info: Any, status: Any) -> None:
+        if status:
+            self._callback_error = str(status)
+        try:
+            self._queue.put_nowait(indata.copy())
+        except queue.Full:
+            self.dropped_blocks += 1
+
+    def read(self, timeout: float = 1.0) -> Any:
+        if self._callback_error:
+            error, self._callback_error = self._callback_error, None
+            raise AudioCaptureError(f"Microphone stream reported an audio error: {error}")
+        if self._stream is None:
+            raise AudioCaptureError("Microphone capture is not running")
+        try:
+            block = self._queue.get(timeout=timeout)
+        except queue.Empty as exc:
+            if not self._stream.active:
+                raise AudioCaptureError("Microphone stream stopped unexpectedly") from exc
+            raise TimeoutError("No microphone audio arrived before the capture timeout") from exc
+        if block.ndim == 2 and block.shape[1] > 1:
+            block = block.mean(axis=1, dtype=self._numpy.float32)
+        else:
+            block = block.reshape(-1)
+        return resample_mono(block, self._source_rate, self.target_rate)
+
+    def blocks(self, timeout: float = 1.0) -> Iterator[Any]:
+        while self._stream is not None and self._stream.active:
+            try:
+                yield self.read(timeout)
+            except TimeoutError:
+                continue
+
+    def stop(self) -> None:
+        stream, self._stream = self._stream, None
+        if stream is not None:
+            try:
+                stream.stop()
+            finally:
+                stream.close()
+
+    def __enter__(self) -> "MicrophoneCapture":
+        return self.start()
+
+    def __exit__(self, *_: object) -> None:
+        self.stop()
