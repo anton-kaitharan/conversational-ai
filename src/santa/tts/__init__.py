@@ -1,7 +1,12 @@
-"""Reusable TTS contract and local Kokoro implementation."""
+"""Reusable TTS contracts with lazy provider exports.
 
-from .engine import SpeechChunk, SynthesisMetrics, SynthesisResult, TTSEngine
-from .kokoro import KokoroTTSEngine, TTSError, TTSConfig
+Importing the lightweight ElevenLabs adapter must not import local model
+adapters or their optional machine-learning dependencies.
+"""
+
+from __future__ import annotations
+
+from typing import Any
 
 __all__ = [
     "KokoroTTSEngine",
@@ -12,3 +17,15 @@ __all__ = [
     "TTSError",
     "TTSConfig",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    if name in {"SpeechChunk", "SynthesisMetrics", "SynthesisResult", "TTSEngine"}:
+        from . import engine
+
+        return getattr(engine, name)
+    if name in {"KokoroTTSEngine", "TTSError", "TTSConfig"}:
+        from . import kokoro
+
+        return getattr(kokoro, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -38,7 +38,7 @@ Speak one short English sentence after `[LISTENING]`; wait for Santa to finish b
 
 ### ElevenLabs hybrid TTS (implementation ready; live verification pending)
 
-`TTS_PROVIDER` accepts `auto`, `elevenlabs`, or `kokoro`. Auto mode streams PCM from ElevenLabs and falls back to the local Kokoro model after remote failures; authentication, quota, billing, and rate-limit failures open the circuit to avoid repeated calls. Explicit `elevenlabs` mode reports failures instead of falling back. Model and voice compatibility, remaining character balance, and disabled overage are checked before the controlled sample script sends any synthesis request. The script is limited to five requests and 500 input characters; its five example lines total 207 characters and estimated 104–207 credits at published Flash/Turbo rates. Estimates depend on account/model billing. The script writes comparison WAVs under ignored `artifacts/elevenlabs/` and plays them through the selected Windows output device.
+`TTS_PROVIDER` accepts `auto`, `elevenlabs`, or `kokoro`. Auto mode streams PCM from ElevenLabs and falls back to the local Kokoro model after remote failures; authentication, quota, billing, and rate-limit failures open the circuit to avoid repeated calls. Explicit `elevenlabs` mode reports failures instead of falling back. For standalone voice tests, `scripts/elevenlabs_samples.py --provider elevenlabs` loads no Kokoro, Faster Whisper, Silero, or Qwen models and does not import the Kokoro adapter or ML dependencies. It has a lightweight 1.0 GiB available-RAM minimum; Kokoro and compare modes retain the existing 4.0 GiB preflight and 2.5 GiB runtime floor. Model and voice compatibility, remaining character balance, and disabled overage are checked before the sample runner sends synthesis requests. The script is capped at five requests and 500 input characters; its fixed five sample lines total 207 characters. It writes WAVs under ignored `artifacts/elevenlabs_comparison/` and plays through the selected Windows output device.
 
 The API key remains in `.env`; the project loader does not print secret values. `.env` is ignored and is not tracked. The stream uses the documented `pcm_24000` format. ElevenLabs documents `enable_logging=false` as an Enterprise-only zero-retention option, so do not send visitor personal information; the application sends only sanitized Santa response text. See [stream API](https://elevenlabs.io/docs/api-reference/text-to-speech/stream), [models](https://elevenlabs.io/docs/overview/models), [model list API](https://elevenlabs.io/docs/api-reference/models/list), [subscription API](https://elevenlabs.io/docs/api-reference/user/subscription/get), and [pricing](https://elevenlabs.io/pricing/api).
 
@@ -48,19 +48,23 @@ The first read-only preflight call is `GET /v1/user/subscription`. The caller's 
 
 For the existing safety preflight, the minimum additional scope to try is **User: Read**, needed for the subscription metadata check, while keeping **Text to Speech**, **Voices: Read**, and **Models** as currently scoped. Do not enable User: Write or remove key restrictions. ElevenLabs documents the subscription route and user-resource read scopes separately; exact per-key enforcement is not specified on the endpoint reference, so this mapping is a least-privilege recommendation and should be confirmed by a read-only preflight retry. Keep the preflight fail-closed: it must confirm overage disabled and adequate remaining allowance before any speech request.
 
-At the previous preflight attempt, only **2.71 GiB** system RAM was available (11.86 GiB total), below the 4 GiB Kokoro load reserve, so that run stopped before remote requests. At the later controlled read-only preflight, the user reported **4.20 GiB** available and the subscription request returned HTTP 401. No TTS synthesis request has been made. Account/model/voice compatibility, cloud latency, generated samples, Windows playback of returned API audio, real fallback behavior, and live memory measurements remain unverified. No physical network-disconnection test is claimed. After enabling the minimum permission and confirming RAM headroom, run:
+The user later confirmed that the read-only preflight succeeded: Free tier, **8,570** characters remaining, overage disabled, voice/model compatible, three metadata GETs, and zero synthesis requests. At the latest user report, available RAM was **2.42 GiB**. That is below the Kokoro preflight, but above the standalone ElevenLabs utility's 1.0 GiB lightweight RAM minimum. This utility does not load local AI models in ElevenLabs mode and keeps the approved five-request/500-character cap. No live ElevenLabs synthesis has yet been made by the agent. Run this command manually to send the five approved test utterances and play/save the samples:
 
 ```powershell
-$env:HF_HUB_OFFLINE = '1'
-$env:HF_DATASETS_OFFLINE = '1'
-uv run --no-sync python scripts\elevenlabs_samples.py --output-device 4
-uv run --no-sync python scripts\santa_voice.py --input-device 2 --output-device 4 --tts-provider auto
+uv run --no-sync python scripts\elevenlabs_samples.py --provider elevenlabs --output-device 4
 ```
 
-To force local-only mode (which must not contact ElevenLabs):
+Read-only check only, with no synthesis:
 
 ```powershell
-uv run --no-sync python scripts\santa_voice.py --input-device 2 --output-device 4 --tts-provider kokoro
+uv run --no-sync python scripts\elevenlabs_samples.py --provider elevenlabs --preflight-only
+```
+
+Kokoro-only or compare mode still requires at least 4.0 GiB available RAM before loading the local model:
+
+```powershell
+uv run --no-sync python scripts\elevenlabs_samples.py --provider kokoro --output-device 4
+uv run --no-sync python scripts\elevenlabs_samples.py --provider compare --output-device 4
 ```
 
 #### Phase 4 verification (2026-12-03)
