@@ -37,6 +37,11 @@ class PipelineMetrics:
     vad_process_peak_bytes: int | None = None
     asr_process_peak_bytes: int | None = None
     tts_process_peak_bytes: int | None = None
+    tts_provider: str = "kokoro"
+    tts_first_audio_seconds: float | None = None
+    tts_api_request_count: int = 0
+    tts_characters_sent: int = 0
+    tts_fallback_reason: str = ""
 
 
 class VoiceConversationPipeline:
@@ -110,9 +115,18 @@ class VoiceConversationPipeline:
             response, llm_metrics = self._generate(result.text)
             self.machine.transition(ConversationState.SYNTHESIZING)
             speak_started = time.perf_counter()
+
+            speaking_marked = False
+
+            def mark_speaking() -> None:
+                nonlocal speaking_marked
+                if not speaking_marked:
+                    self.machine.transition(ConversationState.SPEAKING)
+                    speaking_marked = True
+
             speak_values = self._speak(
                 response,
-                lambda: self.machine.transition(ConversationState.SPEAKING),
+                mark_speaking,
             )
             playback_seconds = time.perf_counter() - speak_started
             # The capture worker is already closed. This quiet interval lets Bluetooth/room
@@ -148,6 +162,11 @@ class VoiceConversationPipeline:
                 vad_process_peak_bytes=vad_process_peak_bytes,
                 asr_process_peak_bytes=getattr(result, "process_memory_peak_bytes", None),
                 tts_process_peak_bytes=int(speak_values.get("process_memory_peak_bytes", 0)) or None,
+                tts_provider=str(speak_values.get("provider", "kokoro")),
+                tts_first_audio_seconds=speak_values.get("first_audio_seconds"),
+                tts_api_request_count=int(speak_values.get("api_request_count", 0)),
+                tts_characters_sent=int(speak_values.get("characters_sent", 0)),
+                tts_fallback_reason=str(speak_values.get("fallback_reason", "")),
             )
             return result.text, response, metrics
         except InvalidStateTransition:

@@ -14,6 +14,7 @@ from threading import Event
 from typing import Sequence
 
 from santa.audio.capture import AudioCaptureError, list_input_devices
+from santa.config import load_dotenv
 from santa.dialogue.conversation import ConversationConfig, ConversationSession, SantaConversation
 from santa.dialogue.engine import CancellationToken, LLMConfig, LLMError, OllamaEngine
 from santa.dialogue.resources import require_memory
@@ -47,6 +48,9 @@ def _parser() -> argparse.ArgumentParser:
                         help="Speaker device ID or name")
     parser.add_argument("--language", choices=("en", "auto"),
                         default=os.environ.get("SANTA_ASR_LANGUAGE", "en"))
+    parser.add_argument("--tts-provider", choices=("auto", "elevenlabs", "kokoro"),
+                        default=os.environ.get("TTS_PROVIDER", "auto"),
+                        help="TTS provider mode (defaults to TTS_PROVIDER in .env)")
     parser.add_argument("--wav", type=Path, help="Process one prerecorded WAV through VAD and the full pipeline")
     parser.add_argument("--once", action="store_true", help="Process one utterance then stop")
     parser.add_argument("--playback-tail", type=float,
@@ -161,6 +165,9 @@ def _print_metrics(metrics) -> None:
         f"llm-tokens/s={metrics.llm_generation_tokens_per_second} "
         f"tts-load={metrics.tts_load_seconds:.2f}s synth={metrics.synthesis_seconds:.2f}s "
         f"playback={metrics.playback_seconds:.2f}s audio={metrics.audio_seconds:.2f}s "
+        f"tts-provider={metrics.tts_provider} first-audio={metrics.tts_first_audio_seconds} "
+        f"api-requests={metrics.tts_api_request_count} characters-sent={metrics.tts_characters_sent} "
+        f"fallback={metrics.tts_fallback_reason or 'no'} "
         f"RTF={metrics.real_time_factor:.3f} turn={metrics.total_seconds:.2f}s "
         f"min-free-RAM={metrics.min_available_ram_gib if metrics.min_available_ram_gib is not None else 'n/a'} GiB"
     )
@@ -172,6 +179,7 @@ def _print_metrics(metrics) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    load_dotenv()
     args = _parser().parse_args(argv)
     if args.list_devices:
         return _list_devices()
@@ -211,6 +219,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         input_device=_device(args.input_device),
         output_device=_device(args.output_device),
         language=None if args.language == "auto" else args.language,
+        tts_provider=args.tts_provider,
     )
     pipeline = VoiceConversationPipeline(
         conversation,

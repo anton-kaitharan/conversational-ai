@@ -36,8 +36,8 @@ class TTSConfig:
     def from_environment(cls) -> "TTSConfig":
         cache_value = os.environ.get("HF_HOME")
         return cls(
-            voice=os.environ.get("SANTA_TTS_VOICE", "am_santa"),
-            speed=float(os.environ.get("SANTA_TTS_SPEED", "1.0")),
+            voice=os.environ.get("SANTA_TTS_VOICE", os.environ.get("KOKORO_VOICE", "am_santa")),
+            speed=float(os.environ.get("SANTA_TTS_SPEED", os.environ.get("KOKORO_SPEED", "1.0"))),
             output_device=_parse_device(os.environ.get("SANTA_TTS_OUTPUT_DEVICE")),
             device=os.environ.get("SANTA_TTS_DEVICE", "cpu"),
             cache_dir=Path(cache_value).expanduser() if cache_value else None,

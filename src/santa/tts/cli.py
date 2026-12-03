@@ -10,6 +10,8 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Sequence
 
+from santa.config import load_dotenv
+
 from .engine import SynthesisResult
 from .kokoro import KokoroTTSEngine, TTSError, TTSConfig, _parse_device
 
@@ -120,6 +122,7 @@ def _compare(engine: KokoroTTSEngine, text: str, args: argparse.Namespace) -> in
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    load_dotenv()
     args = _parser().parse_args(argv)
     text = " ".join(args.text).strip()
     if not text and not args.compare:

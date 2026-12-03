@@ -4,11 +4,11 @@ Offline-first conversational animatronic Santa Claus. The system is planned to c
 
 ## Current stage
 
-Phase 1 TTS and Phase 2 speech input are complete. Live English microphone capture is verified, with inconsistent transcription accuracy documented below. English is the default MVP language; Malayalam is deferred. Phase 3 functional acceptance is complete using the approved sequential model lifecycle. The user confirmed all four manual model checks were performed with external internet disconnected. Simultaneous four-model operation remains a deferred performance task. Phase 4 implements the half-duplex voice conversation coordinator; robotics remains future work. See [PROJECT_PLAN.md](PROJECT_PLAN.md) for details.
+Phase 1 TTS and Phase 2 speech input are complete. Live English microphone capture is verified, with inconsistent transcription accuracy documented below. English is the default MVP language; Malayalam is deferred. Phase 3 functional acceptance is complete using the approved sequential model lifecycle. The user confirmed all four manual model checks were performed with external internet disconnected. Simultaneous four-model operation remains a deferred performance task. Phase 4 implements half-duplex conversation and hybrid ElevenLabs/Kokoro speech; live cloud verification is pending. Robotics remains future work. See [PROJECT_PLAN.md](PROJECT_PLAN.md) for details.
 
 ## Phase 4 — Half-duplex voice conversation
 
-The voice coordinator runs one visitor turn at a time: Silero VAD and capture, Faster Whisper CPU INT8, local Ollama/Qwen, then Kokoro `am_santa` playback. VAD/capture, ASR, and TTS run in separate short-lived Windows worker processes. Qwen is requested with `keep_alive=0`; it is unloaded before Kokoro starts. Visitor audio is held in bounded RAM buffers and sent over local process IPC; the application does not save microphone audio or transcripts. The microphone worker exits before ASR and is not reopened until playback and the configurable quiet tail finish, preventing Santa from transcribing its own voice. Safe streamed sentences are printed as Qwen generates them.
+The voice coordinator runs one visitor turn at a time: Silero VAD and capture, Faster Whisper CPU INT8, local Ollama/Qwen, then hybrid speech playback. ElevenLabs is the online primary in `auto` mode; Kokoro `am_santa` is loaded only when required as an offline fallback. `kokoro` mode never creates or contacts the remote provider. VAD/capture, ASR, and TTS run in separate short-lived Windows worker processes. Qwen is requested with `keep_alive=0`; it is unloaded before speech synthesis starts. Visitor audio is held in bounded RAM buffers and sent over local process IPC; the application does not save microphone audio or transcripts. Only safety-validated Santa response text is sent to ElevenLabs. The microphone worker exits before ASR and is not reopened until playback and the configurable quiet tail finish, preventing Santa from transcribing its own voice. Safe streamed sentences are printed as Qwen generates them.
 
 The coordinator reports explicit `INITIALIZING`, `LISTENING`, `SPEECH_DETECTED`, `TRANSCRIBING`, `THINKING`, `SYNTHESIZING`, `SPEAKING`, `RECOVERING`, and `STOPPED` states. A session is memory-only, retains the existing bounded conversation history, and can be cleared with `/reset`. A transient stage/device error retries with backoff; three consecutive failures stop the loop. A 3.0 GiB preflight protects VAD/ASR stages, Kokoro requires at least 4.0 GiB free before loading, Qwen requires 3.5 GiB, and any worker is stopped if available RAM falls below the existing 2.5 GiB runtime floor. The unchanged 6.5 GiB combined-stack preflight applies to simultaneous-model benchmarks, not this sequential mode.
 
@@ -36,6 +36,27 @@ uv run --no-sync python scripts/santa_voice.py --input-device 2 --output-device 
 
 Speak one short English sentence after `[LISTENING]`; wait for Santa to finish before speaking again. Type `/reset` to clear visitor memory, `/quit` or Ctrl+C to stop. No voice recording is written. The application prints recognized text, safe generated sentences, per-stage load/latency and RTF, minimum sampled free RAM, and VAD/ASR/TTS worker peak working sets when a complete turn succeeds. Use `--language auto` only for an experiment; English remains the default. Output device IDs may change when Windows devices are connected or disconnected, so rerun `--list-devices` when needed.
 
+### ElevenLabs hybrid TTS (implementation ready; live verification pending)
+
+`TTS_PROVIDER` accepts `auto`, `elevenlabs`, or `kokoro`. Auto mode streams PCM from ElevenLabs and falls back to the local Kokoro model after remote failures; authentication, quota, billing, and rate-limit failures open the circuit to avoid repeated calls. Explicit `elevenlabs` mode reports failures instead of falling back. Model and voice compatibility, remaining character balance, and disabled overage are checked before the controlled sample script sends any synthesis request. The script is limited to five requests and 500 input characters; its five example lines total 207 characters and estimated 104–207 credits at published Flash/Turbo rates. Estimates depend on account/model billing. The script writes comparison WAVs under ignored `artifacts/elevenlabs/` and plays them through the selected Windows output device.
+
+The API key remains in `.env`; the project loader does not print secret values. `.env` is ignored and is not tracked. The stream uses the documented `pcm_24000` format. ElevenLabs documents `enable_logging=false` as an Enterprise-only zero-retention option, so do not send visitor personal information; the application sends only sanitized Santa response text. See [stream API](https://elevenlabs.io/docs/api-reference/text-to-speech/stream), [models](https://elevenlabs.io/docs/overview/models), [model list API](https://elevenlabs.io/docs/api-reference/models/list), [subscription API](https://elevenlabs.io/docs/api-reference/user/subscription/get), and [pricing](https://elevenlabs.io/pricing/api).
+
+At the latest preflight, only **2.71 GiB** system RAM was available (11.86 GiB total), below the 4 GiB Kokoro load reserve. No ElevenLabs account/model/voice requests or synthesis requests were made, and Kokoro was not loaded. Therefore account compatibility, cloud latency, generated samples, Windows playback of returned API audio, real fallback behavior, and live memory measurements remain unverified. No physical network-disconnection test is claimed. Once sufficient RAM is available, run:
+
+```powershell
+$env:HF_HUB_OFFLINE = '1'
+$env:HF_DATASETS_OFFLINE = '1'
+uv run --no-sync python scripts\elevenlabs_samples.py --output-device 4
+uv run --no-sync python scripts\santa_voice.py --input-device 2 --output-device 4 --tts-provider auto
+```
+
+To force local-only mode (which must not contact ElevenLabs):
+
+```powershell
+uv run --no-sync python scripts\santa_voice.py --input-device 2 --output-device 4 --tts-provider kokoro
+```
+
 #### Phase 4 verification (2026-12-03)
 
 - No Python dependency or model asset was added/downloaded. The end-to-end run forced Hugging Face offline mode and used only cached Kokoro, Faster Whisper, Silero, and local Ollama/Qwen assets.
@@ -43,7 +64,7 @@ Speak one short English sentence after `[LISTENING]`; wait for Santa to finish b
 - On that successful run, VAD load was 3.50 s; ASR load/inference 1.21/1.20 s; Qwen total/first safe sentence 5.44/5.09 s; Kokoro load/synthesis 2.99/5.06 s for 7.07 s of audio (RTF 0.716); speaker playback took 8.50 s; full turn including process startup/teardown was 37.66 s. The successful first run preceded the addition of per-worker RAM output, so its peak RAM was not captured.
 - A second run confirmed the active guard: after VAD/ASR and Qwen succeeded, sampled available RAM crossed below 2.5 GiB while Kokoro was loading; its worker was terminated before playback. Immediate post-stop system RAM was 3.44 GiB of 11.86 GiB. The earlier starting snapshot was 5.23 GiB. The exact transient nadir was not retained in that run; the guard now includes the observed value in its error message. Kokoro's preflight was raised from 3.8 to 4.0 GiB to preserve the 4 GiB reserve. Do not lower either gate. Run the live test only when the Kokoro stage has enough headroom; a complete successful run and this guarded stop demonstrate that available RAM is variable under Windows workload.
 - The existing isolated Phase 3 resource samples remain the reference peaks (VAD 230 MiB, ASR 328 MiB, Kokoro 1,324 MiB process working set). The successful integrated run predates per-stage peak reporting; the aborted integrated run did not produce a full resource report. Ollama runner host working set and VRAM during this voice turn were not sampled (prior Qwen benchmark reported 100% GPU and 2,065 MiB VRAM).
-- Automated verification: **51 tests pass**, including 8 new voice state/pipeline tests; source compilation and `git diff --check` pass. The prerecorded path and Realtek speaker playback were exercised. **Live microphone-to-speaker testing remains for the user**; no live Phase 4 pickup claim is made. Bluetooth latency compensation, device reconnect behavior on a Bluetooth endpoint, and ESP32/robotics are future work.
+- Automated verification before the hybrid integration: **51 tests pass**, including 8 voice state/pipeline tests. The hybrid integration's automated suite subsequently passed **68 tests**. The prerecorded path and Realtek speaker playback were exercised with local Kokoro. Live microphone-to-speaker testing remains for the user; ElevenLabs testing is pending safe RAM headroom. Bluetooth latency compensation, device reconnect behavior on a Bluetooth endpoint, and ESP32/robotics are future work.
 
 ## Environment
 

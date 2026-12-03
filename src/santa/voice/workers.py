@@ -202,6 +202,8 @@ class SequentialStageRunner:
     runtime_floor_gib: float = RUNTIME_FLOOR_GIB
     poll_seconds: float = 0.2
     minimum_available_gib: float | None = None
+    _hybrid_tts: Any | None = None
+    tts_provider: str | None = None
 
     def _run(self, stage: str, payload: dict[str, Any],
              on_event: Callable[[str], None] | None = None,
@@ -286,8 +288,23 @@ class SequentialStageRunner:
         result = self._run("transcribe", {"audio": audio, "language": self.language})
         return SimpleNamespace(**result)
 
-    def speak(self, text: str, on_speaking: Callable[[], None]) -> dict[str, float]:
-        result = self._run("speak", {"text": text, "output_device": self.output_device},
-                           lambda event: on_speaking() if event == "speaking" else None)
+    def speak(self, text: str, on_speaking: Callable[[], None]) -> dict[str, Any]:
+        from santa.tts.hybrid import HybridTTSEngine
+
+        def local_speak(clean_text: str, on_local_speaking: Callable[[], None]) -> dict[str, Any]:
+            return self._run(
+                "speak", {"text": clean_text, "output_device": self.output_device},
+                lambda event: on_local_speaking() if event == "speaking" else None,
+            )
+
+        if self._hybrid_tts is None:
+            self._hybrid_tts = HybridTTSEngine(
+                provider=self.tts_provider, local_speak=local_speak
+            )
+        else:
+            self._hybrid_tts._local_speak = local_speak
+        result = self._hybrid_tts.speak(
+            text, output_device=self.output_device, on_speaking=on_speaking
+        )
         result["minimum_available_gib"] = self.minimum_available_gib or 0.0
         return result
