@@ -14,6 +14,8 @@ GIB = 1024**3
 class MemoryStatus:
     available_gib: float
     total_gib: float
+    pagefile_available_gib: float = 0.0
+    pagefile_total_gib: float = 0.0
 
 
 def memory_status() -> MemoryStatus | None:
@@ -33,7 +35,12 @@ def memory_status() -> MemoryStatus | None:
     status.dwLength = ctypes.sizeof(status)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
         return None
-    return MemoryStatus(status.ullAvailPhys / GIB, status.ullTotalPhys / GIB)
+    return MemoryStatus(
+        status.ullAvailPhys / GIB,
+        status.ullTotalPhys / GIB,
+        status.ullAvailPageFile / GIB,
+        status.ullTotalPageFile / GIB,
+    )
 
 
 def require_memory(minimum_free_gib: float) -> MemoryStatus:

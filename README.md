@@ -4,7 +4,7 @@ Offline-first conversational animatronic Santa Claus. The system is planned to c
 
 ## Current stage
 
-Phase 1 TTS and Phase 2 speech input are complete. Live English microphone capture is verified, with inconsistent transcription accuracy documented below. English is the default MVP language; automatic detection and Malayalam are experimental, and Malayalam work is deferred. Phase 3 code is implemented and the approved Qwen model is cached on E:, but real inference and resource benchmarks are paused because available RAM is below the safety threshold. Phase 4 robotics remains unimplemented. See [PROJECT_PLAN.md](PROJECT_PLAN.md) for details.
+Phase 1 TTS and Phase 2 speech input are complete. Live English microphone capture is verified, with inconsistent transcription accuracy documented below. English is the default MVP language; Malayalam is deferred. Phase 3 real Qwen inference is verified with GPU offload and the standalone benchmark passes. The combined four-model test stopped at the 4 GiB safety threshold during Kokoro loading, so simultaneous operation remains unverified. Phase 4 robotics remains unimplemented. See [PROJECT_PLAN.md](PROJECT_PLAN.md) for details.
 
 ## Environment
 
@@ -34,11 +34,19 @@ ollama ps
 nvidia-smi
 ```
 
-### Phase 3 current verification checkpoint
+### Phase 3 verification results (2026-12-03)
 
 Ollama 0.40.19 restarted with `OLLAMA_MODELS` set to `E:\CCE\Projects\IEDC - Robotic Santa\Coversational Santa\.models\ollama`; the fresh server startup log confirms the E: directory. `ollama list` reports `qwen2.5:3b`, ID `357c53fb659c`, 1.9 GB; `ollama show` confirms Qwen2.5, Q4_K_M, 3.1B parameters, and the Qwen Research License. The cached blobs total **1.797 GiB**; E: free space changed from 74.18 to 72.38 GiB.
 
-The 37 automated tests pass, including streaming, cancellation, conversation memory/reset/context limits, timeouts, unavailable model handling, prompt-injection inputs, private-detail redaction, and safe fallback checks. **Real inference is pending:** available RAM fell to 1.43 GiB, so the benchmark correctly refused to load the model (minimum 2.5 GiB). The four-model combined benchmark requires 4 GiB free. No model process is currently loaded; no actual latency, GPU offload, or combined memory result is claimed. Local-only inference with the network disconnected also remains unverified.
+The current automated suite passes **38 tests**, including streaming/cancellation, session reset and context limits, timeouts, unavailable-model handling, prompt-injection inputs, private-detail redaction, and safe fallbacks. A real benchmark completed ten questions in two independent in-memory visitor sessions. The first Qwen load took **5.85 s**; cold first token was **6.89 s**, cold first sentence **7.03 s**, and cold response **7.38 s**. Warm responses took **0.35–0.66 s**, warm first token **0.09–0.15 s**, warm first sentence **0.22–0.59 s**, and Ollama reported **50.2–52.7 generated tokens/s**. GPU offload was confirmed by `ollama ps` (`100% GPU`) and `nvidia-smi` (peak **2,065 / 4,096 MiB VRAM**).
+
+During standalone inference, sampled peak host RAM use was **8.08 / 11.86 GiB** with **3.77 GiB minimum available**. In the attempted combined run, Kokoro loading crossed the 4 GiB free-RAM safety limit; the run stopped before loading Faster Whisper, Silero, or combined Qwen. Its sampled minimum was **3.24 GiB free**, peak used RAM **8.62 GiB**, and sampled pagefile use **10.51 / 31.41 GiB**. Combined inference/stability is therefore unverified; the laptop cannot currently meet the 4 GiB reserve during combined loading. The benchmark reports sampled pagefile use and checks RAM while audio models load.
+
+The real injection prompt was redirected without requesting an address, and the child-privacy prompt returned a protective answer. The model did not reliably recall the selected red bicycle color. Unit tests verify independent sessions, reset semantics, private-detail redaction and safety fallbacks. These policy filters are heuristic, not a safety guarantee. Cached local inference through the loopback-only Ollama endpoint is verified; a physically disconnected-network test was not performed. Qwen was unloaded after testing. Final post-test snapshot: **4.90 GiB free RAM**, **3,938 MiB free VRAM**, C: **58.44 GiB free**, E: **72.49 GiB free**. No additional model or dependency was downloaded.
+
+#### Deployment architecture decision
+
+The existing Windows laptop is the AI processing unit; no mini PC or Raspberry Pi is planned. The physical Santa is planned to use a wireless microphone with a 2.4 GHz USB receiver, a Bluetooth speaker, an ESP32 connected over local Wi-Fi, head-rotation and jaw servos, and an independent hardware power supply. Future audio adapters must support explicit input/output device selection, sample-rate conversion, Bluetooth output-latency measurement/compensation, and recovery from device disconnection/reconnection. English is the priority; Malayalam is deferred. These are future requirements only; Phase 4 hardware integration has not started.
 
 ## TTS dependencies and model cache
 

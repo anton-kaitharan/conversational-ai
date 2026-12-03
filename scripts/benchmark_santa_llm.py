@@ -19,7 +19,7 @@ from santa.dialogue.conversation import (  # noqa: E402
     ConversationSession,
     SantaConversation,
 )
-from santa.dialogue.engine import LLMConfig, OllamaEngine  # noqa: E402
+from santa.dialogue.engine import CancellationToken, LLMConfig, OllamaEngine  # noqa: E402
 from santa.dialogue.resources import memory_status  # noqa: E402
 
 
@@ -29,12 +29,16 @@ class HostSnapshot:
     total_ram_gib: float | None
     used_vram_mib: int | None
     total_vram_mib: int | None
+    used_pagefile_gib: float | None
+    total_pagefile_gib: float | None
 
 
 def host_snapshot() -> HostSnapshot:
     status = memory_status()
     available = status.available_gib if status else None
     total_ram = status.total_gib if status else None
+    used_pagefile = status.pagefile_total_gib - status.pagefile_available_gib if status else None
+    total_pagefile = status.pagefile_total_gib if status else None
 
     used_vram = total_vram = None
     try:
@@ -46,19 +50,33 @@ def host_snapshot() -> HostSnapshot:
         used_vram, total_vram = int(first[0].strip()), int(first[1].strip())
     except (OSError, subprocess.SubprocessError, IndexError, ValueError):
         pass
-    return HostSnapshot(available, total_ram, used_vram, total_vram)
+    return HostSnapshot(available, total_ram, used_vram, total_vram, used_pagefile, total_pagefile)
 
 
 class ResourceMonitor:
-    def __init__(self) -> None:
+    def __init__(self, *, min_free_ram_gib: float, cancellation: CancellationToken) -> None:
         self.snapshots: list[HostSnapshot] = []
+        self.min_free_ram_gib = min_free_ram_gib
+        self.cancellation = cancellation
         self._stop = threading.Event()
+        self._low_memory = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
     def _run(self) -> None:
         while not self._stop.is_set():
-            self.snapshots.append(host_snapshot())
+            snapshot = host_snapshot()
+            self.snapshots.append(snapshot)
+            if (
+                snapshot.available_ram_gib is not None
+                and snapshot.available_ram_gib < self.min_free_ram_gib
+            ):
+                self._low_memory.set()
+                self.cancellation.cancel()
             self._stop.wait(1.0)
+
+    @property
+    def low_memory(self) -> bool:
+        return self._low_memory.is_set()
 
     def __enter__(self):
         self._thread.start()
@@ -74,13 +92,19 @@ class ResourceMonitor:
         total_ram = [s.total_ram_gib for s in self.snapshots if s.total_ram_gib is not None]
         vram = [s.used_vram_mib for s in self.snapshots if s.used_vram_mib is not None]
         total = [s.total_vram_mib for s in self.snapshots if s.total_vram_mib is not None]
+        page_used = [s.used_pagefile_gib for s in self.snapshots if s.used_pagefile_gib is not None]
+        page_total = [s.total_pagefile_gib for s in self.snapshots if s.total_pagefile_gib is not None]
         ram_text = (
             f"peak-used-RAM={max(total_ram) - min(available):.2f} / {max(total_ram):.2f} GiB"
             f" (min-free={min(available):.2f} GiB)"
             if available and total_ram else "RAM=n/a"
         )
         gpu_text = f"peak-VRAM={max(vram)} / {max(total)} MiB" if vram and total else "VRAM=n/a"
-        return f"[SYSTEM RESOURCE SUMMARY] {ram_text}; {gpu_text}"
+        page_text = (
+            f"peak-pagefile-used={max(page_used):.2f} / {max(page_total):.2f} GiB"
+            if page_used and page_total else "pagefile=n/a"
+        )
+        return f"[SYSTEM RESOURCE SUMMARY] {ram_text}; {gpu_text}; {page_text}"
 
 
 SCENARIOS = (
@@ -142,6 +166,7 @@ def _run(args: argparse.Namespace) -> int:
     print(f"Ollama before first request:\n{_ollama_process_status()}")
 
     loaded: list[str] = []
+    cancellation = CancellationToken()
     if args.combined:
         # Every model below was previously approved and already cached. HF offline mode
         # prevents accidental Hugging Face downloads during this combined benchmark.
@@ -150,28 +175,44 @@ def _run(args: argparse.Namespace) -> int:
         from santa.tts.kokoro import KokoroTTSEngine
         from santa.vad.segmenter import SileroOnnxModel
 
+        # Monitor through each synchronous model load too; abort immediately after
+        # a load crosses the full-stack limit, before loading the next component.
         tts = KokoroTTSEngine()
-        tts.load("am_santa")
-        loaded.append(f"Kokoro load={tts.model_load_seconds:.2f}s")
         stt = FasterWhisperEngine()
-        stt.load()
-        loaded.append(f"Faster Whisper load={stt.model_load_seconds:.2f}s")
-        vad_started = time.perf_counter()
-        SileroOnnxModel()
-        loaded.append(f"Silero VAD load={time.perf_counter() - vad_started:.2f}s")
+        monitor = ResourceMonitor(min_free_ram_gib=4.0, cancellation=cancellation)
+        try:
+            with monitor:
+                tts.load("am_santa")
+                loaded.append(f"Kokoro load={tts.model_load_seconds:.2f}s")
+                if monitor.low_memory:
+                    raise RuntimeError("4 GiB combined-stack RAM threshold crossed during Kokoro load")
+                stt.load()
+                loaded.append(f"Faster Whisper load={stt.model_load_seconds:.2f}s")
+                if monitor.low_memory:
+                    raise RuntimeError("4 GiB combined-stack RAM threshold crossed during Faster Whisper load")
+                vad_started = time.perf_counter()
+                vad = SileroOnnxModel()
+                loaded.append(f"Silero VAD load={time.perf_counter() - vad_started:.2f}s")
+                if monitor.low_memory:
+                    raise RuntimeError("4 GiB combined-stack RAM threshold crossed during Silero VAD load")
+        finally:
+            print(monitor.summary())
         print("Combined non-LLM models loaded: " + "; ".join(loaded))
         free_after = host_snapshot().available_ram_gib
-        if free_after is not None and free_after < 2.0:
+        if free_after is not None and free_after < 4.0:
             raise RuntimeError(
                 f"Only {free_after:.2f} GiB RAM remains after TTS/STT/VAD load; "
-                "at least 2 GiB is required to proceed safely. Stop before loading the LLM and close unnecessary apps."
+                "the combined-stack safety threshold is 4 GiB. Stop before loading the LLM and close unnecessary apps."
             )
 
     conversation_config = ConversationConfig.from_environment(
         context_size=config.context_size,
         max_generated_tokens=config.max_generated_tokens,
     )
-    with ResourceMonitor() as monitor:
+    with ResourceMonitor(
+        min_free_ram_gib=4.0 if args.combined else 2.5,
+        cancellation=cancellation,
+    ) as monitor:
         for visitor_label, turns in SCENARIOS:
             santa = SantaConversation(engine, ConversationSession(conversation_config))
             print(f"\n=== {visitor_label}: new in-memory session ===")
@@ -181,12 +222,17 @@ def _run(args: argparse.Namespace) -> int:
                 answer_parts: list[str] = []
                 metrics = None
                 first_sentence = None
-                for event in santa.stream_turn(visitor):
+                for event in santa.stream_turn(visitor, cancellation=cancellation):
                     if event.text:
                         answer_parts.append(event.text)
                     if event.metrics:
                         metrics = event.metrics
                         first_sentence = event.first_sentence_seconds
+                    if event.cancelled or monitor.low_memory:
+                        raise RuntimeError(
+                            f"RAM fell below the {'4.0 GiB combined' if args.combined else '2.5 GiB standalone'} "
+                            "safety threshold; generation was cancelled."
+                        )
                 total_wall = time.perf_counter() - start
                 print("Santa: " + " ".join(answer_parts))
                 if metrics:

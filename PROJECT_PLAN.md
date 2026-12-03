@@ -36,11 +36,17 @@
 - English is the default; auto language detection and Malayalam remain experimental. Malayalam work is deferred until the English pipeline is complete and optimized.
 - Finalized utterances are submitted once to a bounded single-worker queue. Stale items expire and overload drops are visible. Weak audio and empty transcripts are rejected/configurable. Do not add larger Whisper models or CUDA.
 
-## Phase 3 — Local conversation (implementation ready; inference paused for RAM)
+## Phase 3 — Local conversation (inference verified; combined-stack verification blocked by RAM reserve)
 
 **Scope:** a local-only Ollama client for Qwen2.5 3B, bounded in-memory session management, safe Santa dialogue policy, text CLI, streaming, performance/resource benchmarks, and graceful failure behavior.
 
 **Acceptance criteria:** local endpoint only; model availability checks; streamed responses; request cancellation and timeouts; model reuse; context/history/inactivity limits; application-level output checks and safe fallbacks; multi-turn CLI; actual local inference and resource benchmarks; all tests pass. Do not begin Phase 4.
+
+**Verification on 2026-12-03:** the standalone ten-question benchmark completed for two visitor sessions. Qwen cold model load 5.85 s, cold TTFT 6.89 s, cold first sentence 7.03 s, cold total response 7.38 s; warm total 0.35–0.66 s, TTFT 0.09–0.15 s, first sentence 0.22–0.59 s, and generated throughput 50.2–52.7 tokens/s. `ollama ps` reported 100% GPU; `nvidia-smi` sampled 2,065 MiB peak VRAM of 4,096 MiB. Standalone sampled peak RAM use was 8.08 GiB of 11.86 GiB with minimum free 3.77 GiB. Automated verification: 38 tests pass, including TTS/STT regressions. Real streaming, two independent sessions, a prompt-injection request and a child-privacy question were exercised; recall of the chosen red bicycle color was imperfect. Unit tests cover reset, redaction and safety fallbacks.
+
+The combined benchmark was attempted with the 4 GiB minimum-free-RAM guard. During cached Kokoro loading free RAM crossed the reserve; the run stopped before Faster Whisper, Silero or combined Qwen were loaded. Sampled minimum free RAM was 3.24 GiB, peak used RAM 8.62 GiB, and pagefile use 10.51 / 31.41 GiB. Combined inference and stability remain unverified; retry only with enough headroom to stay above 4 GiB throughout. Cached local inference is verified through the loopback-only API; a physically disconnected network test was not performed. No extra models or dependencies were downloaded.
+
+**Deployment decision:** the existing laptop will be the AI processing unit. Planned physical components are a receiver-based 2.4 GHz wireless microphone, Bluetooth speaker, ESP32 over local Wi-Fi, head and jaw servos, and independent hardware power. Future audio adapters must support configurable input/output devices, sample-rate conversion, Bluetooth latency handling, and disconnection/reconnection recovery. English remains the priority and Malayalam is deferred. This documents future architecture only; Phase 4 remains not started.
 
 ## Phase 4 — Robotics integration (not started)
 
