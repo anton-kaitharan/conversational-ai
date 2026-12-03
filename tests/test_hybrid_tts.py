@@ -112,7 +112,7 @@ class HybridProviderTests(unittest.TestCase):
         self.local = local
         self.env = patch.dict(os.environ, {
             "ELEVENLABS_API_KEY": "never-print-this-test-key",
-            "ELEVENLABS_VOICE_ID": "0Dh7kNo8yRiNwU8UuOH0",
+            "ELEVENLABS_VOICE_ID": "CivwhXfyLTl6dlBy5smk",
             "ELEVENLABS_MODEL_ID": "eleven_flash_v2_5",
         })
         self.env.start()
@@ -197,7 +197,7 @@ class HybridProviderTests(unittest.TestCase):
 class ElevenLabsAdapterTests(unittest.TestCase):
     def setUp(self):
         self.config = ElevenLabsConfig(
-            api_key="do-not-leak-this-key", voice_id="0Dh7kNo8yRiNwU8UuOH0",
+            api_key="do-not-leak-this-key", voice_id="CivwhXfyLTl6dlBy5smk",
             model_id="eleven_flash_v2_5",
         )
 
@@ -258,6 +258,20 @@ class ElevenLabsAdapterTests(unittest.TestCase):
                 self.assertNotIn("private response body", str(caught.exception))
                 self.assertNotIn(self.config.api_key, str(caught.exception))
 
+    def test_paid_plan_required_402_is_a_single_billing_failure(self):
+        body = json.dumps({"detail": {"type": "authorization_error",
+                                      "code": "paid_plan_required",
+                                      "message": "This voice requires a paid plan"}}).encode()
+        opener = Mock(side_effect=lambda request, **_kwargs: (_ for _ in ()).throw(
+            urllib.error.HTTPError(request.full_url, 402, "Payment Required", {}, io.BytesIO(body))
+        ))
+        engine = ElevenLabsTTSEngine(self.config, opener=opener)
+        with self.assertRaises(ElevenLabsBillingError) as caught:
+            engine.synthesize("Ho, ho, ho! Merry Christmas, my friend!")
+        self.assertIn("paid_plan_required", str(caught.exception))
+        self.assertIn("POST /v1/text-to-speech/CivwhXfyLTl6dlBy5smk/stream", str(caught.exception))
+        opener.assert_called_once()
+
     def test_http_auth_error_includes_endpoint_and_sanitized_provider_code(self):
         body = json.dumps({"detail": {"type": "authentication_error",
                                       "code": "invalid_api_key",
@@ -308,7 +322,7 @@ class ElevenLabsAdapterTests(unittest.TestCase):
             {"max_credit_limit_extension": 0, "character_count": 100,
              "character_limit": 1000, "tier": "starter"},
             [{"model_id": "eleven_flash_v2_5", "can_do_text_to_speech": True}],
-            {"voice_id": "0Dh7kNo8yRiNwU8UuOH0"},
+            {"voice_id": "CivwhXfyLTl6dlBy5smk"},
         ]
         def opener(_request, **_kwargs):
             return FakeResponse([json.dumps(responses.pop(0)).encode()])
