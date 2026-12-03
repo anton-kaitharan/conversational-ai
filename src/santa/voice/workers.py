@@ -59,6 +59,8 @@ def _process_working_set() -> tuple[int | None, int | None]:
 
 def _worker_entry(output: Any, stage: str, payload: dict[str, Any]) -> None:
     try:
+        worker_started = time.perf_counter()
+        output.put({"kind": "event", "value": "worker_started"})
         from santa.dialogue.resources import require_memory
 
         require_memory(STAGE_PREFLIGHT_GIB[stage])
@@ -70,6 +72,8 @@ def _worker_entry(output: Any, stage: str, payload: dict[str, Any]) -> None:
             result = _speak_worker(output, payload)
         else:
             raise ValueError(f"Unknown voice worker stage {stage!r}")
+        if isinstance(result, dict):
+            result["worker_elapsed_seconds"] = time.perf_counter() - worker_started
         output.put({"kind": "result", "value": result})
     except BaseException as exc:
         output.put({"kind": "error", "value": f"{type(exc).__name__}: {exc}"})
@@ -161,8 +165,11 @@ def _transcribe_worker(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _speak_worker(output: Any, payload: dict[str, Any]) -> dict[str, float]:
+    import_started = time.perf_counter()
     from santa.tts.kokoro import KokoroTTSEngine, TTSConfig
+    import_seconds = time.perf_counter() - import_started
 
+    config_started = time.perf_counter()
     config = TTSConfig.from_environment()
     if payload.get("output_device") is not None:
         config = TTSConfig(
@@ -172,16 +179,28 @@ def _speak_worker(output: Any, payload: dict[str, Any]) -> dict[str, float]:
             device=config.device,
             cache_dir=config.cache_dir,
         )
+    config_seconds = time.perf_counter() - config_started
     available_before = _available_gib()
+    engine_started = time.perf_counter()
     engine = KokoroTTSEngine(config)
+    engine_construct_seconds = time.perf_counter() - engine_started
+    synthesis_call_started = time.perf_counter()
     result = engine.synthesize(payload["text"])
+    synthesis_call_seconds = time.perf_counter() - synthesis_call_started
     available_after_load = _available_gib()
-    output.put({"kind": "event", "value": "speaking"})
     started = time.perf_counter()
-    engine.play(result)
+    if payload.get("play_audio", True):
+        output.put({"kind": "event", "value": "speaking"})
+        engine.play(result)
     return {
         "load_seconds": result.metrics.model_load_seconds,
         "synthesis_seconds": result.metrics.synthesis_seconds,
+        "synthesis_call_seconds": synthesis_call_seconds,
+        "import_seconds": import_seconds,
+        "dependency_import_seconds": engine.dependency_import_seconds,
+        "pipeline_setup_seconds": engine.pipeline_setup_seconds,
+        "config_seconds": config_seconds,
+        "engine_construct_seconds": engine_construct_seconds,
         "playback_seconds": time.perf_counter() - started,
         "audio_seconds": result.audio_seconds,
         "real_time_factor": result.metrics.real_time_factor,
@@ -206,6 +225,8 @@ class SequentialStageRunner:
     tts_provider: str | None = None
     request_budget_path: Path | None = None
     preflight_remote: bool = False
+    before_local_fallback: Callable[[], None] | None = None
+    play_audio: bool = True
 
     def _run(self, stage: str, payload: dict[str, Any],
              on_event: Callable[[str], None] | None = None,
@@ -220,10 +241,12 @@ class SequentialStageRunner:
         context = mp.get_context("spawn")
         output = context.Queue(maxsize=4)
         process = context.Process(target=_worker_entry, args=(output, stage, payload), daemon=True)
+        parent_started = time.perf_counter()
         process.start()
         self.minimum_available_gib = min(self.minimum_available_gib or available, available)
         result = None
         finished = False
+        worker_startup_seconds: float | None = None
         try:
             result_deadline: float | None = None
             while not finished:
@@ -253,12 +276,20 @@ class SequentialStageRunner:
                             break
                     continue
                 if message["kind"] == "event":
+                    if message["value"] == "worker_started":
+                        worker_startup_seconds = time.perf_counter() - parent_started
                     if on_event:
                         on_event(str(message["value"]))
                 elif message["kind"] == "error":
                     raise StageWorkerError(f"{stage} stage failed: {message['value']}")
                 else:
                     result = message["value"]
+                    if isinstance(result, dict):
+                        roundtrip = time.perf_counter() - parent_started
+                        worker_elapsed = float(result.get("worker_elapsed_seconds", 0.0))
+                        result["worker_roundtrip_seconds"] = roundtrip
+                        result["worker_startup_seconds"] = worker_startup_seconds
+                        result["worker_overhead_seconds"] = max(0.0, roundtrip - worker_elapsed)
                     finished = True
             process.join(timeout=5)
             if process.is_alive():
@@ -295,7 +326,8 @@ class SequentialStageRunner:
 
         def local_speak(clean_text: str, on_local_speaking: Callable[[], None]) -> dict[str, Any]:
             return self._run(
-                "speak", {"text": clean_text, "output_device": self.output_device},
+                "speak", {"text": clean_text, "output_device": self.output_device,
+                         "play_audio": self.play_audio},
                 lambda event: on_local_speaking() if event == "speaking" else None,
             )
 
@@ -304,6 +336,7 @@ class SequentialStageRunner:
                 provider=self.tts_provider, local_speak=local_speak,
                 request_budget_path=self.request_budget_path,
                 preflight_remote=self.preflight_remote,
+                before_local_fallback=self.before_local_fallback,
             )
         else:
             self._hybrid_tts._local_speak = local_speak

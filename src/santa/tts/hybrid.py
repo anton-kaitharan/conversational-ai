@@ -72,6 +72,7 @@ class HybridTTSEngine:
         breaker: CircuitBreaker | None = None,
         request_budget_path: Path | None = None,
         preflight_remote: bool = False,
+        before_local_fallback: Callable[[], None] | None = None,
     ) -> None:
         self.provider = (provider or os.environ.get("TTS_PROVIDER", "auto")).strip().lower()
         if self.provider not in {"auto", "elevenlabs", "kokoro"}:
@@ -83,6 +84,13 @@ class HybridTTSEngine:
         self._request_budget_path = request_budget_path
         self._preflight_remote = preflight_remote
         self._account_preflight_complete = False
+        self._before_local_fallback = before_local_fallback
+
+    def _fallback_local(self, text: str, on_speaking: Callable[[], None]) -> dict[str, Any]:
+        # In performance mode release the resident Ollama model before Kokoro's 4 GiB gate.
+        if self._before_local_fallback is not None:
+            self._before_local_fallback()
+        return self._local_speak(text, on_speaking)
 
     @staticmethod
     def _sanitized(text: str) -> str:
@@ -102,7 +110,7 @@ class HybridTTSEngine:
             if not config.api_key:
                 if self.provider == "elevenlabs":
                     raise ElevenLabsAuthenticationError("ELEVENLABS_API_KEY is not configured")
-                result = self._local_speak(clean, on_speaking)
+                result = self._fallback_local(clean, on_speaking)
                 return {**result, "provider": "kokoro", "api_request_count": 0,
                         "characters_sent": 0, "fallback_reason": "API key is not configured"}
             try:
@@ -111,14 +119,14 @@ class HybridTTSEngine:
                 self.breaker.record_failure(permanent=isinstance(exc, self._PERMANENT_FAILURES))
                 if self.provider == "elevenlabs":
                     raise
-                result = self._local_speak(clean, on_speaking)
+                result = self._fallback_local(clean, on_speaking)
                 return {**result, "provider": "kokoro", "api_request_count": 0,
                         "characters_sent": 0, "fallback_reason": _safe_error_kind(exc)}
 
         if not self.breaker.permits_request():
             if self.provider == "elevenlabs":
                 raise ElevenLabsError("ElevenLabs circuit breaker is open")
-            result = self._local_speak(clean, on_speaking)
+            result = self._fallback_local(clean, on_speaking)
             return {**result, "provider": "kokoro", "api_request_count": 0,
                     "characters_sent": 0, "fallback_reason": "circuit breaker is open"}
 
@@ -166,7 +174,7 @@ class HybridTTSEngine:
             self.breaker.record_failure(permanent=True)
             if self.provider == "elevenlabs":
                 raise ElevenLabsQuotaError("Approved remote TTS test budget is exhausted") from None
-            result = self._local_speak(clean, on_speaking)
+            result = self._fallback_local(clean, on_speaking)
             return {
                 **result,
                 "provider": "kokoro",
@@ -179,7 +187,7 @@ class HybridTTSEngine:
             self.breaker.record_failure(permanent=permanent)
             if self.provider == "elevenlabs":
                 raise
-            result = self._local_speak(clean, on_speaking)
+            result = self._fallback_local(clean, on_speaking)
             return {
                 **result,
                 "provider": "kokoro",

@@ -78,6 +78,7 @@ class FasterWhisperConfig:
     no_speech_threshold: float = 0.6
     log_prob_threshold: float = -1.0
     compression_ratio_threshold: float = 2.4
+    initial_prompt: str | None = None
     reject_empty_transcript: bool = True
     cache_dir: Path | None = None
 
@@ -95,6 +96,7 @@ class FasterWhisperConfig:
             no_speech_threshold=float(os.environ.get("SANTA_ASR_NO_SPEECH_THRESHOLD", "0.6")),
             log_prob_threshold=float(os.environ.get("SANTA_ASR_LOG_PROB_THRESHOLD", "-1.0")),
             compression_ratio_threshold=float(os.environ.get("SANTA_ASR_COMPRESSION_RATIO_THRESHOLD", "2.4")),
+            initial_prompt=os.environ.get("SANTA_ASR_INITIAL_PROMPT", "").strip() or None,
             reject_empty_transcript=os.environ.get("SANTA_ASR_REJECT_EMPTY", "1").strip().lower()
             not in {"0", "false", "no", "off"},
             cache_dir=Path(cache).expanduser() if cache else project_cache,
@@ -165,16 +167,18 @@ class FasterWhisperEngine:
         cpu_started = time.process_time()
         memory_before, _ = _working_set_bytes()
         try:
-            segments, info = self._model.transcribe(
-                samples,
-                language=language,
-                beam_size=self.config.beam_size,
-                vad_filter=False,
-                condition_on_previous_text=False,
-                no_speech_threshold=self.config.no_speech_threshold,
-                log_prob_threshold=self.config.log_prob_threshold,
-                compression_ratio_threshold=self.config.compression_ratio_threshold,
-            )
+            options = {
+                "language": language,
+                "beam_size": self.config.beam_size,
+                "vad_filter": False,
+                "condition_on_previous_text": False,
+                "no_speech_threshold": self.config.no_speech_threshold,
+                "log_prob_threshold": self.config.log_prob_threshold,
+                "compression_ratio_threshold": self.config.compression_ratio_threshold,
+            }
+            if self.config.initial_prompt:
+                options["initial_prompt"] = self.config.initial_prompt
+            segments, info = self._model.transcribe(samples, **options)
             text = "".join(segment.text for segment in segments).strip()
             rejected_reason = "empty transcript" if not text and self.config.reject_empty_transcript else None
             elapsed = time.perf_counter() - started

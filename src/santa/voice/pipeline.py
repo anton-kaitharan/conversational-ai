@@ -46,6 +46,13 @@ class PipelineMetrics:
     tts_api_request_count: int = 0
     tts_characters_sent: int = 0
     tts_fallback_reason: str = ""
+    tts_worker_roundtrip_seconds: float | None = None
+    tts_worker_startup_seconds: float | None = None
+    tts_worker_overhead_seconds: float | None = None
+    tts_import_seconds: float | None = None
+    tts_synthesis_call_seconds: float | None = None
+    tts_dependency_import_seconds: float | None = None
+    tts_pipeline_setup_seconds: float | None = None
 
 
 class VoiceConversationPipeline:
@@ -179,6 +186,13 @@ class VoiceConversationPipeline:
                 tts_api_request_count=int(speak_values.get("api_request_count", 0)),
                 tts_characters_sent=int(speak_values.get("characters_sent", 0)),
                 tts_fallback_reason=str(speak_values.get("fallback_reason", "")),
+                tts_worker_roundtrip_seconds=speak_values.get("worker_roundtrip_seconds"),
+                tts_worker_startup_seconds=speak_values.get("worker_startup_seconds"),
+                tts_worker_overhead_seconds=speak_values.get("worker_overhead_seconds"),
+                tts_import_seconds=speak_values.get("import_seconds"),
+                tts_synthesis_call_seconds=speak_values.get("synthesis_call_seconds"),
+                tts_dependency_import_seconds=speak_values.get("dependency_import_seconds"),
+                tts_pipeline_setup_seconds=speak_values.get("pipeline_setup_seconds"),
             )
             return result.text, response, metrics
         except InvalidStateTransition:

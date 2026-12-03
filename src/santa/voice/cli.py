@@ -44,6 +44,24 @@ def _device(value: str | None) -> int | str | None:
     return int(value) if value.isdecimal() else value
 
 
+def _select_performance_mode(
+    requested: str, tts_provider: str, available_ram_gib: float, gpu: tuple[int, int] | None,
+) -> bool:
+    """Keep Qwen resident only when both conservative RAM and VRAM headroom are met."""
+    if requested == "performance" and tts_provider == "kokoro":
+        raise ValueError("performance mode keeps Qwen resident for remote TTS; use auto or sequential with Kokoro")
+    free_vram_mib = (gpu[1] - gpu[0]) if gpu else 0
+    safe = available_ram_gib >= 6.5 and free_vram_mib >= 2560
+    if requested == "performance" and not safe:
+        raise RuntimeError(
+            "performance mode requires at least 6.5 GiB free RAM and 2,560 MiB free VRAM; "
+            f"current values are {available_ram_gib:.2f} GiB and {free_vram_mib} MiB"
+        )
+    return requested == "performance" or (
+        requested == "auto" and tts_provider != "kokoro" and safe
+    )
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run local half-duplex Santa voice conversation")
     parser.add_argument("--input-device", default=os.environ.get("SANTA_AUDIO_INPUT_DEVICE"),
@@ -55,6 +73,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--tts-provider", choices=("auto", "elevenlabs", "kokoro"),
                         default=os.environ.get("TTS_PROVIDER", "auto"),
                         help="TTS provider mode (defaults to TTS_PROVIDER in .env)")
+    parser.add_argument("--execution-mode", choices=("auto", "performance", "sequential"),
+                        default=os.environ.get("SANTA_EXECUTION_MODE", "auto"),
+                        help="auto selects resident Qwen only with 6.5 GiB RAM and 2560 MiB VRAM free")
     parser.add_argument("--wav", type=Path, help="Process one prerecorded WAV through VAD and the full pipeline")
     parser.add_argument("--once", action="store_true", help="Process one utterance then stop")
     parser.add_argument("--playback-tail", type=float,
@@ -210,6 +231,13 @@ def _print_metrics(metrics) -> None:
         f"speech-end-to-speaking={duration(metrics.end_to_end_to_speech_seconds)} "
         f"api-requests={metrics.tts_api_request_count} characters-sent={metrics.tts_characters_sent} "
         f"fallback={metrics.tts_fallback_reason or 'no'} "
+        f"tts-worker-startup={duration(metrics.tts_worker_startup_seconds)} "
+        f"tts-worker-overhead={duration(metrics.tts_worker_overhead_seconds)} "
+        f"tts-worker-roundtrip={duration(metrics.tts_worker_roundtrip_seconds)} "
+        f"tts-imports={duration(metrics.tts_import_seconds)} "
+        f"kokoro-dependency-imports={duration(metrics.tts_dependency_import_seconds)} "
+        f"kokoro-pipeline-setup={duration(metrics.tts_pipeline_setup_seconds)} "
+        f"tts-synthesis-call={duration(metrics.tts_synthesis_call_seconds)} "
         f"RTF={metrics.real_time_factor:.3f} turn={metrics.total_seconds:.2f}s "
         f"min-free-RAM={metrics.min_available_ram_gib if metrics.min_available_ram_gib is not None else 'n/a'} GiB"
     )
@@ -243,7 +271,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.wav is not None and not args.wav.is_file():
         raise ValueError(f"WAV file does not exist: {args.wav}")
 
-    require_memory(3.5)  # Qwen stage preflight; the 4 GiB combined gate remains unchanged.
+    initial_memory = memory_status()
+    if initial_memory is None:
+        raise RuntimeError("Cannot read available RAM; refusing to select a voice execution mode")
+    performance_mode = _select_performance_mode(
+        args.execution_mode, args.tts_provider, initial_memory.available_gib, _gpu_memory_snapshot()
+    )
+    if performance_mode:
+        require_memory(6.5)  # unchanged conservative combined preflight
+    else:
+        require_memory(3.5)  # sequential Qwen stage preflight
     engine_config = LLMConfig.from_environment()
     engine_config = LLMConfig(
         endpoint=engine_config.endpoint,
@@ -252,7 +289,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         max_generated_tokens=engine_config.max_generated_tokens,
         temperature=engine_config.temperature,
         timeout_seconds=engine_config.timeout_seconds,
-        keep_alive="0",  # unload Ollama runner before the isolated Kokoro worker starts
+        keep_alive="5m" if performance_mode else "0",
     )
     engine = OllamaEngine(engine_config)
     try:
@@ -275,7 +312,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         tts_provider=args.tts_provider,
         request_budget_path=(None if args.tts_provider == "kokoro" else remote_test_budget_path()),
         preflight_remote=args.tts_provider != "kokoro",
+        before_local_fallback=engine.unload if performance_mode else None,
     )
+    print(f"[MODE] {'performance (Qwen resident; unload before Kokoro)' if performance_mode else 'sequential (unload each turn)'}")
     pipeline = VoiceConversationPipeline(
         conversation,
         transcribe=runner.transcribe,
@@ -367,4 +406,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     finally:
         if pipeline.state != ConversationState.STOPPED:
             pipeline.stop()
+        if performance_mode:
+            try:
+                engine.unload()
+            except LLMError as exc:
+                print(f"[SHUTDOWN] Ollama model unload failed; configured keep-alive will release it: {exc}",
+                      file=sys.stderr)
     return 0

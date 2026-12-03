@@ -179,6 +179,13 @@ class STTEngineTests(unittest.TestCase):
         self.assertEqual(FakeWhisper.instances, 1)
         self.assertEqual(second.text, "Hello Santa.")
 
+    def test_optional_contextual_vocabulary_prompt_is_passed_without_response_hints(self) -> None:
+        prompt = "Santa Claus, Christmas, reindeer, sleigh, North Pole"
+        engine = FasterWhisperEngine(FasterWhisperConfig(initial_prompt=prompt), model_factory=FakeWhisper)
+        engine.transcribe(np.ones(16_000, dtype=np.float32), language="en")
+        self.assertEqual(engine._model.options["initial_prompt"], prompt)
+        self.assertNotIn("wish list", engine._model.options["initial_prompt"].lower())
+
     def test_empty_audio_does_not_load_model(self) -> None:
         result = self.engine.transcribe(np.zeros(0, dtype=np.float32))
         self.assertEqual(result.text, "")

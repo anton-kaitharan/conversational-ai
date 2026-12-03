@@ -133,6 +133,22 @@ class HybridProviderTests(unittest.TestCase):
         self.assertEqual(result["provider"], "kokoro")
         self.assertEqual(result["api_request_count"], 0)
 
+    def test_performance_fallback_unloads_resident_llm_before_kokoro(self):
+        order = []
+        local = Mock(side_effect=lambda *_: order.append("kokoro") or {"audio_seconds": 1.0})
+        remote = FakeRemote(error=ElevenLabsBillingError("paid_plan_required"))
+        engine = HybridTTSEngine(
+            provider="auto", remote_factory=lambda: remote, local_speak=local,
+            before_local_fallback=lambda: order.append("unload-qwen"),
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            engine._request_budget_path = Path(temp) / "budget.json"
+            with patch("santa.tts.hybrid.memory_status", return_value=SimpleNamespace(available_gib=3.0)):
+                result = engine.speak("A Santa reply.", output_device=4, on_speaking=Mock())
+        self.assertEqual(result["provider"], "kokoro")
+        self.assertEqual(order, ["unload-qwen", "kokoro"])
+        self.assertEqual(result["api_request_count"], 1)
+
     def test_auto_mode_without_key_falls_back_without_network(self):
         with patch.dict(os.environ, {"ELEVENLABS_API_KEY": ""}):
             factory = Mock(side_effect=AssertionError("must not create API client"))

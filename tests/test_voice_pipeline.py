@@ -121,6 +121,20 @@ class WorkerSafetyTests(unittest.TestCase):
             with self.assertRaisesRegex(StageWorkerError, "needs 4.0 GiB"):
                 runner.speak("Merry Christmas", lambda: None)
 
+    def test_parser_exposes_resource_aware_execution_modes(self) -> None:
+        from santa.voice.cli import _parser, _select_performance_mode
+
+        self.assertEqual(_parser().parse_args([]).execution_mode, "auto")
+        self.assertEqual(_parser().parse_args(["--execution-mode", "sequential"]).execution_mode,
+                         "sequential")
+        self.assertEqual(_parser().parse_args(["--execution-mode", "performance"]).execution_mode,
+                         "performance")
+        self.assertFalse(_select_performance_mode("auto", "auto", 6.49, (0, 4096)))
+        self.assertTrue(_select_performance_mode("auto", "auto", 6.5, (100, 3000)))
+        self.assertFalse(_select_performance_mode("auto", "auto", 8.0, (0, 2500)))
+        with self.assertRaisesRegex(RuntimeError, "2,560 MiB free VRAM"):
+            _select_performance_mode("performance", "auto", 8.0, (2000, 4096))
+
 
 if __name__ == "__main__":
     unittest.main()

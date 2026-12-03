@@ -183,6 +183,23 @@ class OllamaEngine:
             for name in names
         )
 
+    def unload(self) -> None:
+        """Ask local Ollama to release this model before a memory-heavy fallback."""
+        body = json.dumps({"model": self.config.model, "prompt": "", "stream": False,
+                           "keep_alive": 0}).encode("utf-8")
+        request = urllib.request.Request(
+            f"{self.config.endpoint}/api/generate", data=body,
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            method="POST",
+        )
+        with self._open(request) as response:
+            try:
+                payload = json.loads(response.read().decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise LLMError("Ollama returned an invalid model-unload response") from exc
+        if payload.get("error"):
+            raise LLMError(f"Ollama could not unload model: {payload['error']}")
+
     def stream_chat(
         self,
         messages: Sequence[Mapping[str, str]],

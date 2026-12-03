@@ -70,6 +70,16 @@ class OllamaEngineTests(unittest.TestCase):
         with patch.object(self.engine, "_open", return_value=response):
             self.assertFalse(self.engine.check_model_available())
 
+    def test_unload_uses_local_generate_endpoint_with_zero_keep_alive(self) -> None:
+        response = FakeResponse(read_value=b'{"response":"","done":true}')
+        with patch.object(self.engine, "_open", return_value=response) as opened:
+            self.engine.unload()
+        request = opened.call_args.args[0]
+        self.assertTrue(request.full_url.endswith("/api/generate"))
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(json.loads(request.data)["keep_alive"], 0)
+        self.assertEqual(json.loads(request.data)["model"], "qwen2.5:3b")
+
     def test_streaming_request_uses_config_and_returns_performance_metrics(self) -> None:
         response = FakeResponse([
             _line({"message": {"role": "assistant", "content": "Ho, ho, ho! "}, "done": False}),

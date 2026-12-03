@@ -199,6 +199,8 @@ class KokoroTTSEngine:
         self._pipelines: dict[str, Any] = {}
         self._loaded_voices: set[tuple[str, str]] = set()
         self._load_seconds = 0.0
+        self._dependency_import_seconds = 0.0
+        self._pipeline_setup_seconds = 0.0
         self._load_started = False
         self._load_memory_before: int | None = None
         self._load_memory_after: int | None = None
@@ -232,9 +234,18 @@ class KokoroTTSEngine:
     def model_load_seconds(self) -> float:
         return self._load_seconds
 
+    @property
+    def dependency_import_seconds(self) -> float:
+        return self._dependency_import_seconds
+
+    @property
+    def pipeline_setup_seconds(self) -> float:
+        return self._pipeline_setup_seconds
+
     def _factories(self) -> tuple[Callable[..., Any], Callable[..., Any]]:
         if self._model_factory is not None and self._pipeline_factory is not None:
             return self._model_factory, self._pipeline_factory
+        import_started = time.perf_counter()
         try:
             os.environ.setdefault("HF_HOME", str(self.cache_dir))
             from kokoro import KModel, KPipeline
@@ -243,6 +254,8 @@ class KokoroTTSEngine:
                 "Kokoro TTS dependencies are missing. Install the reviewed TTS extra "
                 "with `uv sync --extra tts` after approving its download size."
             ) from exc
+        finally:
+            self._dependency_import_seconds += time.perf_counter() - import_started
         self._model_factory = self._model_factory or KModel
         if self._pipeline_factory is None:
             def offline_pipeline_factory(**kwargs: Any) -> Any:
@@ -264,12 +277,14 @@ class KokoroTTSEngine:
                     self._model = model_factory(repo_id=MODEL_REPO).to(self.config.device).eval()
                     self._load_memory_before = memory_before
                     self._load_started = True
+                pipeline_started = time.perf_counter()
                 self._pipelines[language] = pipeline_factory(
                     lang_code=language,
                     repo_id=MODEL_REPO,
                     model=self._model,
                     device=self.config.device,
                 )
+                self._pipeline_setup_seconds += time.perf_counter() - pipeline_started
             except Exception as exc:
                 raise TTSError(
                     f"Unable to load Kokoro-82M for voice {voice!r}: {exc}. "
