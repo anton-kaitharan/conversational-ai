@@ -112,6 +112,11 @@ def _run_elevenlabs(engine: ElevenLabsTTSEngine, args: argparse.Namespace) -> in
         if completed >= MAX_REQUESTS or total_chars + len(text) > MAX_CHARACTERS:
             print("[STOPPED] Approved request/character budget reached")
             break
+        try:
+            _check_memory(args.provider)
+        except RuntimeError as exc:
+            print(f"[STOPPED] {exc}; no further TTS request sent")
+            break
         wav_path = args.out_dir / f"elevenlabs_santa_{index:02d}.wav"
         started = time.perf_counter()
         try:
