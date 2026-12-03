@@ -34,11 +34,15 @@ class PipelineMetrics:
     real_time_factor: float = 0.0
     total_seconds: float = 0.0
     min_available_ram_gib: float | None = None
+    peak_vram_used_mib: int | None = None
+    total_vram_mib: int | None = None
     vad_process_peak_bytes: int | None = None
     asr_process_peak_bytes: int | None = None
     tts_process_peak_bytes: int | None = None
     tts_provider: str = "kokoro"
     tts_first_audio_seconds: float | None = None
+    playback_start_seconds: float | None = None
+    end_to_end_to_speech_seconds: float | None = None
     tts_api_request_count: int = 0
     tts_characters_sent: int = 0
     tts_fallback_reason: str = ""
@@ -117,10 +121,12 @@ class VoiceConversationPipeline:
             speak_started = time.perf_counter()
 
             speaking_marked = False
+            playback_started_at: float | None = None
 
             def mark_speaking() -> None:
-                nonlocal speaking_marked
+                nonlocal speaking_marked, playback_started_at
                 if not speaking_marked:
+                    playback_started_at = time.perf_counter()
                     self.machine.transition(ConversationState.SPEAKING)
                     speaking_marked = True
 
@@ -159,11 +165,17 @@ class VoiceConversationPipeline:
                     ) if value is not None),
                     default=None,
                 ),
+                peak_vram_used_mib=getattr(llm_metrics, "peak_vram_used_mib", None),
+                total_vram_mib=getattr(llm_metrics, "total_vram_mib", None),
                 vad_process_peak_bytes=vad_process_peak_bytes,
                 asr_process_peak_bytes=getattr(result, "process_memory_peak_bytes", None),
                 tts_process_peak_bytes=int(speak_values.get("process_memory_peak_bytes", 0)) or None,
                 tts_provider=str(speak_values.get("provider", "kokoro")),
                 tts_first_audio_seconds=speak_values.get("first_audio_seconds"),
+                playback_start_seconds=(playback_started_at - speak_started
+                                        if playback_started_at is not None else None),
+                end_to_end_to_speech_seconds=(endpoint_seconds + playback_started_at - started
+                                              if playback_started_at is not None else None),
                 tts_api_request_count=int(speak_values.get("api_request_count", 0)),
                 tts_characters_sent=int(speak_values.get("characters_sent", 0)),
                 tts_fallback_reason=str(speak_values.get("fallback_reason", "")),

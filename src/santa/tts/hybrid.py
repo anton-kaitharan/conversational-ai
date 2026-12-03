@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 from .elevenlabs import (
@@ -19,6 +20,8 @@ from .elevenlabs import (
     ElevenLabsTTSEngine,
     ElevenLabsTimeout,
 )
+from .request_budget import TTSBudgetError, remaining_budget, reserve_request
+from santa.dialogue.resources import memory_status
 
 
 @dataclass
@@ -67,6 +70,8 @@ class HybridTTSEngine:
         remote_factory: Callable[[], ElevenLabsTTSEngine] | None = None,
         local_speak: Callable[[str, Callable[[], None]], dict[str, Any]],
         breaker: CircuitBreaker | None = None,
+        request_budget_path: Path | None = None,
+        preflight_remote: bool = False,
     ) -> None:
         self.provider = (provider or os.environ.get("TTS_PROVIDER", "auto")).strip().lower()
         if self.provider not in {"auto", "elevenlabs", "kokoro"}:
@@ -75,6 +80,9 @@ class HybridTTSEngine:
         self._local_speak = local_speak
         self.breaker = breaker or CircuitBreaker()
         self._remote: ElevenLabsTTSEngine | None = None
+        self._request_budget_path = request_budget_path
+        self._preflight_remote = preflight_remote
+        self._account_preflight_complete = False
 
     @staticmethod
     def _sanitized(text: str) -> str:
@@ -117,6 +125,26 @@ class HybridTTSEngine:
         remote_requests_before = self._remote.request_count
         remote_chars_before = self._remote.characters_sent
         try:
+            remaining_requests, remaining_characters = (remaining_budget(self._request_budget_path)
+                                                         if self._request_budget_path else (1, len(clean)))
+            if self._request_budget_path and (
+                remaining_requests < 1 or len(clean) > remaining_characters
+            ):
+                raise TTSBudgetError("Approved remote TTS test budget cannot cover this response")
+            if self._preflight_remote and not self._account_preflight_complete:
+                reserve_characters = remaining_characters
+                self._remote.verify_account_and_voice(reserve_characters=reserve_characters)
+                self._account_preflight_complete = True
+            if self._request_budget_path:
+                memory = memory_status()
+                if memory is None or memory.available_gib < 2.5:
+                    available = "unknown" if memory is None else f"{memory.available_gib:.2f} GiB"
+                    raise ElevenLabsError(
+                        f"Available RAM {available} is below the 2.5 GiB runtime safety floor; "
+                        "remote TTS was not started"
+                    )
+            if self._request_budget_path:
+                reserve_request(clean, path=self._request_budget_path)
             result = self._remote.speak_streaming(
                 clean, output_device=output_device, on_audio_start=on_speaking
             )
@@ -133,6 +161,18 @@ class HybridTTSEngine:
                 "api_request_count": self._remote.request_count - remote_requests_before,
                 "characters_sent": self._remote.characters_sent - remote_chars_before,
                 "fallback_reason": "",
+            }
+        except TTSBudgetError:
+            self.breaker.record_failure(permanent=True)
+            if self.provider == "elevenlabs":
+                raise ElevenLabsQuotaError("Approved remote TTS test budget is exhausted") from None
+            result = self._local_speak(clean, on_speaking)
+            return {
+                **result,
+                "provider": "kokoro",
+                "api_request_count": 0,
+                "characters_sent": 0,
+                "fallback_reason": "approved remote TTS test budget exhausted",
             }
         except ElevenLabsError as exc:
             permanent = isinstance(exc, self._PERMANENT_FAILURES)

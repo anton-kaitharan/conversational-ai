@@ -71,8 +71,11 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(result[:2], ("I would like a red bicycle.", "A red bicycle sounds wonderful!"))
         metrics = result[2]
         self.assertEqual(metrics.asr_load_seconds, 1.0)
+        self.assertEqual(metrics.llm_first_token_seconds, 0.1)
         self.assertEqual(metrics.llm_first_sentence_seconds, 0.2)
         self.assertEqual(metrics.real_time_factor, 0.56)
+        self.assertIsNotNone(metrics.playback_start_seconds)
+        self.assertGreaterEqual(metrics.end_to_end_to_speech_seconds, 0.6)
         self.assertEqual(self.pipeline.state, ConversationState.LISTENING)
         self.assertLess(self.states.index(ConversationState.SPEAKING),
                         len(self.states) - 1)

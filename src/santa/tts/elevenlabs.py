@@ -337,11 +337,12 @@ class ElevenLabsTTSEngine:
                     if play_audio:
                         try:
                             import numpy as np
-                            if audio_started is None:
+                            first_audio_chunk = audio_started is None
+                            if first_audio_chunk:
                                 audio_started = self._clock() - started
-                                if on_audio_start:
-                                    on_audio_start()
                             output_stream.write(np.frombuffer(usable, dtype="<i2"))
+                            if first_audio_chunk and on_audio_start:
+                                on_audio_start()
                         except ElevenLabsError:
                             raise
                         except Exception:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import queue
+import subprocess
 import sys
 import threading
 import time
@@ -17,10 +18,11 @@ from santa.audio.capture import AudioCaptureError, list_input_devices
 from santa.config import load_dotenv
 from santa.dialogue.conversation import ConversationConfig, ConversationSession, SantaConversation
 from santa.dialogue.engine import CancellationToken, LLMConfig, LLMError, OllamaEngine
-from santa.dialogue.resources import require_memory
+from santa.dialogue.resources import memory_status, require_memory
 from santa.voice.pipeline import VoiceConversationPipeline, VoicePipelineError
 from santa.voice.state import ConversationState, InvalidStateTransition
 from santa.voice.workers import SequentialStageRunner, StageWorkerError
+from santa.tts.request_budget import budget_path as remote_test_budget_path
 
 
 @dataclass(frozen=True)
@@ -31,6 +33,8 @@ class _LLMMetrics:
     first_sentence_seconds: float | None
     generation_tokens_per_second: float | None
     min_available_ram_gib: float | None
+    peak_vram_used_mib: int | None
+    total_vram_mib: int | None
 
 
 def _device(value: str | None) -> int | str | None:
@@ -90,12 +94,18 @@ def _generate(conversation: SantaConversation, text: str) -> tuple[str, _LLMMetr
     first_sentence: float | None = None
     parts: list[str] = []
     llm_model_load: float | None = None
+    first_token: float | None = None
     token_rate: float | None = None
     cancellation = CancellationToken()
     monitor_stop = Event()
     from santa.dialogue.resources import memory_status
     initial_memory = memory_status()
     minimum_ram: list[float] = [initial_memory.available_gib] if initial_memory else []
+    gpu_samples: list[tuple[int, int]] = []
+    initial_gpu = _gpu_memory_snapshot()
+    if initial_gpu:
+        gpu_samples.append(initial_gpu)
+    last_gpu_sample = [time.perf_counter()]
 
     def monitor() -> None:
         while not monitor_stop.wait(0.2):
@@ -108,6 +118,12 @@ def _generate(conversation: SantaConversation, text: str) -> tuple[str, _LLMMetr
                 if status.available_gib < 2.5:
                     cancellation.cancel()
                     return
+                now = time.perf_counter()
+                if now - last_gpu_sample[0] >= 1.0:
+                    gpu = _gpu_memory_snapshot()
+                    if gpu:
+                        gpu_samples.append(gpu)
+                    last_gpu_sample[0] = now
             except Exception:
                 continue
 
@@ -123,10 +139,14 @@ def _generate(conversation: SantaConversation, text: str) -> tuple[str, _LLMMetr
             if event.metrics is not None:
                 llm_total = event.metrics.total_seconds
                 llm_model_load = event.metrics.model_load_seconds
+                first_token = event.metrics.first_token_seconds
                 token_rate = event.metrics.generation_tokens_per_second
     finally:
         monitor_stop.set()
         monitor_thread.join(timeout=1.0)
+    final_gpu = _gpu_memory_snapshot()
+    if final_gpu:
+        gpu_samples.append(final_gpu)
     print()
     if cancellation.cancelled:
         raise LLMError("Available RAM fell below 2.5 GiB during Qwen inference; the request was cancelled")
@@ -136,11 +156,27 @@ def _generate(conversation: SantaConversation, text: str) -> tuple[str, _LLMMetr
     return response, _LLMMetrics(
         total_seconds=locals().get("llm_total", time.perf_counter() - started),
         model_load_seconds=llm_model_load,
-        first_token_seconds=None,
+        first_token_seconds=first_token,
         first_sentence_seconds=first_sentence,
         generation_tokens_per_second=token_rate,
         min_available_ram_gib=min(minimum_ram) if minimum_ram else None,
+        peak_vram_used_mib=max((used for used, _ in gpu_samples), default=None),
+        total_vram_mib=max((total for _, total in gpu_samples), default=None),
     )
+
+
+def _gpu_memory_snapshot() -> tuple[int, int] | None:
+    """Read the first NVIDIA device's memory counters without adding dependencies."""
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=2.0, check=True,
+        )
+        first = result.stdout.splitlines()[0]
+        used, total = (int(value.strip()) for value in first.split(",", 1))
+        return used, total
+    except (OSError, subprocess.SubprocessError, IndexError, ValueError):
+        return None
 
 
 def _command_listener(commands: queue.Queue[str]) -> None:
@@ -156,16 +192,22 @@ def _command_listener(commands: queue.Queue[str]) -> None:
 
 
 def _print_metrics(metrics) -> None:
+    def duration(value: float | None) -> str:
+        return "n/a" if value is None else f"{value:.2f}s"
+
     print(
         "[TIMING] "
         f"endpoint={metrics.endpoint_seconds:.2f}s vad-load={metrics.vad_load_seconds:.2f}s "
         f"asr-load={metrics.asr_load_seconds:.2f}s asr={metrics.transcription_seconds:.2f}s "
         f"llm-load={metrics.llm_model_load_seconds} llm={metrics.llm_seconds:.2f}s "
-        f"first-safe-sentence={metrics.llm_first_sentence_seconds} "
+        f"llm-first-token={duration(metrics.llm_first_token_seconds)} "
+        f"first-safe-sentence={duration(metrics.llm_first_sentence_seconds)} "
         f"llm-tokens/s={metrics.llm_generation_tokens_per_second} "
         f"tts-load={metrics.tts_load_seconds:.2f}s synth={metrics.synthesis_seconds:.2f}s "
         f"playback={metrics.playback_seconds:.2f}s audio={metrics.audio_seconds:.2f}s "
-        f"tts-provider={metrics.tts_provider} first-audio={metrics.tts_first_audio_seconds} "
+        f"tts-provider={metrics.tts_provider} first-audio={duration(metrics.tts_first_audio_seconds)} "
+        f"playback-start={duration(metrics.playback_start_seconds)} "
+        f"speech-end-to-speaking={duration(metrics.end_to_end_to_speech_seconds)} "
         f"api-requests={metrics.tts_api_request_count} characters-sent={metrics.tts_characters_sent} "
         f"fallback={metrics.tts_fallback_reason or 'no'} "
         f"RTF={metrics.real_time_factor:.3f} turn={metrics.total_seconds:.2f}s "
@@ -176,6 +218,17 @@ def _print_metrics(metrics) -> None:
                         ("TTS", metrics.tts_process_peak_bytes)):
         if value:
             print(f"[PROCESS RAM] {name} worker peak={value / 1024**2:.0f} MiB working set")
+    ram = memory_status()
+    if ram:
+        print(f"[SYSTEM] RAM available now={ram.available_gib:.2f}/{ram.total_gib:.2f} GiB; "
+              f"turn minimum={metrics.min_available_ram_gib if metrics.min_available_ram_gib is not None else 'n/a'} GiB")
+    gpu_now = _gpu_memory_snapshot()
+    if gpu_now:
+        peak = (f"sampled peak during Qwen={metrics.peak_vram_used_mib}/"
+                f"{metrics.total_vram_mib} MiB; ") if metrics.peak_vram_used_mib is not None else ""
+        print(f"[SYSTEM] VRAM {peak}now={gpu_now[0]}/{gpu_now[1]} MiB")
+    else:
+        print("[SYSTEM] VRAM unavailable (nvidia-smi not found or no supported NVIDIA device)")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -220,6 +273,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         output_device=_device(args.output_device),
         language=None if args.language == "auto" else args.language,
         tts_provider=args.tts_provider,
+        request_budget_path=(None if args.tts_provider == "kokoro" else remote_test_budget_path()),
+        preflight_remote=args.tts_provider != "kokoro",
     )
     pipeline = VoiceConversationPipeline(
         conversation,

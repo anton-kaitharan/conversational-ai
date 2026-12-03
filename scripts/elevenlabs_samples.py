@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
-import os
 import sys
 import time
 from pathlib import Path
@@ -14,6 +12,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from santa.config import load_dotenv  # noqa: E402
 from santa.dialogue.resources import memory_status  # noqa: E402
 from santa.tts.elevenlabs import ElevenLabsError, ElevenLabsTTSEngine  # noqa: E402
+from santa.tts.request_budget import (  # noqa: E402
+    MAX_CHARACTERS, MAX_REQUESTS, TTSBudgetError, budget_path as _budget_path,
+    budget_snapshot as _budget_snapshot, read_budget as _read_budget,
+    reserve_request as _reserve_request,
+)
 
 
 SAMPLES = (
@@ -23,10 +26,6 @@ SAMPLES = (
     "Remember, kindness is the greatest gift of all.",
     "Ho, ho, ho! Have a magical Christmas!",
 )
-MAX_REQUESTS = 5
-MAX_CHARACTERS = 500
-INITIAL_ATTEMPTED_REQUESTS = 1
-INITIAL_ATTEMPTED_CHARACTERS = 39
 MIN_ELEVENLABS_FREE_RAM_GIB = 1.0
 KOKORO_PREFLIGHT_GIB = 4.0
 MODEL_RUNTIME_FLOOR_GIB = 2.5
@@ -79,97 +78,8 @@ def _output_device(value: str) -> int | str:
     return int(value) if value.strip().isdecimal() else value
 
 
-def _budget_path() -> Path:
-    return Path(__file__).resolve().parents[1] / ".cache" / "elevenlabs_test_budget.json"
-
-
-def _read_budget(path: Path) -> dict[str, object]:
-    if not path.exists():
-        return {
-            "version": 1,
-            "attempted_requests": INITIAL_ATTEMPTED_REQUESTS,
-            "attempted_characters": INITIAL_ATTEMPTED_CHARACTERS,
-            "sample_indices": [],
-        }
-    try:
-        state = json.loads(path.read_text(encoding="utf-8"))
-        requests = state["attempted_requests"]
-        characters = state["attempted_characters"]
-        indices = state["sample_indices"]
-        if (state.get("version") != 1 or not isinstance(requests, int)
-                or not isinstance(characters, int) or not isinstance(indices, list)
-                or not all(isinstance(index, int) and 1 <= index <= len(SAMPLES) for index in indices)
-                or requests < INITIAL_ATTEMPTED_REQUESTS
-                or characters < INITIAL_ATTEMPTED_CHARACTERS
-                or requests > MAX_REQUESTS or characters > MAX_CHARACTERS):
-            raise ValueError("invalid fields")
-        return state
-    except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
-        raise RuntimeError(
-            f"Cumulative TTS budget ledger is invalid at {path}; refusing to send requests. "
-            "Review or restore the ledger manually; it will not be reset automatically."
-        ) from None
-
-
-def _save_budget(path: Path, state: dict[str, object]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
-    os.replace(temporary, path)
-
-
-def _budget_snapshot(path: Path) -> dict[str, object]:
-    lock_path = path.with_name(path.name + ".lock")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        lock_fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        raise RuntimeError(
-            f"Budget ledger is locked at {lock_path}; refusing to risk exceeding the approved limit"
-        ) from None
-    try:
-        os.close(lock_fd)
-        state = _read_budget(path)
-        if not path.exists():
-            _save_budget(path, state)
-        return state
-    finally:
-        try:
-            lock_path.unlink()
-        except FileNotFoundError:
-            pass
-
-
 def _reserve_budget(path: Path, text: str, sample_index: int) -> dict[str, object]:
-    lock_path = path.with_name(path.name + ".lock")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        lock_fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        raise RuntimeError(
-            f"Budget ledger is locked at {lock_path}; refusing to risk exceeding the approved limit"
-        ) from None
-    try:
-        os.close(lock_fd)
-        state = _read_budget(path)
-        requests = int(state["attempted_requests"])
-        characters = int(state["attempted_characters"])
-        if sample_index in state["sample_indices"]:
-            raise RuntimeError(f"Sample {sample_index} has already been attempted; it will not be retried")
-        if requests + 1 > MAX_REQUESTS or characters + len(text) > MAX_CHARACTERS:
-            raise RuntimeError("Cumulative approved TTS budget is exhausted; no request was sent")
-        updated = {**state,
-                   "attempted_requests": requests + 1,
-                   "attempted_characters": characters + len(text),
-                   "sample_indices": list(state["sample_indices"]) + [sample_index]}
-        # Reserve before the network call. Failed or interrupted requests count.
-        _save_budget(path, updated)
-        return updated
-    finally:
-        try:
-            lock_path.unlink()
-        except FileNotFoundError:
-            pass
+    return _reserve_request(text, sample_index=sample_index, path=path)
 
 
 def _remaining_samples(state: dict[str, object], single_sample: bool) -> list[tuple[int, str]]:

@@ -204,6 +204,8 @@ class SequentialStageRunner:
     minimum_available_gib: float | None = None
     _hybrid_tts: Any | None = None
     tts_provider: str | None = None
+    request_budget_path: Path | None = None
+    preflight_remote: bool = False
 
     def _run(self, stage: str, payload: dict[str, Any],
              on_event: Callable[[str], None] | None = None,
@@ -299,7 +301,9 @@ class SequentialStageRunner:
 
         if self._hybrid_tts is None:
             self._hybrid_tts = HybridTTSEngine(
-                provider=self.tts_provider, local_speak=local_speak
+                provider=self.tts_provider, local_speak=local_speak,
+                request_budget_path=self.request_budget_path,
+                preflight_remote=self.preflight_remote,
             )
         else:
             self._hybrid_tts._local_speak = local_speak

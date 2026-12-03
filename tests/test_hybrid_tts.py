@@ -32,6 +32,7 @@ from santa.tts.elevenlabs import (  # noqa: E402
     InterruptedAudioStream,
 )
 from santa.tts.hybrid import CircuitBreaker, HybridTTSEngine  # noqa: E402
+from santa.tts.request_budget import read_budget  # noqa: E402
 
 
 class FakeResponse:
@@ -81,6 +82,11 @@ class FakeRemote:
         self.request_count = 0
         self.characters_sent = 0
         self.texts = []
+        self.preflight_reservations = []
+
+    def verify_account_and_voice(self, *, reserve_characters=0):
+        self.preflight_reservations.append(reserve_characters)
+        return {"voice_verified": True, "model_verified": True}
 
     def speak_streaming(self, text, *, output_device=None, on_audio_start=None):
         self.request_count += 1
@@ -192,6 +198,58 @@ class HybridProviderTests(unittest.TestCase):
         with self.assertRaises(ElevenLabsAuthenticationError):
             engine.speak("A safe sentence.", output_device=None, on_speaking=Mock())
         local.assert_not_called()
+
+    def test_conversation_and_sample_script_share_the_same_persistent_budget(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "budget.json"
+            remote = FakeRemote()
+            engine = HybridTTSEngine(
+                provider="auto", remote_factory=lambda: remote, local_speak=self.local,
+                request_budget_path=path, preflight_remote=True,
+            )
+            with patch("santa.tts.hybrid.memory_status", return_value=SimpleNamespace(available_gib=3.0)):
+                first = engine.speak("A short Santa reply.", output_device=4, on_speaking=Mock())
+            self.assertEqual(first["provider"], "elevenlabs")
+            self.assertEqual(remote.preflight_reservations, [461])
+            state = read_budget(path)
+            self.assertEqual(state["attempted_requests"], 2)
+            self.assertEqual(state["attempted_characters"], 39 + len("A short Santa reply."))
+            self.assertEqual(state["pipeline_requests"], 1)
+
+    def test_paid_plan_failure_consumes_shared_budget_and_is_never_retried(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "budget.json"
+            remote = FakeRemote(error=ElevenLabsBillingError("paid_plan_required"))
+            local = Mock(return_value={"audio_seconds": 1.0})
+            engine = HybridTTSEngine(
+                provider="auto", remote_factory=lambda: remote, local_speak=local,
+                request_budget_path=path,
+            )
+            with patch("santa.tts.hybrid.memory_status", return_value=SimpleNamespace(available_gib=3.0)):
+                first = engine.speak("One Santa answer.", output_device=4, on_speaking=Mock())
+                second = engine.speak("A second answer.", output_device=4, on_speaking=Mock())
+            self.assertEqual(first["provider"], "kokoro")
+            self.assertEqual(first["api_request_count"], 1)
+            self.assertEqual(second["api_request_count"], 0)
+            self.assertEqual(remote.request_count, 1)
+            state = read_budget(path)
+            self.assertEqual(state["attempted_requests"], 2)
+            self.assertEqual(state["pipeline_requests"], 1)
+
+    def test_conversation_remote_tts_respects_runtime_ram_floor_before_reserving(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "budget.json"
+            remote = FakeRemote()
+            local = Mock(return_value={"audio_seconds": 1.0})
+            engine = HybridTTSEngine(
+                provider="auto", remote_factory=lambda: remote, local_speak=local,
+                request_budget_path=path, preflight_remote=True,
+            )
+            with patch("santa.tts.hybrid.memory_status", return_value=SimpleNamespace(available_gib=2.4)):
+                result = engine.speak("A safe response.", output_device=4, on_speaking=Mock())
+            self.assertEqual(result["provider"], "kokoro")
+            self.assertEqual(remote.request_count, 0)
+            self.assertEqual(read_budget(path)["attempted_requests"], 1)
 
 
 class ElevenLabsAdapterTests(unittest.TestCase):

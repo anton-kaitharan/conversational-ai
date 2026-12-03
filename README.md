@@ -4,7 +4,7 @@ Offline-first conversational animatronic Santa Claus. The system is planned to c
 
 ## Current stage
 
-Phase 1 TTS and Phase 2 speech input are complete. Live English microphone capture is verified, with inconsistent transcription accuracy documented below. English is the default MVP language; Malayalam is deferred. Phase 3 functional acceptance is complete using the approved sequential model lifecycle. The user confirmed all four manual model checks were performed with external internet disconnected. Simultaneous four-model operation remains a deferred performance task. Phase 4 implements half-duplex conversation and hybrid ElevenLabs/Kokoro speech; live cloud verification is pending. Robotics remains future work. See [PROJECT_PLAN.md](PROJECT_PLAN.md) for details.
+Phase 1 TTS and Phase 2 speech input are complete. Live English microphone capture is verified, with inconsistent transcription accuracy documented below. English is the default MVP language; Malayalam is deferred. Phase 3 functional acceptance is complete using the approved sequential model lifecycle. The user confirmed all four manual model checks were performed with external internet disconnected. Simultaneous four-model operation remains a deferred performance task. Phase 4 implements half-duplex conversation and hybrid ElevenLabs/Kokoro speech; standalone ElevenLabs TTS is verified and live full-pipeline microphone testing remains. Robotics remains future work. See [PROJECT_PLAN.md](PROJECT_PLAN.md) for details.
 
 ## Phase 4 — Half-duplex voice conversation
 
@@ -36,7 +36,7 @@ uv run --no-sync python scripts/santa_voice.py --input-device 2 --output-device 
 
 Speak one short English sentence after `[LISTENING]`; wait for Santa to finish before speaking again. Type `/reset` to clear visitor memory, `/quit` or Ctrl+C to stop. No voice recording is written. The application prints recognized text, safe generated sentences, per-stage load/latency and RTF, minimum sampled free RAM, and VAD/ASR/TTS worker peak working sets when a complete turn succeeds. Use `--language auto` only for an experiment; English remains the default. Output device IDs may change when Windows devices are connected or disconnected, so rerun `--list-devices` when needed.
 
-### ElevenLabs hybrid TTS (implementation ready; live verification pending)
+### ElevenLabs hybrid TTS (standalone voice verified; live conversation pending)
 
 `TTS_PROVIDER` accepts `auto`, `elevenlabs`, or `kokoro`. Auto mode streams PCM from ElevenLabs and falls back to the local Kokoro model after remote failures; authentication, quota, billing, and rate-limit failures open the circuit to avoid repeated calls. Explicit `elevenlabs` mode reports failures instead of falling back. For standalone voice tests, `scripts/elevenlabs_samples.py --provider elevenlabs` loads no Kokoro, Faster Whisper, Silero, or Qwen models and does not import the Kokoro adapter or ML dependencies. It has a lightweight 1.0 GiB available-RAM minimum; Kokoro and compare modes retain the existing 4.0 GiB preflight and 2.5 GiB runtime floor. Model and voice compatibility, remaining character balance, and disabled overage are checked before the sample runner sends synthesis requests. The script is capped at five requests and 500 input characters; its fixed five sample lines total 207 characters. It writes WAVs under ignored `artifacts/elevenlabs_comparison/` and plays through the selected Windows output device.
 
@@ -48,23 +48,78 @@ The first read-only preflight call is `GET /v1/user/subscription`. The caller's 
 
 For the existing safety preflight, the minimum additional scope to try is **User: Read**, needed for the subscription metadata check, while keeping **Text to Speech**, **Voices: Read**, and **Models** as currently scoped. Do not enable User: Write or remove key restrictions. ElevenLabs documents the subscription route and user-resource read scopes separately; exact per-key enforcement is not specified on the endpoint reference, so this mapping is a least-privilege recommendation. Keep the preflight fail-closed: it must confirm overage disabled and adequate remaining allowance before any speech request.
 
-The prior ElevenLabs library voice returned HTTP 402 `paid_plan_required` on a TTS attempt because Free accounts cannot use that library voice through the API. The user created a new Santa voice, ID `CivwhXfyLTl6dlBy5smk`. A safe local `.env` check confirmed that this ID is configured and that the API key is present without printing the key. The new voice's API eligibility still needs the single-sample check below; the previous successful account/voice/model metadata preflight was for the old voice and reported Free tier, **8,570** characters remaining, overage disabled, three metadata GETs, and zero TTS requests.
+The previous ElevenLabs library voice failed with HTTP 402 `paid_plan_required` on the Free plan. The user created a custom Voice Design Santa voice, ID `CivwhXfyLTl6dlBy5smk`; local `.env` configuration is verified without exposing the API key. The user then confirmed that this custom voice successfully generated and played on the Free plan with `eleven_flash_v2_5`.
 
-The cumulative test budget is **5 requests / 500 characters**. The previous failed attempt counts as **1 request / 39 characters**, leaving **4 requests / 461 characters**. The script persists the ledger in ignored `.cache/elevenlabs_test_budget.json`, seeds that baseline if no ledger exists, reserves a request before sending it, counts failures conservatively, and refuses corrupt/locked ledgers rather than resetting them. A `paid_plan_required` 402 is a non-retryable billing failure; the runner stops after one attempt. At the latest user report, available RAM was **2.42 GiB**, below Kokoro's reserve but above the standalone ElevenLabs 1.0 GiB floor. ElevenLabs-only mode loads no local models.
+#### Confirmed standalone ElevenLabs sample
 
-Run the approved initial sample manually on Realtek speaker device 4 (one request, 39 characters maximum):
+- Time to first audio: **3.652 s**; synthesis latency: **5.423 s**; audio duration: **1.718 s**; playback duration: **1.970 s**; total wall time: **5.627 s**.
+- Peak process RAM: **44 MiB**; available system RAM at the time: about **2.02 GiB**.
+- The run made **1 successful** TTS request. Cumulative accounting is **2/5 requests and 78/500 characters**, leaving **3 requests / 422 characters**. The earlier 1/39 attempt remains counted.
+
+These are standalone custom-voice measurements. Kokoro's previous measurements were collected in separate runs under different conditions; they do not establish that ElevenLabs is faster than Kokoro.
+
+The standalone sample runner and live conversation now share the persistent ignored ledger at `.cache/elevenlabs_test_budget.json`. It preserves the 5/500 cap across processes, reserves each request before sending it, and counts failures conservatively. The conversation runs a read-only subscription, overage, quota, model, and voice preflight before its first remote synthesis request. A `paid_plan_required` HTTP 402 is non-retryable and opens the circuit breaker. In `auto` mode, local Kokoro fallback remains subject to its existing 4.0 GiB preflight and 2.5 GiB runtime floor.
+
+The latest reported available RAM is approximately **2.02 GiB**. That is below the conversation's 3.5 GiB Qwen start check and the 4.0 GiB Kokoro fallback preflight. Do not start the full conversation or any Kokoro fallback test until at least **4.0 GiB** is available. The standalone ElevenLabs process itself used little memory, but it did not load STT, Qwen, VAD, or Kokoro.
+
+#### Manual full-pipeline verification
+
+Check free system RAM:
 
 ```powershell
-uv run --no-sync python scripts\elevenlabs_samples.py --provider elevenlabs --single-sample --output-device 4
+$os = Get-CimInstance Win32_OperatingSystem
+$freeGiB = [math]::Round($os.FreePhysicalMemory / 1MB, 2)
+"Available RAM: $freeGiB GiB"
 ```
 
-After a successful single-sample check, the default multi-sample mode selects only unattempted samples and still obeys the cumulative ledger; it will stop at the remaining request or character ceiling.
+Once RAM is at least **4.0 GiB** (to keep Kokoro fallback viable), start the English-first hybrid conversation on microphone 2 and speaker 4:
 
-Read-only check only, with no synthesis:
+```powershell
+$os = Get-CimInstance Win32_OperatingSystem
+$freeGiB = [math]::Round($os.FreePhysicalMemory / 1MB, 2)
+if ($freeGiB -lt 4.0) { throw "Need at least 4.0 GiB free RAM; found $freeGiB GiB" }
+$env:HF_HUB_OFFLINE = '1'
+$env:HF_DATASETS_OFFLINE = '1'
+uv run --no-sync python scripts\santa_voice.py --input-device 2 --output-device 4 --language en --tts-provider auto
+```
+
+For local-only mode (no ElevenLabs requests):
+
+```powershell
+$os = Get-CimInstance Win32_OperatingSystem
+$freeGiB = [math]::Round($os.FreePhysicalMemory / 1MB, 2)
+if ($freeGiB -lt 4.0) { throw "Kokoro requires at least 4.0 GiB free RAM; found $freeGiB GiB" }
+uv run --no-sync python scripts\santa_voice.py --input-device 2 --output-device 4 --language en --tts-provider kokoro
+```
+
+To exercise the real local Kokoro fallback without contacting ElevenLabs, temporarily blank only the current PowerShell process's API-key environment value. The `.env` file remains unchanged; restore the environment automatically when the run ends. Run only with at least 4.0 GiB free:
+
+```powershell
+$os = Get-CimInstance Win32_OperatingSystem
+$freeGiB = [math]::Round($os.FreePhysicalMemory / 1MB, 2)
+if ($freeGiB -lt 4.0) { throw "Kokoro fallback requires at least 4.0 GiB free RAM; found $freeGiB GiB" }
+$hadApiKey = Test-Path Env:ELEVENLABS_API_KEY
+$previousApiKey = $env:ELEVENLABS_API_KEY
+$env:ELEVENLABS_API_KEY = ''
+try {
+    uv run --no-sync python scripts\santa_voice.py --input-device 2 --output-device 4 --language en --tts-provider auto
+} finally {
+    if ($hadApiKey) { $env:ELEVENLABS_API_KEY = $previousApiKey }
+    else { Remove-Item Env:ELEVENLABS_API_KEY -ErrorAction SilentlyContinue }
+}
+```
+
+Type `/quit` to stop gracefully, or press Ctrl+C; type `/reset` to clear the in-memory visitor session. The fallback test above exercises the actual Kokoro path without an external request; mocked regression tests cover the billing-failure routing. Do not claim an actual API-failure fallback until a safe manual test is done while RAM is sufficient.
+
+The pipeline prints VAD endpoint delay, ASR inference, Qwen first-token and response latency, ElevenLabs time to first audio, output playback-start callback time, estimated speech-end-to-speaking latency, selected provider/fallback reason, RAM, and sampled NVIDIA VRAM. VRAM is sampled during Qwen with `nvidia-smi`; if unavailable, the report says so. Half-duplex sequencing, bounded queues, session reset, privacy checks, and graceful stop are covered by hardware-free regression tests. Full live microphone-to-speaker verification remains for the user.
+
+Read-only standalone ElevenLabs preflight (no synthesis) remains available:
 
 ```powershell
 uv run --no-sync python scripts\elevenlabs_samples.py --provider elevenlabs --preflight-only
 ```
+
+The earlier single-sample command is no longer needed; it has completed successfully. The ledger prevents its sample from being repeated.
 
 Kokoro-only or compare mode still requires at least 4.0 GiB available RAM before loading the local model:
 
