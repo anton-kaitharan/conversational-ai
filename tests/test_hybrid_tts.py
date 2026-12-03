@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import io
 import os
 import socket
 import sys
@@ -256,6 +257,33 @@ class ElevenLabsAdapterTests(unittest.TestCase):
                     engine.synthesize("Merry Christmas!")
                 self.assertNotIn("private response body", str(caught.exception))
                 self.assertNotIn(self.config.api_key, str(caught.exception))
+
+    def test_http_auth_error_includes_endpoint_and_sanitized_provider_code(self):
+        body = json.dumps({"detail": {"type": "authentication_error",
+                                      "code": "invalid_api_key",
+                                      "message": "Invalid API key"}}).encode()
+        def fail(request, **_kwargs):
+            raise urllib.error.HTTPError(request.full_url, 401, "Unauthorized", {}, io.BytesIO(body))
+        engine = ElevenLabsTTSEngine(self.config, opener=fail)
+        with self.assertRaises(ElevenLabsAuthenticationError) as caught:
+            engine.verify_account_and_voice()
+        message = str(caught.exception)
+        self.assertIn("GET /v1/user/subscription", message)
+        self.assertIn("HTTP 401", message)
+        self.assertIn("invalid_api_key", message)
+        self.assertNotIn(self.config.api_key, message)
+
+    def test_http_auth_error_redacts_key_from_provider_message(self):
+        body = json.dumps({"detail": {"type": "authentication_error",
+                                      "code": "unauthorized",
+                                      "message": f"bad key {self.config.api_key}"}}).encode()
+        def fail(request, **_kwargs):
+            raise urllib.error.HTTPError(request.full_url, 401, "Unauthorized", {}, io.BytesIO(body))
+        engine = ElevenLabsTTSEngine(self.config, opener=fail)
+        with self.assertRaises(ElevenLabsAuthenticationError) as caught:
+            engine.verify_account_and_voice()
+        self.assertNotIn(self.config.api_key, str(caught.exception))
+        self.assertIn("[REDACTED]", str(caught.exception))
 
     def test_interrupted_pcm_stream_is_detected(self):
         engine = ElevenLabsTTSEngine(self.config, opener=Mock(

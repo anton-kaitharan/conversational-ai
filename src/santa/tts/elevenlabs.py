@@ -175,10 +175,17 @@ class ElevenLabsTTSEngine:
         except urllib.error.HTTPError as exc:
             status = int(exc.code)
             try:
+                body = exc.read(8192)
+                detail = _safe_api_error_detail(body, self.config.api_key)
+            except Exception:
+                detail = {}
+            try:
                 exc.close()
             except Exception:
                 pass
-            raise _http_error(status) from None
+            parsed = urllib.parse.urlsplit(request.full_url)
+            endpoint = parsed.path or "/"
+            raise _http_error(status, request.get_method(), endpoint, detail) from None
         except (urllib.error.URLError, socket.timeout, TimeoutError, OSError) as exc:
             if isinstance(exc, (socket.timeout, TimeoutError)) or isinstance(getattr(exc, "reason", None), socket.timeout):
                 raise ElevenLabsTimeout("ElevenLabs request timed out") from None
@@ -413,15 +420,55 @@ class ElevenLabsTTSEngine:
             raise AudioPlaybackError(f"Audio playback failed for output device {device!r}") from None
 
 
-def _http_error(status: int) -> ElevenLabsError:
+def _safe_api_error_detail(body: bytes, api_key: str) -> dict[str, str]:
+    """Extract only bounded, non-secret error fields from the provider response."""
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    detail = payload.get("detail", payload) if isinstance(payload, dict) else {}
+    if isinstance(detail, list):
+        detail = detail[0] if detail and isinstance(detail[0], dict) else {}
+    if not isinstance(detail, dict):
+        return {}
+    values: dict[str, str] = {}
+    for field in ("code", "type", "status", "message"):
+        value = detail.get(field)
+        if isinstance(value, str):
+            value = value.replace(api_key, "[REDACTED]")
+            value = re.sub(r"(?i)(xi-api-key|api[_ -]?key|token)(\s*[:=]\s*)[^\s,;]+", r"\1\2[REDACTED]", value)
+            value = re.sub(r"https?://\S+", "[URL]", value)
+            values[field] = value[:240]
+    return values
+
+
+def _http_error(status: int, method: str = "?", endpoint: str = "?",
+                detail: dict[str, str] | None = None) -> ElevenLabsError:
+    details = detail or {}
+    code = details.get("code") or details.get("status")
+    error_type = details.get("type")
+    suffix = f" (code={code}" if code else " ("
+    if error_type:
+        suffix += f", type={error_type}"
+    suffix += ")" if suffix else ""
+    message = details.get("message")
+    extra = f": {message}" if message else ""
+    context = f"{method} {endpoint} returned HTTP {status}{suffix}{extra}"
     if status in (401, 403):
-        return ElevenLabsAuthenticationError(f"ElevenLabs rejected authentication/permission (HTTP {status})")
+        code_normalized = (code or "").lower()
+        if code_normalized in {"invalid_api_key", "missing_api_key", "invalid_authorization_header"}:
+            diagnosis = "; check whether the API key is valid, active, and sent in xi-api-key"
+        elif code_normalized in {"missing_permissions", "insufficient_permissions", "forbidden"}:
+            diagnosis = "; the key is recognized but lacks permission for this endpoint"
+        else:
+            diagnosis = "; inspect provider error code to distinguish credentials from endpoint permission"
+        return ElevenLabsAuthenticationError(f"ElevenLabs {context}{diagnosis}")
     if status == 402:
-        return ElevenLabsBillingError("ElevenLabs billing requires attention (HTTP 402)")
+        return ElevenLabsBillingError(f"ElevenLabs {context}; billing requires attention")
     if status == 429:
-        return ElevenLabsRateLimitError("ElevenLabs quota or rate limit reached (HTTP 429)")
+        return ElevenLabsRateLimitError(f"ElevenLabs {context}; quota or rate limit reached")
     if status in (400, 404, 422):
-        return ElevenLabsRequestError(f"ElevenLabs rejected the configured request (HTTP {status})")
+        return ElevenLabsRequestError(f"ElevenLabs {context}; request was rejected")
     if status >= 500:
-        return ElevenLabsNetworkError(f"ElevenLabs service returned HTTP {status}")
-    return ElevenLabsError(f"ElevenLabs returned HTTP {status}")
+        return ElevenLabsNetworkError(f"ElevenLabs service {context}")
+    return ElevenLabsError(f"ElevenLabs {context}")
