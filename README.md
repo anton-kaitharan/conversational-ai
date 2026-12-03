@@ -6,6 +6,45 @@ Offline-first conversational animatronic Santa Claus. The system is planned to c
 
 Phase 1 TTS and Phase 2 speech input are complete. Live English microphone capture is verified, with inconsistent transcription accuracy documented below. English is the default MVP language; Malayalam is deferred. Phase 3 functional acceptance is complete using the approved sequential model lifecycle. The user confirmed all four manual model checks were performed with external internet disconnected. Simultaneous four-model operation remains a deferred performance task. Phase 4 implements the half-duplex voice conversation coordinator; robotics remains future work. See [PROJECT_PLAN.md](PROJECT_PLAN.md) for details.
 
+## Phase 4 — Half-duplex voice conversation
+
+The voice coordinator runs one visitor turn at a time: Silero VAD and capture, Faster Whisper CPU INT8, local Ollama/Qwen, then Kokoro `am_santa` playback. VAD/capture, ASR, and TTS run in separate short-lived Windows worker processes. Qwen is requested with `keep_alive=0`; it is unloaded before Kokoro starts. Visitor audio is held in bounded RAM buffers and sent over local process IPC; the application does not save microphone audio or transcripts. The microphone worker exits before ASR and is not reopened until playback and the configurable quiet tail finish, preventing Santa from transcribing its own voice. Safe streamed sentences are printed as Qwen generates them.
+
+The coordinator reports explicit `INITIALIZING`, `LISTENING`, `SPEECH_DETECTED`, `TRANSCRIBING`, `THINKING`, `SYNTHESIZING`, `SPEAKING`, `RECOVERING`, and `STOPPED` states. A session is memory-only, retains the existing bounded conversation history, and can be cleared with `/reset`. A transient stage/device error retries with backoff; three consecutive failures stop the loop. A 3.0 GiB preflight protects VAD/ASR stages, Kokoro requires at least 4.0 GiB free before loading, Qwen requires 3.5 GiB, and any worker is stopped if available RAM falls below the existing 2.5 GiB runtime floor. The unchanged 6.5 GiB combined-stack preflight applies to simultaneous-model benchmarks, not this sequential mode.
+
+List available microphone and speaker endpoints (the input adapter converts supported source rates to 16 kHz for VAD/ASR):
+
+```powershell
+uv run --no-sync python scripts/santa_voice.py --list-devices
+```
+
+Run one prerecorded end-to-end sample through VAD, speech recognition, local conversation, synthesis, and speaker playback:
+
+```powershell
+$env:HF_HUB_OFFLINE = '1'
+$env:HF_DATASETS_OFFLINE = '1'
+uv run --no-sync python scripts/santa_voice.py --once --wav artifacts/voice_comparison/am_santa_speed_1.wav --output-device 4
+```
+
+Run the live half-duplex microphone loop (Realtek MME microphone ID 2 and speaker ID 4 on the last device inventory):
+
+```powershell
+$env:HF_HUB_OFFLINE = '1'
+$env:HF_DATASETS_OFFLINE = '1'
+uv run --no-sync python scripts/santa_voice.py --input-device 2 --output-device 4
+```
+
+Speak one short English sentence after `[LISTENING]`; wait for Santa to finish before speaking again. Type `/reset` to clear visitor memory, `/quit` or Ctrl+C to stop. No voice recording is written. The application prints recognized text, safe generated sentences, per-stage load/latency and RTF, minimum sampled free RAM, and VAD/ASR/TTS worker peak working sets when a complete turn succeeds. Use `--language auto` only for an experiment; English remains the default. Output device IDs may change when Windows devices are connected or disconnected, so rerun `--list-devices` when needed.
+
+#### Phase 4 verification (2026-12-03)
+
+- No Python dependency or model asset was added/downloaded. The end-to-end run forced Hugging Face offline mode and used only cached Kokoro, Faster Whisper, Silero, and local Ollama/Qwen assets.
+- One actual prerecorded turn completed through all stages and played through Windows SoundDevice device 4, `Speakers (Realtek(R) Audio), MME`. Recognized speech: “Ho ho ho! Merry Christmas! Welcome my little friend! Tell me what would you like for Christmas?” Qwen replied with a context-appropriate safe sentence.
+- On that successful run, VAD load was 3.50 s; ASR load/inference 1.21/1.20 s; Qwen total/first safe sentence 5.44/5.09 s; Kokoro load/synthesis 2.99/5.06 s for 7.07 s of audio (RTF 0.716); speaker playback took 8.50 s; full turn including process startup/teardown was 37.66 s. The successful first run preceded the addition of per-worker RAM output, so its peak RAM was not captured.
+- A second run confirmed the active guard: after VAD/ASR and Qwen succeeded, sampled available RAM crossed below 2.5 GiB while Kokoro was loading; its worker was terminated before playback. Immediate post-stop system RAM was 3.44 GiB of 11.86 GiB. The earlier starting snapshot was 5.23 GiB. The exact transient nadir was not retained in that run; the guard now includes the observed value in its error message. Kokoro's preflight was raised from 3.8 to 4.0 GiB to preserve the 4 GiB reserve. Do not lower either gate. Run the live test only when the Kokoro stage has enough headroom; a complete successful run and this guarded stop demonstrate that available RAM is variable under Windows workload.
+- The existing isolated Phase 3 resource samples remain the reference peaks (VAD 230 MiB, ASR 328 MiB, Kokoro 1,324 MiB process working set). The successful integrated run predates per-stage peak reporting; the aborted integrated run did not produce a full resource report. Ollama runner host working set and VRAM during this voice turn were not sampled (prior Qwen benchmark reported 100% GPU and 2,065 MiB VRAM).
+- Automated verification: **50 tests pass**, including 7 new voice state/pipeline tests; source compilation and `git diff --check` pass. The prerecorded path and Realtek speaker playback were exercised. **Live microphone-to-speaker testing remains for the user**; no live Phase 4 pickup claim is made. Bluetooth latency compensation, device reconnect behavior on a Bluetooth endpoint, and ESP32/robotics are future work.
+
 ## Environment
 
 - Windows 11; CPython 3.11; `uv` project management.
@@ -197,5 +236,3 @@ uv run --no-sync python scripts\santa_stt.py listen --device 2
 For continuous recognition, say two English sentences separated by a pause, for example: “Hello Santa, can you hear me? I would like a red bicycle for Christmas.” The CLI defaults to forced English. Use `--language auto` only for an experiment; Malayalam with `--language ml` is deferred. Check `[SPEECH DETECTED]`, `[TRANSCRIBING]`, and the transcript. Each speech-start marker corresponds to a VAD start; finalized utterances are submitted once. Queued utterances older than 8 seconds and overload drops are reported. Press Ctrl+C to stop. If RMS stays near zero, compare devices 20, 3, and 21 in `test-mic`; inspect **Settings → System → Sound → Input** for selected microphone/input volume and **Settings → Privacy & security → Microphone** for desktop-app access.
 
 Phase 2 is verified for live English speech pickup and bounded English-first STT. Accuracy is not perfect; Malayalam remains deferred. Weak audio below RMS 0.002 is rejected by default (`SANTA_ASR_MIN_RMS`); empty transcripts are rejected by default (`SANTA_ASR_REJECT_EMPTY=1`). Faster Whisper uses no-speech threshold 0.6, log-probability threshold -1.0, compression ratio threshold 2.4, and disabled prior-text conditioning. These can be configured in `.env`; auto mode is opt-in with `--language auto` or `SANTA_ASR_LANGUAGE=auto`.
-
-Current Ollama preflight found Ollama 0.40.19 installed and running, but no local models. Its current model directory is `%USERPROFILE%\.ollama\models` (blobs empty), not the proposed E: path. Latest free space is C: **11.31 GiB**, E: **74.18 GiB**; available RAM was **1.29 GiB of 11.86 GiB**; GTX 1650 has 4 GiB VRAM, with 3.85 GiB free. A read-only scan found 2.77 GiB in the user's C: `.cache` (mostly 2.01 GiB of Codex runtimes, plus Selenium 0.36 GiB, Torch 0.23 GiB, and Hugging Face 0.16 GiB); it does not establish the cause of the previously reported free-space change. Nothing was deleted or moved. Phase 3 has not begun and no model was downloaded. Ollama's registry lists Qwen2.5 3B Q4_K_M at **1.9 GB** under the Qwen License, and Qwen2.5 1.5B Q4_K_M at **986 MB** under Apache 2.0. The 3B weights fit within reported free VRAM by file size, but actual offload and combined memory use are unverified; current free host RAM was only 1.29 GiB. Recommendation: request approval for one Qwen2.5 3B download after directing Ollama storage to E:. Ollama currently points at C:, and no storage settings were changed. See [PROJECT_PLAN.md](PROJECT_PLAN.md) for the detailed preflight.

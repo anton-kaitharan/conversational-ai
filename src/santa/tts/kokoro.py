@@ -394,6 +394,12 @@ class KokoroTTSEngine:
         output_device: int | str | None = None,
     ) -> SynthesisResult:
         result = self.synthesize(text, voice=voice, speed=speed)
+        self.play(result, output_device=output_device)
+        return result
+
+    def play(
+        self, result: SynthesisResult, *, output_device: int | str | None = None
+    ) -> None:
         device = self.config.output_device if output_device is None else output_device
         try:
             player = self._player or importlib.import_module("sounddevice")
@@ -404,4 +410,3 @@ class KokoroTTSEngine:
                 f"Audio playback failed for output device {device!r}: {exc}. "
                 "Check the device with `python -m sounddevice`."
             ) from exc
-        return result

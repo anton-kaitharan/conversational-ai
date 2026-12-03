@@ -27,6 +27,7 @@ class TranscriptionResult:
     process_memory_after_bytes: int | None = None
     process_memory_peak_bytes: int | None = None
     rejected_reason: str | None = None
+    model_load_seconds: float = 0.0
 
 
 def _working_set_bytes() -> tuple[int | None, int | None]:
@@ -191,6 +192,7 @@ class FasterWhisperEngine:
                 process_memory_after_bytes=memory_after,
                 process_memory_peak_bytes=peak_memory,
                 rejected_reason=rejected_reason,
+                model_load_seconds=self.model_load_seconds,
             )
         except Exception as exc:
             raise STTError(f"Faster Whisper transcription failed: {exc}") from exc

@@ -1,0 +1,293 @@
+"""Short-lived, process-isolated model stages for constrained-memory operation."""
+
+from __future__ import annotations
+
+import multiprocessing as mp
+import os
+import queue
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+
+from santa.dialogue.resources import memory_status
+
+
+RUNTIME_FLOOR_GIB = 2.5
+STAGE_PREFLIGHT_GIB = {"listen": 3.0, "transcribe": 3.0, "speak": 4.0}
+
+
+class StageWorkerError(RuntimeError):
+    """A process-isolated model stage could not complete safely."""
+
+
+def _available_gib() -> float:
+    status = memory_status()
+    if status is None:
+        raise StageWorkerError("Cannot read available physical RAM; refusing to start a model stage")
+    return status.available_gib
+
+
+def _process_working_set() -> tuple[int | None, int | None]:
+    if os.name != "nt":
+        return None, None
+    import ctypes
+    from ctypes import wintypes
+
+    class Counters(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t),
+            ("PrivateUsage", ctypes.c_size_t),
+        ]
+
+    values = Counters()
+    values.cb = ctypes.sizeof(values)
+    kernel = ctypes.WinDLL("kernel32.dll", use_last_error=True)
+    psapi = ctypes.WinDLL("psapi.dll", use_last_error=True)
+    kernel.GetCurrentProcess.argtypes = []
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD]
+    psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+    if not psapi.GetProcessMemoryInfo(kernel.GetCurrentProcess(), ctypes.byref(values), values.cb):
+        return None, None
+    return int(values.WorkingSetSize), int(values.PeakWorkingSetSize)
+
+
+def _worker_entry(output: Any, stage: str, payload: dict[str, Any]) -> None:
+    try:
+        from santa.dialogue.resources import require_memory
+
+        require_memory(STAGE_PREFLIGHT_GIB[stage])
+        if stage == "listen":
+            result = _listen_worker(output, payload)
+        elif stage == "transcribe":
+            result = _transcribe_worker(payload)
+        elif stage == "speak":
+            result = _speak_worker(output, payload)
+        else:
+            raise ValueError(f"Unknown voice worker stage {stage!r}")
+        output.put({"kind": "result", "value": result})
+    except BaseException as exc:
+        output.put({"kind": "error", "value": f"{type(exc).__name__}: {exc}"})
+
+
+def _listen_worker(output: Any, payload: dict[str, Any]) -> dict[str, Any]:
+    import numpy as np
+    from santa.audio.capture import MicrophoneCapture, resample_mono
+    from santa.vad.segmenter import SileroOnnxModel, UtteranceSegmenter
+
+    memory_before = _available_gib()
+    started = time.perf_counter()
+    vad = SileroOnnxModel()
+    vad_load = time.perf_counter() - started
+    memory_after_load = _available_gib()
+    _, vad_peak = _process_working_set()
+    segmenter = UtteranceSegmenter(vad, max_utterance_ms=15_000)
+
+    def consume(block: Any) -> dict[str, Any] | None:
+        before = segmenter.speech_start_count
+        utterances = segmenter.process(block)
+        if segmenter.speech_start_count > before:
+            output.put({"kind": "event", "value": "speech_detected"})
+        if utterances:
+            item = utterances[0]
+            return {
+                "audio": item.audio,
+                "endpoint_seconds": item.endpoint_latency_seconds,
+                "truncated": item.truncated,
+                "vad_load_seconds": vad_load,
+                "available_ram_before_gib": memory_before,
+                "available_ram_after_vad_load_gib": memory_after_load,
+                "process_memory_peak_bytes": vad_peak,
+            }
+        return None
+
+    wav = payload.get("wav")
+    if wav:
+        import soundfile as sf
+
+        samples, rate = sf.read(str(wav), dtype="float32", always_2d=True)
+        mono = samples.mean(axis=1, dtype=np.float32)
+        data = resample_mono(mono, int(rate), 16_000)
+        pad = np.zeros(16_000, dtype=np.float32)
+        data = np.concatenate((data, pad))
+        frame = 512 * 20
+        for offset in range(0, data.size, frame):
+            result = consume(data[offset:offset + frame])
+            if result:
+                return result
+        raise StageWorkerError("No speech was found in the supplied WAV")
+
+    with MicrophoneCapture(device=payload.get("input_device")) as capture:
+        while True:
+            try:
+                block = capture.read(timeout=0.25)
+            except TimeoutError:
+                continue
+            result = consume(block)
+            if result:
+                result["dropped_blocks"] = capture.dropped_blocks
+                return result
+
+
+def _transcribe_worker(payload: dict[str, Any]) -> dict[str, Any]:
+    import numpy as np
+    from santa.asr.engine import FasterWhisperConfig, FasterWhisperEngine
+
+    config = FasterWhisperConfig.from_environment()
+    engine = FasterWhisperEngine(config)
+    available_before = _available_gib()
+    result = engine.transcribe(
+        np.asarray(payload["audio"], dtype=np.float32),
+        language=payload.get("language", "en"),
+    )
+    return {
+        "text": result.text,
+        "language": result.language,
+        "language_probability": result.language_probability,
+        "processing_seconds": result.processing_seconds,
+        "audio_seconds": result.audio_seconds,
+        "real_time_factor": result.real_time_factor,
+        "rejected_reason": result.rejected_reason,
+        "model_load_seconds": engine.model_load_seconds,
+        "process_memory_peak_bytes": result.process_memory_peak_bytes,
+        "available_ram_before_gib": available_before,
+        "available_ram_after_gib": _available_gib(),
+    }
+
+
+def _speak_worker(output: Any, payload: dict[str, Any]) -> dict[str, float]:
+    from santa.tts.kokoro import KokoroTTSEngine, TTSConfig
+
+    config = TTSConfig.from_environment()
+    if payload.get("output_device") is not None:
+        config = TTSConfig(
+            voice=config.voice,
+            speed=config.speed,
+            output_device=payload["output_device"],
+            device=config.device,
+            cache_dir=config.cache_dir,
+        )
+    available_before = _available_gib()
+    engine = KokoroTTSEngine(config)
+    result = engine.synthesize(payload["text"])
+    available_after_load = _available_gib()
+    output.put({"kind": "event", "value": "speaking"})
+    started = time.perf_counter()
+    engine.play(result)
+    return {
+        "load_seconds": result.metrics.model_load_seconds,
+        "synthesis_seconds": result.metrics.synthesis_seconds,
+        "playback_seconds": time.perf_counter() - started,
+        "audio_seconds": result.audio_seconds,
+        "real_time_factor": result.metrics.real_time_factor,
+        "process_memory_peak_bytes": float(result.metrics.process_memory_peak_bytes or 0),
+        "available_ram_before_gib": available_before,
+        "available_ram_after_model_gib": available_after_load,
+        "available_ram_after_playback_gib": _available_gib(),
+    }
+
+
+@dataclass
+class SequentialStageRunner:
+    """Run one heavyweight stage at a time and release it by exiting its process."""
+
+    input_device: int | str | None = None
+    output_device: int | str | None = None
+    language: str | None = "en"
+    runtime_floor_gib: float = RUNTIME_FLOOR_GIB
+    poll_seconds: float = 0.2
+    minimum_available_gib: float | None = None
+
+    def _run(self, stage: str, payload: dict[str, Any],
+             on_event: Callable[[str], None] | None = None,
+             on_poll: Callable[[], str | None] | None = None) -> Any:
+        available = _available_gib()
+        minimum = STAGE_PREFLIGHT_GIB[stage]
+        if available < minimum:
+            raise StageWorkerError(
+                f"{stage} stage needs {minimum:.1f} GiB free RAM before model load; "
+                f"only {available:.2f} GiB is available"
+            )
+        context = mp.get_context("spawn")
+        output = context.Queue(maxsize=4)
+        process = context.Process(target=_worker_entry, args=(output, stage, payload), daemon=True)
+        process.start()
+        self.minimum_available_gib = min(self.minimum_available_gib or available, available)
+        result = None
+        finished = False
+        try:
+            result_deadline: float | None = None
+            while not finished:
+                available_now = _available_gib()
+                self.minimum_available_gib = min(self.minimum_available_gib or available_now, available_now)
+                if available_now < self.runtime_floor_gib:
+                    process.terminate()
+                    process.join(timeout=5)
+                    raise StageWorkerError(
+                        f"Available RAM fell to {available_now:.2f} GiB, below the "
+                        f"{self.runtime_floor_gib:.1f} GiB runtime safety floor; "
+                        f"the {stage} worker was stopped"
+                    )
+                if on_poll:
+                    control = on_poll()
+                    if control:
+                        process.terminate()
+                        process.join(timeout=5)
+                        return {"control": control}
+                try:
+                    message = output.get(timeout=self.poll_seconds)
+                except queue.Empty:
+                    if not process.is_alive():
+                        if result_deadline is None:
+                            result_deadline = time.perf_counter() + 2.0
+                        elif time.perf_counter() >= result_deadline:
+                            break
+                    continue
+                if message["kind"] == "event":
+                    if on_event:
+                        on_event(str(message["value"]))
+                elif message["kind"] == "error":
+                    raise StageWorkerError(f"{stage} stage failed: {message['value']}")
+                else:
+                    result = message["value"]
+                    finished = True
+            process.join(timeout=5)
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=5)
+            if process.exitcode not in (0, None):
+                raise StageWorkerError(f"{stage} worker exited with code {process.exitcode}")
+            if not finished:
+                raise StageWorkerError(f"{stage} worker exited without returning a result")
+            return result
+        finally:
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=5)
+            output.close()
+            output.join_thread()
+
+    def listen_once(self, *, wav: Path | None = None,
+                    on_event: Callable[[str], None] | None = None,
+                    on_poll: Callable[[], str | None] | None = None) -> dict[str, Any]:
+        return self._run("listen", {
+            "input_device": self.input_device,
+            "wav": str(wav.resolve()) if wav else None,
+        }, on_event, on_poll)
+
+    def transcribe(self, audio: Any) -> Any:
+        from types import SimpleNamespace
+
+        result = self._run("transcribe", {"audio": audio, "language": self.language})
+        return SimpleNamespace(**result)
+
+    def speak(self, text: str, on_speaking: Callable[[], None]) -> dict[str, float]:
+        result = self._run("speak", {"text": text, "output_device": self.output_device},
+                           lambda event: on_speaking() if event == "speaking" else None)
+        result["minimum_available_gib"] = self.minimum_available_gib or 0.0
+        return result

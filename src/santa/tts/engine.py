@@ -56,6 +56,11 @@ class TTSEngine(Protocol):
     def save_wav(self, result: SynthesisResult, path: Path) -> Path:
         """Save a synthesis result as a WAV file."""
 
+    def play(
+        self, result: SynthesisResult, *, output_device: int | str | None = None
+    ) -> None:
+        """Play an existing result on the selected device until it finishes."""
+
     def speak(
         self,
         text: str,

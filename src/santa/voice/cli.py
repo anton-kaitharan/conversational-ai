@@ -1,0 +1,306 @@
+"""Offline-first half-duplex voice loop for conversational Santa."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import queue
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from threading import Event
+from typing import Sequence
+
+from santa.audio.capture import AudioCaptureError, list_input_devices
+from santa.dialogue.conversation import ConversationConfig, ConversationSession, SantaConversation
+from santa.dialogue.engine import CancellationToken, LLMConfig, LLMError, OllamaEngine
+from santa.dialogue.resources import require_memory
+from santa.voice.pipeline import VoiceConversationPipeline, VoicePipelineError
+from santa.voice.state import ConversationState, InvalidStateTransition
+from santa.voice.workers import SequentialStageRunner, StageWorkerError
+
+
+@dataclass(frozen=True)
+class _LLMMetrics:
+    total_seconds: float
+    model_load_seconds: float | None
+    first_token_seconds: float | None
+    first_sentence_seconds: float | None
+    generation_tokens_per_second: float | None
+    min_available_ram_gib: float | None
+
+
+def _device(value: str | None) -> int | str | None:
+    if not value or not value.strip():
+        return None
+    value = value.strip()
+    return int(value) if value.isdecimal() else value
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Run local half-duplex Santa voice conversation")
+    parser.add_argument("--input-device", default=os.environ.get("SANTA_AUDIO_INPUT_DEVICE"),
+                        help="Microphone device ID or name")
+    parser.add_argument("--output-device", default=os.environ.get("SANTA_AUDIO_OUTPUT_DEVICE"),
+                        help="Speaker device ID or name")
+    parser.add_argument("--language", choices=("en", "auto"),
+                        default=os.environ.get("SANTA_ASR_LANGUAGE", "en"))
+    parser.add_argument("--wav", type=Path, help="Process one prerecorded WAV through VAD and the full pipeline")
+    parser.add_argument("--once", action="store_true", help="Process one utterance then stop")
+    parser.add_argument("--playback-tail", type=float,
+                        default=float(os.environ.get("SANTA_AUDIO_PLAYBACK_TAIL_SECONDS", "0.4")),
+                        help="Quiet wait after playback before reopening the microphone")
+    parser.add_argument("--list-devices", action="store_true", help="List available microphones and speakers")
+    return parser
+
+
+def _list_devices() -> int:
+    print("Microphones:")
+    try:
+        for device in list_input_devices():
+            print(f"  {device.index}: {device.name} ({device.host_api}); rates={device.supported_sample_rates}")
+    except AudioCaptureError as exc:
+        print(f"  unavailable: {exc}", file=sys.stderr)
+    try:
+        import sounddevice as sd
+        print("Speakers:")
+        host_apis = sd.query_hostapis()
+        for index, device in enumerate(sd.query_devices()):
+            if int(device["max_output_channels"]) > 0:
+                host = host_apis[int(device["hostapi"])]["name"]
+                print(f"  {index}: {device['name']} ({host}); default_rate={device['default_samplerate']}")
+    except Exception as exc:
+        print(f"Speakers unavailable: {exc}", file=sys.stderr)
+    return 0
+
+
+def _state_printer(state: ConversationState) -> None:
+    print(f"[{state.value}]")
+
+
+def _generate(conversation: SantaConversation, text: str) -> tuple[str, _LLMMetrics]:
+    require_memory(3.5)
+    started = time.perf_counter()
+    first_sentence: float | None = None
+    parts: list[str] = []
+    llm_model_load: float | None = None
+    token_rate: float | None = None
+    cancellation = CancellationToken()
+    monitor_stop = Event()
+    from santa.dialogue.resources import memory_status
+    initial_memory = memory_status()
+    minimum_ram: list[float] = [initial_memory.available_gib] if initial_memory else []
+
+    def monitor() -> None:
+        while not monitor_stop.wait(0.2):
+            try:
+                from santa.dialogue.resources import memory_status
+                status = memory_status()
+                if status is None:
+                    continue
+                minimum_ram.append(status.available_gib)
+                if status.available_gib < 2.5:
+                    cancellation.cancel()
+                    return
+            except Exception:
+                continue
+
+    monitor_thread = threading.Thread(target=monitor, daemon=True)
+    monitor_thread.start()
+    print("[SANTA]: ", end="", flush=True)
+    try:
+        for event in conversation.stream_turn(text, cancellation=cancellation):
+            if event.text:
+                first_sentence = first_sentence or event.first_sentence_seconds or time.perf_counter() - started
+                print(event.text, end=" ", flush=True)
+                parts.append(event.text)
+            if event.metrics is not None:
+                llm_total = event.metrics.total_seconds
+                llm_model_load = event.metrics.model_load_seconds
+                token_rate = event.metrics.generation_tokens_per_second
+    finally:
+        monitor_stop.set()
+        monitor_thread.join(timeout=1.0)
+    print()
+    if cancellation.cancelled:
+        raise LLMError("Available RAM fell below 2.5 GiB during Qwen inference; the request was cancelled")
+    response = " ".join(parts).strip()
+    if not response:
+        raise LLMError("Local conversation returned no safe response")
+    return response, _LLMMetrics(
+        total_seconds=locals().get("llm_total", time.perf_counter() - started),
+        model_load_seconds=llm_model_load,
+        first_token_seconds=None,
+        first_sentence_seconds=first_sentence,
+        generation_tokens_per_second=token_rate,
+        min_available_ram_gib=min(minimum_ram) if minimum_ram else None,
+    )
+
+
+def _command_listener(commands: queue.Queue[str]) -> None:
+    while True:
+        try:
+            command = input("Type /reset to clear visitor memory, or /quit to stop: ").strip().lower()
+        except (EOFError, OSError):
+            return
+        if command in {"/reset", "/quit"}:
+            commands.put(command)
+            if command == "/quit":
+                return
+
+
+def _print_metrics(metrics) -> None:
+    print(
+        "[TIMING] "
+        f"endpoint={metrics.endpoint_seconds:.2f}s vad-load={metrics.vad_load_seconds:.2f}s "
+        f"asr-load={metrics.asr_load_seconds:.2f}s asr={metrics.transcription_seconds:.2f}s "
+        f"llm-load={metrics.llm_model_load_seconds} llm={metrics.llm_seconds:.2f}s "
+        f"first-safe-sentence={metrics.llm_first_sentence_seconds} "
+        f"llm-tokens/s={metrics.llm_generation_tokens_per_second} "
+        f"tts-load={metrics.tts_load_seconds:.2f}s synth={metrics.synthesis_seconds:.2f}s "
+        f"playback={metrics.playback_seconds:.2f}s audio={metrics.audio_seconds:.2f}s "
+        f"RTF={metrics.real_time_factor:.3f} turn={metrics.total_seconds:.2f}s "
+        f"min-free-RAM={metrics.min_available_ram_gib if metrics.min_available_ram_gib is not None else 'n/a'} GiB"
+    )
+    for name, value in (("VAD", metrics.vad_process_peak_bytes),
+                        ("ASR", metrics.asr_process_peak_bytes),
+                        ("TTS", metrics.tts_process_peak_bytes)):
+        if value:
+            print(f"[PROCESS RAM] {name} worker peak={value / 1024**2:.0f} MiB working set")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    if args.list_devices:
+        return _list_devices()
+    if args.playback_tail < 0:
+        raise ValueError("playback-tail must be zero or greater")
+    if args.once and args.wav is None:
+        raise ValueError("--once requires --wav; live mode runs until Ctrl+C or /quit")
+    if args.wav is not None and not args.wav.is_file():
+        raise ValueError(f"WAV file does not exist: {args.wav}")
+
+    require_memory(3.5)  # Qwen stage preflight; the 4 GiB combined gate remains unchanged.
+    engine_config = LLMConfig.from_environment()
+    engine_config = LLMConfig(
+        endpoint=engine_config.endpoint,
+        model=engine_config.model,
+        context_size=engine_config.context_size,
+        max_generated_tokens=engine_config.max_generated_tokens,
+        temperature=engine_config.temperature,
+        timeout_seconds=engine_config.timeout_seconds,
+        keep_alive="0",  # unload Ollama runner before the isolated Kokoro worker starts
+    )
+    engine = OllamaEngine(engine_config)
+    try:
+        if not engine.check_model_available():
+            print(f"Local Ollama model {engine_config.model!r} is not installed", file=sys.stderr)
+            return 2
+    except LLMError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    session = ConversationSession(ConversationConfig.from_environment(
+        context_size=engine_config.context_size,
+        max_generated_tokens=engine_config.max_generated_tokens,
+    ))
+    conversation = SantaConversation(engine, session=session)
+    runner = SequentialStageRunner(
+        input_device=_device(args.input_device),
+        output_device=_device(args.output_device),
+        language=None if args.language == "auto" else args.language,
+    )
+    pipeline = VoiceConversationPipeline(
+        conversation,
+        transcribe=runner.transcribe,
+        generate=lambda text: _generate(conversation, text),
+        speak=runner.speak,
+        playback_tail_seconds=args.playback_tail,
+        on_state=_state_printer,
+        on_transcript=lambda text: print(f"[VISITOR]: {text}"),
+    )
+    pipeline.start()
+    commands: queue.Queue[str] = queue.Queue()
+    if not args.once:
+        threading.Thread(target=_command_listener, args=(commands,), daemon=True).start()
+    utterance_number = 0
+    print("[READY] Offline-first half-duplex conversation. Audio is held in memory only; Ctrl+C stops.")
+
+    try:
+        while pipeline.state != ConversationState.STOPPED:
+            try:
+                while True:
+                    command = commands.get_nowait()
+                    if command == "/reset":
+                        pipeline.reset_session()
+                        print("[SESSION RESET]")
+                    elif command == "/quit":
+                        pipeline.stop()
+                        break
+            except queue.Empty:
+                pass
+            if pipeline.state == ConversationState.STOPPED:
+                break
+            try:
+                def poll_commands() -> str | None:
+                    try:
+                        command = commands.get_nowait()
+                    except queue.Empty:
+                        return None
+                    if command == "/reset":
+                        pipeline.reset_session()
+                        print("[SESSION RESET]")
+                        return "reset"
+                    pipeline.stop()
+                    return "quit"
+
+                detected = lambda event: (
+                    pipeline.machine.transition(ConversationState.SPEECH_DETECTED)
+                    if event == "speech_detected" and pipeline.state == ConversationState.LISTENING
+                    else None
+                )
+                listening = runner.listen_once(
+                    wav=args.wav, on_event=detected,
+                    on_poll=None if args.wav else poll_commands,
+                )
+                if "control" in listening:
+                    continue
+                utterance_number += 1
+                print(f"[ENDPOINT] silence-end={listening['endpoint_seconds']:.3f}s "
+                      f"vad-load={listening['vad_load_seconds']:.2f}s")
+                processed = pipeline.accept_utterance(
+                    str(utterance_number), listening["audio"],
+                    endpoint_seconds=listening["endpoint_seconds"],
+                    vad_load_seconds=listening["vad_load_seconds"],
+                    minimum_available_ram_gib=runner.minimum_available_gib,
+                    vad_process_peak_bytes=listening.get("process_memory_peak_bytes"),
+                )
+                if processed:
+                    _visitor, _response, metrics = processed
+                    _print_metrics(metrics)
+                if args.once:
+                    pipeline.stop()
+            except (StageWorkerError, VoicePipelineError, InvalidStateTransition) as exc:
+                print(f"[RECOVERY]: {exc}", file=sys.stderr)
+                if pipeline.state != ConversationState.RECOVERING:
+                    try:
+                        pipeline.report_stage_error(exc)
+                    except VoicePipelineError:
+                        pass
+                if pipeline.consecutive_errors >= 3:
+                    pipeline.recover(stop=True)
+                    print("[STOPPED] Three consecutive stage errors; restart after checking devices/models.",
+                          file=sys.stderr)
+                else:
+                    pipeline.recover()
+                    time.sleep(min(0.5 * 2 ** (pipeline.consecutive_errors - 1), 4.0))
+                if args.once:
+                    pipeline.stop()
+    except KeyboardInterrupt:
+        print("\n[STOPPING]")
+    finally:
+        if pipeline.state != ConversationState.STOPPED:
+            pipeline.stop()
+    return 0

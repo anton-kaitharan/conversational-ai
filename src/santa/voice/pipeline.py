@@ -1,0 +1,186 @@
+"""Single-turn half-duplex orchestration, independent of audio/model APIs."""
+
+from __future__ import annotations
+
+import threading
+import time
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from santa.dialogue.conversation import SantaConversation
+
+from .state import ConversationState, ConversationStateMachine, InvalidStateTransition
+
+
+class VoicePipelineError(RuntimeError):
+    """A stage failed and the coordinator moved to its safe recovery state."""
+
+
+@dataclass(frozen=True)
+class PipelineMetrics:
+    endpoint_seconds: float = 0.0
+    vad_load_seconds: float = 0.0
+    asr_load_seconds: float = 0.0
+    transcription_seconds: float = 0.0
+    llm_seconds: float = 0.0
+    llm_model_load_seconds: float | None = None
+    llm_first_token_seconds: float | None = None
+    llm_first_sentence_seconds: float | None = None
+    llm_generation_tokens_per_second: float | None = None
+    tts_load_seconds: float = 0.0
+    synthesis_seconds: float = 0.0
+    playback_seconds: float = 0.0
+    audio_seconds: float = 0.0
+    real_time_factor: float = 0.0
+    total_seconds: float = 0.0
+    min_available_ram_gib: float | None = None
+    vad_process_peak_bytes: int | None = None
+    asr_process_peak_bytes: int | None = None
+    tts_process_peak_bytes: int | None = None
+
+
+class VoiceConversationPipeline:
+    """Run at most one turn at a time and retain visitor context only in memory."""
+
+    def __init__(
+        self,
+        conversation: SantaConversation,
+        *,
+        transcribe: Callable[[Any], Any],
+        generate: Callable[[str], tuple[str, Any]],
+        speak: Callable[[str, Callable[[], None]], dict[str, float]],
+        playback_tail_seconds: float = 0.4,
+        sleep: Callable[[float], None] = time.sleep,
+        on_state: Callable[[ConversationState], None] | None = None,
+        on_transcript: Callable[[str], None] | None = None,
+    ) -> None:
+        if playback_tail_seconds < 0:
+            raise ValueError("playback tail delay cannot be negative")
+        self.conversation = conversation
+        self._transcribe = transcribe
+        self._generate = generate
+        self._speak = speak
+        self.playback_tail_seconds = playback_tail_seconds
+        self._sleep = sleep
+        self._on_transcript = on_transcript
+        self.machine = ConversationStateMachine(on_state)
+        self._turn_lock = threading.Lock()
+        self._seen: set[str] = set()
+        self._seen_order: list[str] = []
+        self._consecutive_errors = 0
+
+    @property
+    def state(self) -> ConversationState:
+        return self.machine.state
+
+    @property
+    def consecutive_errors(self) -> int:
+        return self._consecutive_errors
+
+    def start(self) -> None:
+        self.machine.transition(ConversationState.LISTENING)
+
+    def reset_session(self) -> None:
+        self.conversation.reset()
+
+    def accept_utterance(self, utterance_id: str, audio: Any, *, endpoint_seconds: float = 0.0,
+                         vad_load_seconds: float = 0.0,
+                         minimum_available_ram_gib: float | None = None,
+                         vad_process_peak_bytes: int | None = None) -> tuple[str, str, PipelineMetrics] | None:
+        if not self._turn_lock.acquire(blocking=False):
+            raise InvalidStateTransition("A voice turn is already in progress")
+        started = time.perf_counter()
+        try:
+            if self.state not in {ConversationState.LISTENING, ConversationState.SPEECH_DETECTED}:
+                raise InvalidStateTransition(f"Cannot accept speech while state is {self.state}")
+            if not utterance_id or utterance_id in self._seen:
+                return None
+            self._remember(utterance_id)
+            if self.state == ConversationState.LISTENING:
+                self.machine.transition(ConversationState.SPEECH_DETECTED)
+            self.machine.transition(ConversationState.TRANSCRIBING)
+            result = self._transcribe(audio)
+            if not result.text.strip() or result.rejected_reason:
+                self.machine.transition(ConversationState.LISTENING)
+                self._consecutive_errors = 0
+                return None
+            if self._on_transcript:
+                self._on_transcript(result.text)
+            self.machine.transition(ConversationState.THINKING)
+            response, llm_metrics = self._generate(result.text)
+            self.machine.transition(ConversationState.SYNTHESIZING)
+            speak_started = time.perf_counter()
+            speak_values = self._speak(
+                response,
+                lambda: self.machine.transition(ConversationState.SPEAKING),
+            )
+            playback_seconds = time.perf_counter() - speak_started
+            # The capture worker is already closed. This quiet interval lets Bluetooth/room
+            # output and device buffers settle before a newly opened microphone starts.
+            if self.playback_tail_seconds:
+                self._sleep(self.playback_tail_seconds)
+            self.machine.transition(ConversationState.LISTENING)
+            self._consecutive_errors = 0
+            metrics = PipelineMetrics(
+                endpoint_seconds=endpoint_seconds,
+                vad_load_seconds=vad_load_seconds,
+                asr_load_seconds=float(getattr(result, "model_load_seconds", 0.0)),
+                transcription_seconds=float(result.processing_seconds),
+                llm_seconds=float(getattr(llm_metrics, "total_seconds", 0.0)),
+                llm_model_load_seconds=getattr(llm_metrics, "model_load_seconds", None),
+                llm_first_token_seconds=getattr(llm_metrics, "first_token_seconds", None),
+                llm_first_sentence_seconds=getattr(llm_metrics, "first_sentence_seconds", None),
+                llm_generation_tokens_per_second=getattr(llm_metrics, "generation_tokens_per_second", None),
+                tts_load_seconds=speak_values.get("load_seconds", 0.0),
+                synthesis_seconds=speak_values.get("synthesis_seconds", 0.0),
+                playback_seconds=speak_values.get("playback_seconds", playback_seconds),
+                audio_seconds=speak_values.get("audio_seconds", 0.0),
+                real_time_factor=speak_values.get("real_time_factor", 0.0),
+                total_seconds=time.perf_counter() - started,
+                min_available_ram_gib=min(
+                    (value for value in (
+                        minimum_available_ram_gib,
+                        getattr(llm_metrics, "min_available_ram_gib", None),
+                        speak_values.get("minimum_available_gib"),
+                    ) if value is not None),
+                    default=None,
+                ),
+                vad_process_peak_bytes=vad_process_peak_bytes,
+                asr_process_peak_bytes=getattr(result, "process_memory_peak_bytes", None),
+                tts_process_peak_bytes=int(speak_values.get("process_memory_peak_bytes", 0)) or None,
+            )
+            return result.text, response, metrics
+        except InvalidStateTransition:
+            raise
+        except Exception as exc:
+            self._consecutive_errors += 1
+            if self.state not in {ConversationState.RECOVERING, ConversationState.STOPPED}:
+                self.machine.transition(ConversationState.RECOVERING)
+            raise VoicePipelineError(
+                f"Voice turn failed ({self._consecutive_errors}/3 consecutive errors): {exc}"
+            ) from exc
+        finally:
+            if self._turn_lock.locked():
+                self._turn_lock.release()
+
+    def recover(self, *, stop: bool = False) -> None:
+        if self.state == ConversationState.RECOVERING:
+            self.machine.transition(ConversationState.STOPPED if stop else ConversationState.LISTENING)
+
+    def report_stage_error(self, error: Exception) -> None:
+        self._consecutive_errors += 1
+        if self.state not in {ConversationState.RECOVERING, ConversationState.STOPPED}:
+            self.machine.transition(ConversationState.RECOVERING)
+        raise VoicePipelineError(
+            f"Voice stage failed ({self._consecutive_errors}/3 consecutive errors): {error}"
+        ) from error
+
+    def stop(self) -> None:
+        if self.state != ConversationState.STOPPED:
+            self.machine.transition(ConversationState.STOPPED)
+
+    def _remember(self, utterance_id: str) -> None:
+        self._seen.add(utterance_id)
+        self._seen_order.append(utterance_id)
+        if len(self._seen_order) > 128:
+            self._seen.discard(self._seen_order.pop(0))
