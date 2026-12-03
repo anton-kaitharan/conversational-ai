@@ -20,6 +20,7 @@ from santa.dialogue.conversation import ConversationConfig, ConversationSession,
 from santa.dialogue.engine import CancellationToken, LLMConfig, LLMError, OllamaEngine
 from santa.dialogue.resources import memory_status, require_memory
 from santa.voice.pipeline import VoiceConversationPipeline, VoicePipelineError
+from santa.voice.acknowledgements import AcknowledgementPlayer
 from santa.voice.state import ConversationState, InvalidStateTransition
 from santa.voice.workers import SequentialStageRunner, StageWorkerError
 from santa.tts.request_budget import budget_path as remote_test_budget_path
@@ -81,6 +82,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--playback-tail", type=float,
                         default=float(os.environ.get("SANTA_AUDIO_PLAYBACK_TAIL_SECONDS", "0.4")),
                         help="Quiet wait after playback before reopening the microphone")
+    parser.add_argument("--acknowledgements", action=argparse.BooleanOptionalAction,
+                        default=os.environ.get("SANTA_ACKNOWLEDGEMENTS", "0").lower() in {"1", "true", "yes"},
+                        help="Play a cached local acknowledgement on every third valid utterance")
+    parser.add_argument("--mock-tts", action="store_true",
+                        help="Use a no-network, no-audio TTS stub for guarded Qwen/ASR latency tests")
     parser.add_argument("--list-devices", action="store_true", help="List available microphones and speakers")
     return parser
 
@@ -227,8 +233,13 @@ def _print_metrics(metrics) -> None:
         f"tts-load={metrics.tts_load_seconds:.2f}s synth={metrics.synthesis_seconds:.2f}s "
         f"playback={metrics.playback_seconds:.2f}s audio={metrics.audio_seconds:.2f}s "
         f"tts-provider={metrics.tts_provider} first-audio={duration(metrics.tts_first_audio_seconds)} "
-        f"playback-start={duration(metrics.playback_start_seconds)} "
-        f"speech-end-to-speaking={duration(metrics.end_to_end_to_speech_seconds)} "
+        f"audio-api-submit={duration(metrics.audio_api_submit_seconds)} "
+        f"audio-api-call={duration(metrics.audio_api_call_seconds)} "
+        f"playback-complete={duration(metrics.playback_completion_seconds)} "
+        f"speech-end-to-audio-api-submit={duration(metrics.end_to_end_to_audio_api_submit_seconds)} "
+        f"ack-playback={duration(metrics.acknowledgement_seconds)} "
+        f"ack-overlap-LLM={duration(metrics.acknowledgement_overlap_with_llm_seconds)} "
+        f"ack-wait-after-LLM={duration(metrics.acknowledgement_wait_after_llm_seconds)} "
         f"api-requests={metrics.tts_api_request_count} characters-sent={metrics.tts_characters_sent} "
         f"fallback={metrics.tts_fallback_reason or 'no'} "
         f"tts-worker-startup={duration(metrics.tts_worker_startup_seconds)} "
@@ -274,8 +285,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     initial_memory = memory_status()
     if initial_memory is None:
         raise RuntimeError("Cannot read available RAM; refusing to select a voice execution mode")
+    selected_provider = "auto" if args.mock_tts else args.tts_provider
     performance_mode = _select_performance_mode(
-        args.execution_mode, args.tts_provider, initial_memory.available_gib, _gpu_memory_snapshot()
+        args.execution_mode, selected_provider, initial_memory.available_gib, _gpu_memory_snapshot()
     )
     if performance_mode:
         require_memory(6.5)  # unchanged conservative combined preflight
@@ -309,26 +321,49 @@ def main(argv: Sequence[str] | None = None) -> int:
         input_device=_device(args.input_device),
         output_device=_device(args.output_device),
         language=None if args.language == "auto" else args.language,
-        tts_provider=args.tts_provider,
-        request_budget_path=(None if args.tts_provider == "kokoro" else remote_test_budget_path()),
-        preflight_remote=args.tts_provider != "kokoro",
+        tts_provider=args.tts_provider if not args.mock_tts else "kokoro",
+        request_budget_path=(None if args.mock_tts or args.tts_provider == "kokoro"
+                             else remote_test_budget_path()),
+        preflight_remote=(not args.mock_tts and args.tts_provider != "kokoro"),
         before_local_fallback=engine.unload if performance_mode else None,
     )
-    print(f"[MODE] {'performance (Qwen resident; unload before Kokoro)' if performance_mode else 'sequential (unload each turn)'}")
+    ack_dir = Path(os.environ.get(
+        "SANTA_ACKNOWLEDGEMENT_DIR", str(Path(__file__).resolve().parents[3] / ".cache" / "acknowledgements")
+    ))
+    acknowledgement_player = AcknowledgementPlayer(
+        ack_dir, output_device=_device(args.output_device),
+        every_n_valid_turns=int(os.environ.get("SANTA_ACKNOWLEDGEMENT_INTERVAL", "3")),
+    ) if args.acknowledgements else None
+    mode_label = ("performance (Qwen resident; mock TTS, no audio/network)" if args.mock_tts
+                  else "performance (Qwen resident; unload before Kokoro)" if performance_mode
+                  else "sequential (unload each turn)")
+    print(f"[MODE] {mode_label}")
+
+    def mock_speak(_text: str, on_submit) -> dict[str, float | str]:
+        on_submit()
+        return {"provider": "mock", "load_seconds": 0.0, "synthesis_seconds": 0.0,
+                "audio_seconds": 0.0, "playback_seconds": 0.0,
+                "real_time_factor": 0.0, "api_request_count": 0, "characters_sent": 0,
+                "fallback_reason": "mocked; no audio or network operation"}
+
     pipeline = VoiceConversationPipeline(
         conversation,
         transcribe=runner.transcribe,
         generate=lambda text: _generate(conversation, text),
-        speak=runner.speak,
+        speak=mock_speak if args.mock_tts else runner.speak,
         playback_tail_seconds=args.playback_tail,
         on_state=_state_printer,
         on_transcript=lambda text: print(f"[VISITOR]: {text}"),
+        start_acknowledgement=(acknowledgement_player.start_for_valid_turn
+                               if acknowledgement_player else None),
     )
     pipeline.start()
     commands: queue.Queue[str] = queue.Queue()
     if not args.once:
         threading.Thread(target=_command_listener, args=(commands,), daemon=True).start()
     utterance_number = 0
+    if args.mock_tts:
+        print("[MOCK TTS] ASR and Qwen are live; TTS audio and all remote calls are suppressed.")
     print("[READY] Offline-first half-duplex conversation. Audio is held in memory only; Ctrl+C stops.")
 
     try:

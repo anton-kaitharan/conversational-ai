@@ -96,7 +96,70 @@ The ten-cycle memory sample started at 5.52 GiB free, reached a minimum of 4.08 
 
 An opt-in Santa/Christmas vocabulary prompt was compared against no prompt on the generated 7.35 s WAV. Both produced the same transcript; inference was 0.82 s baseline and 0.87 s prompted, with language probability 1.00 in both. This single clean prerecorded sample does not establish a live accuracy improvement, so the prompt remains configurable but disabled by default. Recognition thresholds and microphone gain were not changed; live misrecognition and echo/gain diagnosis require representative visitor audio.
 
-Phase 5 regression result: **87 automated tests passed**. Python compilation, CLI help for the live and benchmark commands, `uv lock --check`, and `git diff --check` passed. No dependency or model asset was installed/downloaded; the remote synthesis ledger remained at 5/5 requests and 333/500 characters.
+Phase 5 baseline regression result: **87 automated tests passed**. Phase 5.1 result and verification are recorded below. No dependency or model weights were downloaded; local acknowledgement WAVs were generated from the existing approved Kokoro cache. The remote synthesis ledger remains at 5/5 requests and 333/500 characters.
+
+### Phase 5.1 — Final resource-aware latency optimization (in progress; hardware acceptance pending)
+
+No safety threshold changed. Current spot check: **5.04 GiB free RAM**, **4,096 MiB free VRAM**, **72.49 GiB free E:**. The performance-mode startup requirement remains **6.5 GiB free RAM and 2,560 MiB free VRAM**; current RAM does not pass. The 2.5 GiB runtime floor and existing VAD/ASR/Qwen/Kokoro stage preflights remain in force. No expensive full-stack benchmark was repeated.
+
+#### Incremental residency decision
+
+The measured isolated point values are about 230 MiB process peak / 0.18 GiB host free-RAM delta for Silero, 328 MiB / 0.16 GiB for Faster Whisper, about 0.77 GiB host delta and 2,065 MiB VRAM for Qwen, and 1,324 MiB / 1.13 GiB for Kokoro. These are separate measurements, not safe additive bounds. VAD+Whisper process-peak arithmetic is about 558 MiB, but their joint persistent process was not measured. Persistent Silero, VAD+Whisper, resident Qwen under the strict performance gate, and resident VAD+Whisper+Qwen remain unverified and disabled. Sequential process workers remain the safe fallback. Existing workers exit after each stage; below 2.5 GiB available RAM, the active process is terminated and a later invocation loads a fresh model process. No threshold was changed to enable these modes.
+
+Kokoro's prior one-turn profile measured 8.18 s lazy dependency imports, 2.31 s model load, and 3.54 s synthesis. A resident Kokoro process would retain around 1.3 GiB working set and compete for headroom during ASR/Qwen. Existing process exit remains deterministic eviction. A pressure-triggered resident Kokoro worker/reinitializer was not implemented or verified; no persistence improvement is claimed.
+
+#### Optional local acknowledgements
+
+Added `scripts/generate_acknowledgements.py` and a player that uses the already cached Kokoro checkpoint, `am_santa` voice, and 1.0x speed. Four clips are present in the ignored `.cache/acknowledgements/` directory: 1.15–1.45 s duration and synthesis RTF 0.642–0.910. One first run created the initial clip then stopped when the remaining-RAM preflight crossed below 4.0 GiB; the generator was adjusted to enforce 4.0 GiB before loading and the existing 2.5 GiB runtime floor while reusing that initialized model. Remaining clips then completed. No model/dependency download or ElevenLabs request was made.
+
+Acknowledgements are disabled by default; CLI `--acknowledgements` or `SANTA_ACKNOWLEDGEMENTS=1` enables one every third accepted transcript. Rejected/empty/duplicate utterances do not trigger them. The microphone stage is closed before playback; local Qwen generation continues concurrently; the acknowledgement is joined before response TTS to prevent overlap. Missing files are skipped. Their timing is reported separately from actual response latency.
+
+#### Monotonic timing and mock mode
+
+The event previously named playback start is now explicitly `audio_api_submit`, marking the provider's first output handoff: immediately before `sounddevice.play` for Kokoro, and after the first PCM `OutputStream.write` for ElevenLabs. Blocking output duration and playback completion are reported separately where available. Worker startup/round-trip still include spawn, argument serialization, transfer and IPC; those subcomponents are not fully isolated. The callback is not audible-onset evidence. End-to-end speech-end timing stops at output handoff, not measured acoustic output. `--mock-tts` provides a live microphone/VAD/ASR/Qwen loop with no TTS audio and no remote request for guarded performance latency evaluation.
+
+#### Verification, status and manual commands
+
+The full automated suite passes **91 tests**. New coverage checks acknowledgement interval, suppression for rejected speech, concurrency with LLM, join before response speech, missing cached audio, and mock-TTS gate configuration. Four local acknowledgement files were generated. No real microphone, performance-mode, persistent-worker, paging-stability, or live TTS test was run in this phase. The current free RAM is below the guarded performance gate. The remote ledger remains **5/5 requests, 333/500 characters**; remaining budget is zero requests and 167 characters, and the ledger was not reset. The target 2–4 s warm conversational latency remains unmet.
+
+Clean-start resource check:
+
+```powershell
+$os = Get-CimInstance Win32_OperatingSystem
+$freeGiB = [math]::Round($os.FreePhysicalMemory / 1MB, 2)
+$gpu = nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader,nounits
+$e = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='E:'"
+"RAM free: $freeGiB GiB"; "VRAM used/total: $gpu MiB"; "E: free: $([math]::Round($e.FreeSpace / 1GB, 2)) GiB"
+```
+
+Guarded performance mode with live microphone and local models; mock TTS emits no audio or external API traffic. Run only when both explicit guards pass:
+
+```powershell
+$os = Get-CimInstance Win32_OperatingSystem
+$freeGiB = $os.FreePhysicalMemory / 1MB
+$used, $total = (nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader,nounits).Split(',') | ForEach-Object { [int]$_.Trim() }
+if ($freeGiB -lt 6.5) { throw "Need 6.5 GiB free RAM; have $([math]::Round($freeGiB,2)) GiB" }
+if (($total - $used) -lt 2560) { throw "Need 2560 MiB free VRAM" }
+$env:HF_HUB_OFFLINE = '1'; $env:HF_DATASETS_OFFLINE = '1'
+uv run --no-sync python scripts\santa_voice.py --execution-mode performance --mock-tts --input-device 2 --output-device 4 --language en
+```
+
+Resource-guarded prerecorded benchmark (4.0 GiB startup preflight; no speaker playback or remote TTS):
+
+```powershell
+uv run --no-sync python scripts\benchmark_voice_turns.py --turns 10
+```
+
+Live local Kokoro path (4.0 GiB free before startup; sequential lifecycle; no API calls):
+
+```powershell
+$freeGiB = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB
+if ($freeGiB -lt 4.0) { throw "Need 4.0 GiB free RAM; have $([math]::Round($freeGiB,2)) GiB" }
+$env:HF_HUB_OFFLINE = '1'; $env:HF_DATASETS_OFFLINE = '1'
+uv run --no-sync python scripts\santa_voice.py --execution-mode sequential --tts-provider kokoro --input-device 2 --output-device 4 --language en --acknowledgements
+```
+
+Stop with Ctrl+C or `/quit`; performance mode attempts to unload Qwen during graceful shutdown. Verify release using `ollama ps`. Hardware acceptance and resident-worker experiments remain pending a clean-start host with adequate RAM.
 
 **Future robotics scope:** ESP32 protocol adapter, head tracking, and mouth-motion synchronization; use versioned and bounded local-Wi-Fi messages, safe idle/timeout states, calibrated motion limits, and speech timing mapped to motion without blocking dialogue/audio. Not implemented in Phase 4.
 

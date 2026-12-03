@@ -190,8 +190,12 @@ def _speak_worker(output: Any, payload: dict[str, Any]) -> dict[str, float]:
     available_after_load = _available_gib()
     started = time.perf_counter()
     if payload.get("play_audio", True):
-        output.put({"kind": "event", "value": "speaking"})
+        output.put({"kind": "event", "value": "audio_api_submit"})
+        audio_api_started = time.perf_counter()
         engine.play(result)
+        audio_api_call_seconds = time.perf_counter() - audio_api_started
+    else:
+        audio_api_call_seconds = 0.0
     return {
         "load_seconds": result.metrics.model_load_seconds,
         "synthesis_seconds": result.metrics.synthesis_seconds,
@@ -202,6 +206,7 @@ def _speak_worker(output: Any, payload: dict[str, Any]) -> dict[str, float]:
         "config_seconds": config_seconds,
         "engine_construct_seconds": engine_construct_seconds,
         "playback_seconds": time.perf_counter() - started,
+        "audio_api_call_seconds": audio_api_call_seconds,
         "audio_seconds": result.audio_seconds,
         "real_time_factor": result.metrics.real_time_factor,
         "process_memory_peak_bytes": float(result.metrics.process_memory_peak_bytes or 0),
@@ -328,7 +333,7 @@ class SequentialStageRunner:
             return self._run(
                 "speak", {"text": clean_text, "output_device": self.output_device,
                          "play_audio": self.play_audio},
-                lambda event: on_local_speaking() if event == "speaking" else None,
+                lambda event: on_local_speaking() if event == "audio_api_submit" else None,
             )
 
         if self._hybrid_tts is None:

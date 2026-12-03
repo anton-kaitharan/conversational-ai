@@ -8,11 +8,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
+from tempfile import TemporaryDirectory
+from types import ModuleType
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from santa.voice.pipeline import VoiceConversationPipeline, VoicePipelineError  # noqa: E402
+from santa.voice.acknowledgements import AcknowledgementPlayer  # noqa: E402
 from santa.voice.state import ConversationState, ConversationStateMachine, InvalidStateTransition  # noqa: E402
 from santa.voice.workers import SequentialStageRunner, StageWorkerError  # noqa: E402
 
@@ -74,8 +77,8 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(metrics.llm_first_token_seconds, 0.1)
         self.assertEqual(metrics.llm_first_sentence_seconds, 0.2)
         self.assertEqual(metrics.real_time_factor, 0.56)
-        self.assertIsNotNone(metrics.playback_start_seconds)
-        self.assertGreaterEqual(metrics.end_to_end_to_speech_seconds, 0.6)
+        self.assertIsNotNone(metrics.audio_api_submit_seconds)
+        self.assertGreaterEqual(metrics.end_to_end_to_audio_api_submit_seconds, 0.6)
         self.assertEqual(self.pipeline.state, ConversationState.LISTENING)
         self.assertLess(self.states.index(ConversationState.SPEAKING),
                         len(self.states) - 1)
@@ -94,6 +97,28 @@ class PipelineTests(unittest.TestCase):
         self.pipeline._generate.assert_not_called()
         self.assertEqual(self.played, [])
         self.assertEqual(self.pipeline.state, ConversationState.LISTENING)
+
+    def test_acknowledgement_starts_only_for_accepted_speech_and_finishes_before_response(self) -> None:
+        order = []
+        self.pipeline._start_acknowledgement = lambda: (
+            order.append("ack-start") or (lambda: (order.append("ack-finish") or {
+                "duration_seconds": 0.3,
+            }))
+        )
+        self.pipeline._generate = lambda _text: (order.append("llm") or "A safe response.",
+                                                   SimpleNamespace(total_seconds=0.2))
+        self.pipeline._speak = lambda _text, mark: (order.append("response"), mark(), {
+            "audio_api_call_seconds": 0.1,
+        })[-1]
+        self.pipeline.accept_utterance("accepted", [0.1])
+        self.assertEqual(order, ["ack-start", "llm", "ack-finish", "response"])
+
+    def test_rejected_speech_does_not_start_acknowledgement(self) -> None:
+        acknowledgement = Mock()
+        self.pipeline._start_acknowledgement = acknowledgement
+        self.pipeline._transcribe.return_value = Transcript(text="", rejected_reason="silence")
+        self.assertIsNone(self.pipeline.accept_utterance("rejected-ack", [0.0]))
+        acknowledgement.assert_not_called()
 
     def test_speaking_failure_enters_recovery_and_can_resume(self) -> None:
         self.pipeline._speak = Mock(side_effect=OSError("speaker disconnected"))
@@ -114,6 +139,40 @@ class PipelineTests(unittest.TestCase):
             self.pipeline.accept_utterance("overlap", [0.1])
 
 
+class AcknowledgementTests(unittest.TestCase):
+    def test_cached_clip_plays_every_configured_valid_turn_only(self) -> None:
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            (directory / "ho_ho_ho.wav").touch()
+            played = []
+
+            class FakeOutput:
+                def play(self, samples, *, samplerate, device, blocking):
+                    played.append((samplerate, device, blocking))
+
+            fake_soundfile = ModuleType("soundfile")
+            fake_soundfile.read = lambda *_args, **_kwargs: ([0.0], 24_000)
+            with unittest.mock.patch.dict(sys.modules, {
+                "sounddevice": ModuleType("sounddevice"), "soundfile": fake_soundfile,
+            }):
+                player = AcknowledgementPlayer(directory, output_device=4,
+                                               every_n_valid_turns=3,
+                                               player_factory=FakeOutput)
+                self.assertIsNone(player.start_for_valid_turn())
+                self.assertIsNone(player.start_for_valid_turn())
+                finish = player.start_for_valid_turn()
+                self.assertIsNotNone(finish)
+                timing = finish()
+                self.assertGreaterEqual(timing["duration_seconds"], 0.0)
+                self.assertEqual(played, [(24_000, 4, True)])
+                self.assertIsNone(player.start_for_valid_turn())
+
+    def test_missing_clip_cache_keeps_acknowledgements_silent(self) -> None:
+        with TemporaryDirectory() as temporary:
+            player = AcknowledgementPlayer(Path(temporary), every_n_valid_turns=1)
+            self.assertIsNone(player.start_for_valid_turn())
+
+
 class WorkerSafetyTests(unittest.TestCase):
     def test_preflight_refuses_to_start_stage_below_required_ram(self) -> None:
         runner = SequentialStageRunner()
@@ -129,6 +188,9 @@ class WorkerSafetyTests(unittest.TestCase):
                          "sequential")
         self.assertEqual(_parser().parse_args(["--execution-mode", "performance"]).execution_mode,
                          "performance")
+        self.assertTrue(_parser().parse_args(["--mock-tts", "--acknowledgements"]).mock_tts)
+        self.assertTrue(_parser().parse_args(["--acknowledgements"]).acknowledgements)
+        self.assertTrue(_select_performance_mode("performance", "auto", 6.5, (0, 4096)))
         self.assertFalse(_select_performance_mode("auto", "auto", 6.49, (0, 4096)))
         self.assertTrue(_select_performance_mode("auto", "auto", 6.5, (100, 3000)))
         self.assertFalse(_select_performance_mode("auto", "auto", 8.0, (0, 2500)))

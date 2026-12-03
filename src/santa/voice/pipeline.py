@@ -41,8 +41,13 @@ class PipelineMetrics:
     tts_process_peak_bytes: int | None = None
     tts_provider: str = "kokoro"
     tts_first_audio_seconds: float | None = None
-    playback_start_seconds: float | None = None
-    end_to_end_to_speech_seconds: float | None = None
+    audio_api_submit_seconds: float | None = None
+    audio_api_call_seconds: float | None = None
+    playback_completion_seconds: float | None = None
+    end_to_end_to_audio_api_submit_seconds: float | None = None
+    acknowledgement_seconds: float = 0.0
+    acknowledgement_overlap_with_llm_seconds: float = 0.0
+    acknowledgement_wait_after_llm_seconds: float = 0.0
     tts_api_request_count: int = 0
     tts_characters_sent: int = 0
     tts_fallback_reason: str = ""
@@ -69,6 +74,7 @@ class VoiceConversationPipeline:
         sleep: Callable[[float], None] = time.sleep,
         on_state: Callable[[ConversationState], None] | None = None,
         on_transcript: Callable[[str], None] | None = None,
+        start_acknowledgement: Callable[[], Callable[[], dict[str, float]] | None] | None = None,
     ) -> None:
         if playback_tail_seconds < 0:
             raise ValueError("playback tail delay cannot be negative")
@@ -79,6 +85,7 @@ class VoiceConversationPipeline:
         self.playback_tail_seconds = playback_tail_seconds
         self._sleep = sleep
         self._on_transcript = on_transcript
+        self._start_acknowledgement = start_acknowledgement
         self.machine = ConversationStateMachine(on_state)
         self._turn_lock = threading.Lock()
         self._seen: set[str] = set()
@@ -123,7 +130,13 @@ class VoiceConversationPipeline:
             if self._on_transcript:
                 self._on_transcript(result.text)
             self.machine.transition(ConversationState.THINKING)
-            response, llm_metrics = self._generate(result.text)
+            acknowledgement_finish = self._start_acknowledgement() if self._start_acknowledgement else None
+            llm_started = time.perf_counter()
+            try:
+                response, llm_metrics = self._generate(result.text)
+            finally:
+                llm_finished = time.perf_counter()
+                acknowledgement_values = acknowledgement_finish() if acknowledgement_finish else {}
             self.machine.transition(ConversationState.SYNTHESIZING)
             speak_started = time.perf_counter()
 
@@ -179,10 +192,22 @@ class VoiceConversationPipeline:
                 tts_process_peak_bytes=int(speak_values.get("process_memory_peak_bytes", 0)) or None,
                 tts_provider=str(speak_values.get("provider", "kokoro")),
                 tts_first_audio_seconds=speak_values.get("first_audio_seconds"),
-                playback_start_seconds=(playback_started_at - speak_started
-                                        if playback_started_at is not None else None),
-                end_to_end_to_speech_seconds=(endpoint_seconds + playback_started_at - started
-                                              if playback_started_at is not None else None),
+                audio_api_submit_seconds=(playback_started_at - speak_started
+                                          if playback_started_at is not None else None),
+                audio_api_call_seconds=speak_values.get("audio_api_call_seconds"),
+                playback_completion_seconds=speak_values.get(
+                    "playback_seconds", speak_values.get("audio_api_call_seconds")
+                ),
+                end_to_end_to_audio_api_submit_seconds=(endpoint_seconds + playback_started_at - started
+                                                        if playback_started_at is not None else None),
+                acknowledgement_seconds=acknowledgement_values.get("duration_seconds", 0.0),
+                acknowledgement_overlap_with_llm_seconds=min(
+                    max(0.0, acknowledgement_values.get("duration_seconds", 0.0)),
+                    max(0.0, llm_finished - llm_started),
+                ),
+                acknowledgement_wait_after_llm_seconds=max(
+                    0.0, acknowledgement_values.get("completed_at", llm_finished) - llm_finished
+                ),
                 tts_api_request_count=int(speak_values.get("api_request_count", 0)),
                 tts_characters_sent=int(speak_values.get("characters_sent", 0)),
                 tts_fallback_reason=str(speak_values.get("fallback_reason", "")),
