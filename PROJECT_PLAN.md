@@ -36,15 +36,15 @@
 - English is the default; auto language detection and Malayalam remain experimental. Malayalam work is deferred until the English pipeline is complete and optimized.
 - Finalized utterances are submitted once to a bounded single-worker queue. Stale items expire and overload drops are visible. Weak audio and empty transcripts are rejected/configurable. Do not add larger Whisper models or CUDA.
 
-## Phase 3 — Local conversation (implementation and standalone inference verified; final acceptance pending)
+## Phase 3 — Local conversation (functional acceptance complete; performance work deferred)
 
 **Scope:** a local-only Ollama client for Qwen2.5 3B, bounded in-memory session management, safe Santa dialogue policy, text CLI, streaming, performance/resource benchmarks, and graceful failure behavior.
 
-**Acceptance criteria:** local endpoint only; model availability checks; streamed responses; request cancellation and timeouts; model reuse; context/history/inactivity limits; application-level output checks and safe fallbacks; multi-turn CLI; actual local inference and resource benchmarks; all tests pass. Do not begin Phase 4.
+**Acceptance criteria:** local endpoint only; model availability checks; streamed responses; request cancellation and timeouts; model reuse; context/history/inactivity limits; application-level output checks and safe fallbacks; multi-turn CLI; actual local inference and resource benchmarks; all tests pass. For the memory-constrained laptop, sequential process-isolated model lifecycles are accepted for the voice MVP; simultaneous four-model residency is a deferred optimization.
 
 **Verification on 2026-12-03:** the standalone ten-question benchmark completed for two visitor sessions. Qwen cold model load 5.85 s, cold TTFT 6.89 s, cold first sentence 7.03 s, cold total response 7.38 s; warm total 0.35–0.66 s, TTFT 0.09–0.15 s, first sentence 0.22–0.59 s, and generated throughput 50.2–52.7 tokens/s. `ollama ps` reported 100% GPU; `nvidia-smi` sampled 2,065 MiB peak VRAM of 4,096 MiB. Standalone sampled peak RAM use was 8.08 GiB of 11.86 GiB with minimum free 3.77 GiB. Automated verification: 38 tests pass, including TTS/STT regressions. Real streaming, two independent sessions, a prompt-injection request and a child-privacy question were exercised; recall of the chosen red bicycle color was imperfect. Unit tests cover reset, redaction and safety fallbacks.
 
-The combined benchmark was attempted with the 4 GiB minimum-free-RAM guard. During cached Kokoro loading free RAM crossed the reserve; the run stopped before Faster Whisper, Silero or combined Qwen were loaded. Sampled minimum free RAM was 3.24 GiB, peak used RAM 8.62 GiB, and pagefile use 10.51 / 31.41 GiB. Combined inference and stability remain unverified; retry only with enough headroom to stay above 4 GiB throughout. Cached local inference is verified through the loopback-only API; a physically disconnected network test was not performed. No extra models or dependencies were downloaded.
+The combined benchmark was attempted with the 4 GiB minimum-free-RAM guard. During cached Kokoro loading free RAM crossed the reserve; the run stopped before Faster Whisper, Silero or combined Qwen were loaded. Sampled minimum free RAM was 3.24 GiB, peak used RAM 8.62 GiB, and pagefile use 10.51 / 31.41 GiB. Simultaneous residency remains unverified and is deferred. No extra models or dependencies were downloaded.
 
 **Deployment decision:** the existing laptop will be the AI processing unit. Planned physical components are a receiver-based 2.4 GHz wireless microphone, Bluetooth speaker, ESP32 over local Wi-Fi, head and jaw servos, and independent hardware power. Future audio adapters must support configurable input/output devices, sample-rate conversion, Bluetooth latency handling, and disconnection/reconnection recovery. English remains the priority and Malayalam is deferred. This documents future architecture only; Phase 4 remains not started.
 
@@ -64,13 +64,19 @@ Ten prerecorded pipeline cycles completed using sequential process-isolated load
 
 The offline checker succeeded for each cached model with `HF_HUB_OFFLINE=1`; external internet was still connected. Physical disconnection remains unverified. The current benchmark code resets cancellation per turn so a safety-policy fallback cannot poison subsequent requests. A 43-test suite passes, including these cancellation, safety, history-isolation, and commit-accounting regressions.
 
-**Still pending:** a simultaneous four-model residency/inference run under the 6.5 GiB preflight; sustained model-time paging activity and Ollama runner host private working set; and the per-model checks with external internet physically disconnected. Latest available RAM is below the 6.5 GiB combined preflight. No threshold was relaxed. README contains manual offline steps using `scripts/verify_offline.py`. Do not mark Phase 3 complete or begin Phase 4 until these checks pass or the user accepts the sequential lifecycle as the deployment acceptance target.
+**Functional acceptance update (2026-12-03):** the user accepted the sequential lifecycle as the MVP deployment target and confirmed that all four manual per-model checks (Kokoro, Faster Whisper, Silero VAD, and Qwen) were performed with external internet disconnected. Recorded results: Kokoro loaded in 2.98 s and synthesized 3.62 s speech in 2.49 s; Faster Whisper loaded in 1.06 s, transcribed in 0.81 s (RTF 0.224); Silero detected a 4.06 s utterance; Qwen generated the reported Santa reply. Ten sequential prerecorded cycles also passed, with 2.77 GiB minimum available RAM and no downward free-memory trend. Together with the 43 passing automated tests and the prior ten-question local Qwen benchmark, Phase 3 functional acceptance is complete. Physical offline verification is user-confirmed, not independently instrumented by the application.
 
-## Phase 4 — Robotics integration (not started)
+**Deferred Phase 3.1 performance work:** simultaneous four-model residency, sustained model-time paging attribution, and Ollama runner host private working-set measurement remain unverified. The 6.5 GiB combined preflight and 4 GiB combined-runtime reserve are unchanged. Sequential process-isolated operation is the accepted voice-MVP path; no memory gate was relaxed.
+
+## Phase 4 — Half-duplex voice conversation (in progress)
+
+**Scope:** connect microphone capture/VAD → Faster Whisper → local Qwen conversation → Kokoro synthesis/playback using sequential process-isolated model lifecycles. The parent coordinator owns conversation state, session reset, safety policy, and explicit stage/status reporting. No robotics, Bluetooth integration, or Malayalam work in this phase.
+
+**Acceptance criteria:** continuous half-duplex operation with one utterance processed at a time; no microphone capture while Santa is speaking; bounded in-memory audio only; models exit before the next large-model stage; selected input/output devices; session reset; recovery from transient device/model errors; graceful shutdown; per-stage timing/resource reporting; deterministic automated tests; real prerecorded end-to-end inference and speaker playback. Live microphone/speaker acceptance requires the user's manual test and must be reported separately.
 
 **Scope:** ESP32 serial protocol adapter, head tracking, and mouth-motion synchronization.
 
-**Acceptance criteria:** versioned and bounded serial messages, safe idle/timeout state, calibrated motion limits, and speech timing mapped to motion without blocking dialogue/audio.
+**Future robotics scope:** versioned and bounded ESP32 messaging over local Wi-Fi, safe idle/timeout state, calibrated motion limits, and speech timing mapped to motion without blocking dialogue/audio.
 
 ## Architecture and module boundaries
 
@@ -81,6 +87,7 @@ src/santa/
   asr/                   Faster Whisper contract, adapter and CLI
   dialogue/              Ollama client, prompts, turn policy
   tts/                   engine contract, Kokoro adapter, CLI
+  voice/                 half-duplex coordinator, lifecycle workers, voice CLI
   robotics/              future PySerial/ESP32 protocol and motion
 ```
 

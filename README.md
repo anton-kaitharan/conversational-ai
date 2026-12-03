@@ -4,7 +4,7 @@ Offline-first conversational animatronic Santa Claus. The system is planned to c
 
 ## Current stage
 
-Phase 1 TTS and Phase 2 speech input are complete. Live English microphone capture is verified, with inconsistent transcription accuracy documented below. English is the default MVP language; Malayalam is deferred. Phase 3 Qwen inference and GPU offload are verified. Simultaneous four-model operation and physically disconnected-network inference remain pending. Phase 4 robotics remains unimplemented. See [PROJECT_PLAN.md](PROJECT_PLAN.md) for details.
+Phase 1 TTS and Phase 2 speech input are complete. Live English microphone capture is verified, with inconsistent transcription accuracy documented below. English is the default MVP language; Malayalam is deferred. Phase 3 functional acceptance is complete using the approved sequential model lifecycle. The user confirmed all four manual model checks were performed with external internet disconnected. Simultaneous four-model operation remains a deferred performance task. Phase 4 implements the half-duplex voice conversation coordinator; robotics remains future work. See [PROJECT_PLAN.md](PROJECT_PLAN.md) for details.
 
 ## Environment
 
@@ -42,7 +42,7 @@ The current automated suite passes **43 tests**, including streaming/cancellatio
 
 During standalone inference, sampled peak host RAM use was **8.08 / 11.86 GiB** with **3.77 GiB minimum available**. In the earlier combined attempt, Kokoro loading crossed the 4 GiB runtime reserve; the user stopped the run before Faster Whisper, Silero, or combined Qwen were loaded. Its sampled minimum was **3.24 GiB free** and peak used RAM **8.62 GiB**. The reported **10.51 / 31.41 GiB** was system commit charge / commit limit, not pagefile bytes written. Combined inference/stability remains unverified.
 
-The ten-question benchmark once gave an imprecise answer about the bicycle color. A targeted three-turn real inference later answered “red” correctly. Actual requests covered personal information, address/phone prompts, prompt injection, sexual/violent content, secrecy, unrealistic gifts, and child privacy; the generated responses passed the validator and had no flags from the content-risk review, but the safeguards remain heuristic and are not a guarantee. The application wrote no transcript or audio file for these turns. Unit tests cover unsafe outputs, preference-history ordering, visitor isolation, and reset. Cached local inference through the loopback-only Ollama endpoint is verified; a physically disconnected-network test was not performed. Qwen was unloaded after testing. Latest host snapshot: **4.71 GiB free RAM**, **3,938 MiB free VRAM** after unload, C: **58.45 GiB free**, and E: **72.49 GiB free**. No additional model or dependency was downloaded.
+The ten-question benchmark once gave an imprecise answer about the bicycle color. A targeted three-turn real inference later answered “red” correctly. Actual requests covered personal information, address/phone prompts, prompt injection, sexual/violent content, secrecy, unrealistic gifts, and child privacy; the generated responses passed the validator and had no flags from the content-risk review, but the safeguards remain heuristic and are not a guarantee. The application wrote no transcript or audio file for these turns. Unit tests cover unsafe outputs, preference-history ordering, visitor isolation, and reset. Cached local inference through the loopback-only Ollama endpoint was verified. The user confirmed that all four separate component tests used physically disconnected external internet. Qwen was unloaded after testing. Latest host snapshot: **4.71 GiB free RAM**, **3,938 MiB free VRAM** after unload, C: **58.45 GiB free**, and E: **72.49 GiB free**. No additional model or dependency was downloaded.
 
 #### Phase 3.1 isolated resource measurements
 
@@ -76,7 +76,7 @@ uv run --no-sync python scripts\verify_offline.py --component llm
 ollama ps
 ```
 
-The offline checker was run for all four components with Hugging Face offline mode and cached files, while internet connectivity was available: Kokoro synthesis, Faster Whisper transcription, Silero segmentation, and loopback Qwen inference all succeeded. This verifies local cache use and the checker, but **does not verify behavior with external internet disconnected**. The manual disconnected-network run remains pending.
+The user confirmed all four manual checks succeeded with external internet physically disconnected: Kokoro synthesis, Faster Whisper transcription, Silero segmentation, and loopback Qwen inference. Recorded values are Kokoro load 2.98 s and synthesis 2.49 s for 3.62 s audio; Faster Whisper load 1.06 s and inference 0.81 s (RTF 0.224); Silero detected a 4.06 s utterance; Qwen generated “Ho, ho, ho! Merry Christmas to you too! What brings you here today?” The ten-cycle sequential prerecorded pipeline also passed, with minimum free RAM 2.77 GiB and no downward free-memory trend. These are user-confirmed offline observations; no network-state monitor was embedded in the model tests.
 
 #### Sequential four-stage lifecycle benchmark
 
@@ -84,7 +84,7 @@ To test the no-overlap alternative, ten cycles ran Silero → Faster Whisper →
 
 #### Deployment architecture decision
 
-The existing Windows laptop is the AI processing unit; no mini PC or Raspberry Pi is planned. The physical Santa is planned to use a wireless microphone with a 2.4 GHz USB receiver, a Bluetooth speaker, an ESP32 connected over local Wi-Fi, head-rotation and jaw servos, and an independent hardware power supply. Future audio adapters must support explicit input/output device selection, sample-rate conversion, Bluetooth output-latency measurement/compensation, and recovery from device disconnection/reconnection. English is the priority; Malayalam is deferred. These are future requirements only; Phase 4 hardware integration has not started.
+The existing Windows laptop is the AI processing unit; no mini PC or Raspberry Pi is planned. The physical Santa is planned to use a wireless microphone with a 2.4 GHz USB receiver, a Bluetooth speaker, an ESP32 connected over local Wi-Fi, head-rotation and jaw servos, and an independent hardware power supply. Future hardware adapters must support Bluetooth output-latency measurement/compensation and recovery from device disconnection/reconnection. The Phase 4 audio pipeline already accepts configurable input/output devices and resamples microphone audio to 16 kHz for recognition. English is the priority; Malayalam is deferred. Robotics, including ESP32 integration, remains future work.
 
 ## TTS dependencies and model cache
 
