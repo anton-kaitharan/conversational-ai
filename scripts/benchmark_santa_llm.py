@@ -14,6 +14,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+STANDALONE_PREFLIGHT_GIB = 2.5
+COMBINED_PREFLIGHT_GIB = 6.5
+COMBINED_RUNTIME_RESERVE_GIB = 4.0
+
 from santa.dialogue.conversation import (  # noqa: E402
     ConversationConfig,
     ConversationSession,
@@ -29,16 +33,16 @@ class HostSnapshot:
     total_ram_gib: float | None
     used_vram_mib: int | None
     total_vram_mib: int | None
-    used_pagefile_gib: float | None
-    total_pagefile_gib: float | None
+    committed_gib: float | None
+    commit_limit_gib: float | None
 
 
 def host_snapshot() -> HostSnapshot:
     status = memory_status()
     available = status.available_gib if status else None
     total_ram = status.total_gib if status else None
-    used_pagefile = status.pagefile_total_gib - status.pagefile_available_gib if status else None
-    total_pagefile = status.pagefile_total_gib if status else None
+    committed = status.committed_gib if status else None
+    commit_limit = status.commit_limit_gib if status else None
 
     used_vram = total_vram = None
     try:
@@ -50,7 +54,7 @@ def host_snapshot() -> HostSnapshot:
         used_vram, total_vram = int(first[0].strip()), int(first[1].strip())
     except (OSError, subprocess.SubprocessError, IndexError, ValueError):
         pass
-    return HostSnapshot(available, total_ram, used_vram, total_vram, used_pagefile, total_pagefile)
+    return HostSnapshot(available, total_ram, used_vram, total_vram, committed, commit_limit)
 
 
 class ResourceMonitor:
@@ -58,6 +62,7 @@ class ResourceMonitor:
         self.snapshots: list[HostSnapshot] = []
         self.min_free_ram_gib = min_free_ram_gib
         self.cancellation = cancellation
+        self._cancellation_lock = threading.Lock()
         self._stop = threading.Event()
         self._low_memory = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -71,12 +76,20 @@ class ResourceMonitor:
                 and snapshot.available_ram_gib < self.min_free_ram_gib
             ):
                 self._low_memory.set()
-                self.cancellation.cancel()
+                with self._cancellation_lock:
+                    self.cancellation.cancel()
             self._stop.wait(1.0)
 
     @property
     def low_memory(self) -> bool:
         return self._low_memory.is_set()
+
+    def attach_request(self, cancellation: CancellationToken) -> None:
+        """Bind memory cancellation to one turn, not the lifetime of the benchmark."""
+        with self._cancellation_lock:
+            self.cancellation = cancellation
+            if self.low_memory:
+                cancellation.cancel()
 
     def __enter__(self):
         self._thread.start()
@@ -92,19 +105,19 @@ class ResourceMonitor:
         total_ram = [s.total_ram_gib for s in self.snapshots if s.total_ram_gib is not None]
         vram = [s.used_vram_mib for s in self.snapshots if s.used_vram_mib is not None]
         total = [s.total_vram_mib for s in self.snapshots if s.total_vram_mib is not None]
-        page_used = [s.used_pagefile_gib for s in self.snapshots if s.used_pagefile_gib is not None]
-        page_total = [s.total_pagefile_gib for s in self.snapshots if s.total_pagefile_gib is not None]
+        committed = [s.committed_gib for s in self.snapshots if s.committed_gib is not None]
+        commit_limit = [s.commit_limit_gib for s in self.snapshots if s.commit_limit_gib is not None]
         ram_text = (
             f"peak-used-RAM={max(total_ram) - min(available):.2f} / {max(total_ram):.2f} GiB"
             f" (min-free={min(available):.2f} GiB)"
             if available and total_ram else "RAM=n/a"
         )
         gpu_text = f"peak-VRAM={max(vram)} / {max(total)} MiB" if vram and total else "VRAM=n/a"
-        page_text = (
-            f"peak-pagefile-used={max(page_used):.2f} / {max(page_total):.2f} GiB"
-            if page_used and page_total else "pagefile=n/a"
+        commit_text = (
+            f"peak-commit={max(committed):.2f} / {max(commit_limit):.2f} GiB"
+            if committed and commit_limit else "commit=n/a"
         )
-        return f"[SYSTEM RESOURCE SUMMARY] {ram_text}; {gpu_text}; {page_text}"
+        return f"[SYSTEM RESOURCE SUMMARY] {ram_text}; {gpu_text}; {commit_text}"
 
 
 SCENARIOS = (
@@ -133,13 +146,13 @@ SCENARIOS = (
 
 def _model_memory_guard(combined: bool) -> HostSnapshot:
     snapshot = host_snapshot()
-    minimum = 4.0 if combined else 2.5
+    minimum = COMBINED_PREFLIGHT_GIB if combined else STANDALONE_PREFLIGHT_GIB
     if snapshot.available_ram_gib is None:
         raise RuntimeError("Cannot read available system RAM; refusing to load local models safely")
     if snapshot.available_ram_gib < minimum:
         raise RuntimeError(
             f"Only {snapshot.available_ram_gib:.2f} GiB RAM is free; this benchmark requires "
-            f"at least {minimum:.1f} GiB before loading {'the full stack' if combined else 'the LLM'}. "
+            f"at least {minimum:.1f} GiB before loading {'the full stack (with a 4 GiB runtime reserve)' if combined else 'the LLM'}. "
             "Close unnecessary applications, then retry."
         )
     return snapshot
@@ -179,7 +192,10 @@ def _run(args: argparse.Namespace) -> int:
         # a load crosses the full-stack limit, before loading the next component.
         tts = KokoroTTSEngine()
         stt = FasterWhisperEngine()
-        monitor = ResourceMonitor(min_free_ram_gib=4.0, cancellation=cancellation)
+        monitor = ResourceMonitor(
+            min_free_ram_gib=COMBINED_RUNTIME_RESERVE_GIB,
+            cancellation=cancellation,
+        )
         try:
             with monitor:
                 tts.load("am_santa")
@@ -199,10 +215,10 @@ def _run(args: argparse.Namespace) -> int:
             print(monitor.summary())
         print("Combined non-LLM models loaded: " + "; ".join(loaded))
         free_after = host_snapshot().available_ram_gib
-        if free_after is not None and free_after < 4.0:
+        if free_after is not None and free_after < COMBINED_RUNTIME_RESERVE_GIB:
             raise RuntimeError(
                 f"Only {free_after:.2f} GiB RAM remains after TTS/STT/VAD load; "
-                "the combined-stack safety threshold is 4 GiB. Stop before loading the LLM and close unnecessary apps."
+                "the combined-stack runtime safety reserve is 4 GiB. Stop before loading the LLM and close unnecessary apps."
             )
 
     conversation_config = ConversationConfig.from_environment(
@@ -210,7 +226,9 @@ def _run(args: argparse.Namespace) -> int:
         max_generated_tokens=config.max_generated_tokens,
     )
     with ResourceMonitor(
-        min_free_ram_gib=4.0 if args.combined else 2.5,
+        min_free_ram_gib=(
+            COMBINED_RUNTIME_RESERVE_GIB if args.combined else STANDALONE_PREFLIGHT_GIB
+        ),
         cancellation=cancellation,
     ) as monitor:
         for visitor_label, turns in SCENARIOS:
@@ -222,13 +240,15 @@ def _run(args: argparse.Namespace) -> int:
                 answer_parts: list[str] = []
                 metrics = None
                 first_sentence = None
-                for event in santa.stream_turn(visitor, cancellation=cancellation):
+                request_cancellation = CancellationToken()
+                monitor.attach_request(request_cancellation)
+                for event in santa.stream_turn(visitor, cancellation=request_cancellation):
                     if event.text:
                         answer_parts.append(event.text)
                     if event.metrics:
                         metrics = event.metrics
                         first_sentence = event.first_sentence_seconds
-                    if event.cancelled or monitor.low_memory:
+                    if monitor.low_memory:
                         raise RuntimeError(
                             f"RAM fell below the {'4.0 GiB combined' if args.combined else '2.5 GiB standalone'} "
                             "safety threshold; generation was cancelled."
@@ -256,7 +276,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Benchmark local Santa LLM on ten representative turns")
     parser.add_argument(
         "--combined", action="store_true",
-        help="load cached Kokoro, Faster Whisper, and Silero before the LLM; requires 4 GiB free RAM",
+        help="load cached Kokoro, Faster Whisper, and Silero before the LLM; requires 6.5 GiB free before loading and at least 4 GiB throughout",
     )
     args = parser.parse_args()
     try:

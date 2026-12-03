@@ -14,8 +14,13 @@ GIB = 1024**3
 class MemoryStatus:
     available_gib: float
     total_gib: float
-    pagefile_available_gib: float = 0.0
-    pagefile_total_gib: float = 0.0
+    available_commit_gib: float = 0.0
+    commit_limit_gib: float = 0.0
+
+    @property
+    def committed_gib(self) -> float:
+        """System commit charge, distinct from paging-file bytes written to disk."""
+        return max(0.0, self.commit_limit_gib - self.available_commit_gib)
 
 
 def memory_status() -> MemoryStatus | None:

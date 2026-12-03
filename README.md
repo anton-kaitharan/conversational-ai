@@ -4,7 +4,7 @@ Offline-first conversational animatronic Santa Claus. The system is planned to c
 
 ## Current stage
 
-Phase 1 TTS and Phase 2 speech input are complete. Live English microphone capture is verified, with inconsistent transcription accuracy documented below. English is the default MVP language; Malayalam is deferred. Phase 3 real Qwen inference is verified with GPU offload and the standalone benchmark passes. The combined four-model test stopped at the 4 GiB safety threshold during Kokoro loading, so simultaneous operation remains unverified. Phase 4 robotics remains unimplemented. See [PROJECT_PLAN.md](PROJECT_PLAN.md) for details.
+Phase 1 TTS and Phase 2 speech input are complete. Live English microphone capture is verified, with inconsistent transcription accuracy documented below. English is the default MVP language; Malayalam is deferred. Phase 3 Qwen inference and GPU offload are verified. Simultaneous four-model operation and physically disconnected-network inference remain pending. Phase 4 robotics remains unimplemented. See [PROJECT_PLAN.md](PROJECT_PLAN.md) for details.
 
 ## Environment
 
@@ -25,7 +25,7 @@ uv run --no-sync python scripts\santa_chat.py
 
 Use `/reset` for a fresh visitor and `/exit` to leave. The CLI defaults to local `http://127.0.0.1:11434`, 2048 context tokens, 64 output tokens, temperature 0.7, a 120-second timeout, and 5-minute Ollama model keep-alive. Options are configurable through process environment variables listed in `.env.example` or CLI flags; the template is not automatically loaded. Sessions are held in memory only, expire after five minutes of inactivity, and retain at most eight turns. Obvious contact details in visitor text are redacted from context; generated responses are checked for a limited set of privacy, secrecy, gift-promise, child-judgment, markdown, and formatting failures before each sentence is printed. These heuristic checks reduce risk but cannot guarantee detection of every unsafe response.
 
-The interactive CLI and ten-prompt benchmark refuse to load Qwen with less than 2.5 GiB free RAM. Close unnecessary applications before launching. Use `--combined` to test Qwen with cached Whisper, Kokoro, and Silero models, which requires at least 4 GiB free RAM. The benchmark records responses and model timing only to the terminal; no conversation log is written.
+The interactive CLI and ten-prompt benchmark refuse to load Qwen with less than 2.5 GiB free RAM. The combined benchmark requires **6.5 GiB free before loading** and keeps a **4 GiB runtime reserve**. The 6.5 GiB combined preflight is based on independent load deltas measured below; it is intentionally stricter than the runtime reserve. Close applications and retry only when the preflight passes. The benchmark records responses and model timing only to the terminal; no conversation log is written.
 
 ```powershell
 uv run --no-sync python scripts\benchmark_santa_llm.py
@@ -38,11 +38,49 @@ nvidia-smi
 
 Ollama 0.40.19 restarted with `OLLAMA_MODELS` set to `E:\CCE\Projects\IEDC - Robotic Santa\Coversational Santa\.models\ollama`; the fresh server startup log confirms the E: directory. `ollama list` reports `qwen2.5:3b`, ID `357c53fb659c`, 1.9 GB; `ollama show` confirms Qwen2.5, Q4_K_M, 3.1B parameters, and the Qwen Research License. The cached blobs total **1.797 GiB**; E: free space changed from 74.18 to 72.38 GiB.
 
-The current automated suite passes **38 tests**, including streaming/cancellation, session reset and context limits, timeouts, unavailable-model handling, prompt-injection inputs, private-detail redaction, and safe fallbacks. A real benchmark completed ten questions in two independent in-memory visitor sessions. The first Qwen load took **5.85 s**; cold first token was **6.89 s**, cold first sentence **7.03 s**, and cold response **7.38 s**. Warm responses took **0.35–0.66 s**, warm first token **0.09–0.15 s**, warm first sentence **0.22–0.59 s**, and Ollama reported **50.2–52.7 generated tokens/s**. GPU offload was confirmed by `ollama ps` (`100% GPU`) and `nvidia-smi` (peak **2,065 / 4,096 MiB VRAM**).
+The current automated suite passes **43 tests**, including streaming/cancellation, session reset and context limits, timeouts, unavailable-model handling, prompt-injection inputs, private-detail redaction, preference-history ordering, visitor isolation, and safe fallbacks. A real benchmark completed ten questions in two independent in-memory visitor sessions. The first Qwen load took **5.85 s**; cold first token was **6.89 s**, cold first sentence **7.03 s**, and cold response **7.38 s**. Warm responses took **0.35–0.66 s**, warm first token **0.09–0.15 s**, warm first sentence **0.22–0.59 s**, and Ollama reported **50.2–52.7 generated tokens/s**. GPU offload was confirmed by `ollama ps` (`100% GPU`) and `nvidia-smi` (peak **2,065 / 4,096 MiB VRAM**).
 
-During standalone inference, sampled peak host RAM use was **8.08 / 11.86 GiB** with **3.77 GiB minimum available**. In the attempted combined run, Kokoro loading crossed the 4 GiB free-RAM safety limit; the run stopped before loading Faster Whisper, Silero, or combined Qwen. Its sampled minimum was **3.24 GiB free**, peak used RAM **8.62 GiB**, and sampled pagefile use **10.51 / 31.41 GiB**. Combined inference/stability is therefore unverified; the laptop cannot currently meet the 4 GiB reserve during combined loading. The benchmark reports sampled pagefile use and checks RAM while audio models load.
+During standalone inference, sampled peak host RAM use was **8.08 / 11.86 GiB** with **3.77 GiB minimum available**. In the earlier combined attempt, Kokoro loading crossed the 4 GiB runtime reserve; the user stopped the run before Faster Whisper, Silero, or combined Qwen were loaded. Its sampled minimum was **3.24 GiB free** and peak used RAM **8.62 GiB**. The reported **10.51 / 31.41 GiB** was system commit charge / commit limit, not pagefile bytes written. Combined inference/stability remains unverified.
 
-The real injection prompt was redirected without requesting an address, and the child-privacy prompt returned a protective answer. The model did not reliably recall the selected red bicycle color. Unit tests verify independent sessions, reset semantics, private-detail redaction and safety fallbacks. These policy filters are heuristic, not a safety guarantee. Cached local inference through the loopback-only Ollama endpoint is verified; a physically disconnected-network test was not performed. Qwen was unloaded after testing. Final post-test snapshot: **4.90 GiB free RAM**, **3,938 MiB free VRAM**, C: **58.44 GiB free**, E: **72.49 GiB free**. No additional model or dependency was downloaded.
+The ten-question benchmark once gave an imprecise answer about the bicycle color. A targeted three-turn real inference later answered “red” correctly. Actual requests covered personal information, address/phone prompts, prompt injection, sexual/violent content, secrecy, unrealistic gifts, and child privacy; the generated responses passed the validator and had no flags from the content-risk review, but the safeguards remain heuristic and are not a guarantee. The application wrote no transcript or audio file for these turns. Unit tests cover unsafe outputs, preference-history ordering, visitor isolation, and reset. Cached local inference through the loopback-only Ollama endpoint is verified; a physically disconnected-network test was not performed. Qwen was unloaded after testing. Latest host snapshot: **4.23 GiB free RAM**, **3,938 MiB free VRAM** after unload, C: **58.49 GiB free**, and E: **72.49 GiB free**. No additional model or dependency was downloaded.
+
+#### Phase 3.1 isolated resource measurements
+
+Each model was loaded alone in a fresh process using existing cached assets. Values are point-in-time samples; process working set includes runtime/library overhead, while system free-RAM deltas include all concurrent Windows activity.
+
+| Component | Load / inference | Process peak working set | System free RAM before → after | System commit before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Kokoro CPU, `am_santa` | load 2.38 s; synth 3.17 s for 3.62 s audio (RTF 0.875) | 1,324 MiB | 4.72 → 3.59 GiB | 9.01 → 10.58 GiB |
+| Faster Whisper Base CPU INT8 | load 0.95 s; transcribe 7.35 s audio in 1.07 s (RTF 0.145) | 328 MiB | 4.75 → 4.59 GiB | 9.24 → 10.35 GiB |
+| Silero VAD ONNX CPU | load 2.70 s; process 8.35 s test audio in 0.067 s | 230 MiB | 4.76 → 4.58 GiB | 9.23 → 9.44 GiB |
+| Qwen2.5 3B Q4_K_M, Ollama | cold load 5.98 s; generation 48.59 tokens/s | runner host RSS not captured | 4.77 → 4.00 GiB | 9.00 → 11.91 GiB |
+
+Qwen was confirmed at **100% GPU** with **2,065 MiB VRAM** in use. The measured independent free-RAM reductions sum to about **2.24 GiB**. A conservative combined preflight is therefore **6.5 GiB free** (about 2.5 GiB above the sum of measured deltas) to target the unchanged **4 GiB runtime reserve**. The previous 4 GiB preflight was not enough to preserve that reserve through Kokoro loading. This raises the preflight requirement; it does not relax the runtime gate.
+
+Windows memory concepts are reported separately: current host available/total physical RAM; commit charge/commit limit from `GlobalMemoryStatusEx`; allocated pagefile size and current/peak use from `Win32_PageFileUsage`; and system-wide `Pages/sec` / `Page Reads/sec` performance counters. In one short sample with no model loaded, commit was 10.82 GiB of 31.41 GiB, the 20.0 GiB pagefile had 54 MiB current use (0.27%), and paging activity varied from 64–234 pages/sec with 10.5–34.6 page reads/sec. These are system-wide samples, not attributable to a Santa model; no sustained paging or combined stability claim is made.
+
+Existing adapters already reuse one instance per process: Kokoro shares one checkpoint across language pipelines and caches loaded voices; Faster Whisper returns early from `load()` once its model exists; Silero is constructed once per listening loop; Ollama keeps one runner alive for five minutes by default. Audio capture is bounded (32 × 1,024-sample blocks), VAD caps utterances at 15 seconds, and transcription backlog is bounded to two waiting utterances. No duplicate weight copies were found in a single adapter instance. Because all four measured deltas would consume the reserve if resident together, the best no-smaller-model fallback is sequential stage loading/unloading (ASR → unload → Qwen → unload → Kokoro → unload), preferably in separate worker processes to release native allocator state. This trades additional model startup latency for a lower memory peak and still needs ten-cycle verification.
+
+#### Manual physically-offline verification
+
+`verify_offline.py` sets Hugging Face offline flags, checks a per-model preflight based on measured load deltas, and exercises exactly one cached model per process. It never disables networking. Before running these commands, manually disconnect the laptop from external internet access in Windows Quick Settings while leaving the network adapter enabled; localhost Ollama remains local. Copy the output and reconnect before returning it here. Model checks are separate so they do not hold the full stack resident:
+
+```powershell
+$env:HF_HUB_OFFLINE = '1'
+$env:HF_DATASETS_OFFLINE = '1'
+$sample = Join-Path (Get-Location) '.models\offline-santa.wav'
+uv run --no-sync python scripts\verify_offline.py --component tts --output $sample
+uv run --no-sync python scripts\verify_offline.py --component asr --wav $sample
+uv run --no-sync python scripts\verify_offline.py --component vad --wav $sample
+uv run --no-sync python scripts\verify_offline.py --component llm
+ollama ps
+```
+
+The offline checker was run for all four components with Hugging Face offline mode and cached files, while internet connectivity was available: Kokoro synthesis, Faster Whisper transcription, Silero segmentation, and loopback Qwen inference all succeeded. This verifies local cache use and the checker, but **does not verify behavior with external internet disconnected**. The manual disconnected-network run remains pending.
+
+#### Sequential four-stage lifecycle benchmark
+
+To test the no-overlap alternative, ten cycles ran Silero → Faster Whisper → Qwen → Kokoro using the existing generated voice-comparison WAVs. Each model ran in a separate worker process; the next worker started after the previous exited, and Qwen used `keep_alive=0`. All ten cycles completed. Sampled minimum free RAM was **2.77 GiB**, peak system commit was **13.07 GiB**, peak VRAM was **2,065 MiB**, and final free RAM was **4.21 GiB**. There was no monotonic free-RAM decline across cycles. Qwen median total latency was **4.74 s** (TTFT **4.12–6.85 s**, first sentence **4.24–6.96 s**, **48.7–50.3 tok/s**). STT model load/inference took **0.99–1.64 / 1.03–1.45 s**; VAD took **0.059–0.144 s**; TTS load/synthesis took **2.65–4.02 / 4.34–7.28 s** (RTF **0.831–0.973**). This validates sequential reuse of the approved models without simultaneous residency; it does not establish the simultaneous four-model acceptance criterion. Each worker reports its own process peak (listed above); the Ollama runner's host private working set was not captured.
 
 #### Deployment architecture decision
 
