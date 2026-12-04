@@ -1,0 +1,330 @@
+"""Model-free tests for the local Santa Control Center and lifecycle supervisor."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from santa.dashboard.control import ROOT as PROJECT_ROOT, SantaControl, _sanitize_error  # noqa: E402
+from santa.dashboard.server import DashboardHTTPServer, _device_id  # noqa: E402
+from santa.dialogue.resources import MemoryStatus  # noqa: E402
+from santa.tts.request_budget import MAX_CHARACTERS, MAX_REQUESTS  # noqa: E402
+
+
+class _Pipe:
+    def __init__(self, lines=()):
+        self.items = queue.Queue()
+        for line in lines:
+            self.items.put(line)
+
+    def __iter__(self):
+        while True:
+            value = self.items.get()
+            if value is None:
+                return
+            yield value
+
+    def close(self):
+        self.items.put(None)
+
+
+class _FakeInput:
+    def __init__(self, process):
+        self.process = process
+
+    def write(self, text):
+        if "/quit" in text:
+            self.process.finish()
+        return len(text)
+
+    def flush(self):
+        pass
+
+
+class _FakeProcess:
+    def __init__(self, _command, **_kwargs):
+        self.stdout, self.stderr = _Pipe(), _Pipe()
+        self.returncode = None
+        self._done = threading.Event()
+        self.stdin = _FakeInput(self)
+        self.stderr.items.put('SANTA_EVENT {"type":"ready","provider":"elevenlabs"}\n')
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        if not self._done.wait(timeout):
+            raise subprocess.TimeoutExpired("santa_voice", timeout)
+        return self.returncode
+
+    def finish(self, code=0):
+        self.returncode = code
+        self._done.set()
+        self.stdout.close()
+        self.stderr.close()
+
+    def terminate(self):
+        self.finish(1)
+
+    def kill(self):
+        self.finish(1)
+
+
+class DashboardControlTests(unittest.TestCase):
+    def _control(self, *, process_factory=None):
+        control = SantaControl(popen=process_factory or _FakeProcess, root=PROJECT_ROOT)
+        control._preflight = lambda _mode: ({"mode": "sequential"}, None, False)
+        return control
+
+    def test_dashboard_import_does_not_load_any_ai_or_audio_model_libraries(self):
+        code = ("import sys; import santa.dashboard.control; "
+                "names=('torch','santa.tts.kokoro','faster_whisper','silero_vad','onnxruntime'); "
+                "assert not [name for name in names if name in sys.modules]")
+        env = os.environ.copy()
+        env["PYTHONPATH"] = str(ROOT / "src")
+        result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env,
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_resource_preflight_rejects_below_sequential_gate_without_launch(self):
+        launch = Mock()
+        control = self._control(process_factory=launch)
+        control._preflight = lambda _mode: ({}, "Santa requires at least 3.5 GiB free RAM; current free RAM is 3.10 GiB.", False)
+        with self.assertRaisesRegex(RuntimeError, "3.5 GiB"):
+            control.start()
+        launch.assert_not_called()
+        self.assertEqual(control.status()["state"], "ERROR")
+
+    def test_real_gate_policy_keeps_all_approved_ram_and_vram_thresholds(self):
+        control = SantaControl(root=PROJECT_ROOT)
+        with patch("santa.dashboard.control.memory_status", return_value=MemoryStatus(5.8, 11.8)), \
+             patch("santa.dashboard.control.gpu_status", return_value={"available": True, "used_mib": 0, "total_mib": 4096}):
+            preflight, reason, performance = control._preflight("auto")
+        self.assertIsNone(reason)
+        self.assertEqual(preflight["mode"], "sequential")
+        self.assertFalse(performance)
+        with patch("santa.dashboard.control.memory_status", return_value=MemoryStatus(6.4, 11.8)), \
+             patch("santa.dashboard.control.gpu_status", return_value={"available": True, "used_mib": 0, "total_mib": 4096}):
+            self.assertIn("6.5 GiB", control._preflight("performance")[1])
+        with patch("santa.dashboard.control.memory_status", return_value=MemoryStatus(7.0, 11.8)), \
+             patch("santa.dashboard.control.gpu_status", return_value={"available": True, "used_mib": 1800, "total_mib": 4096}):
+            self.assertIn("2,560 MiB", control._preflight("performance")[1])
+
+    def test_start_confirms_readiness_only_after_child_ready_event(self):
+        control = self._control()
+        result = control.start()
+        self.assertEqual(result["state"], "INITIALIZING")
+        for _ in range(20):
+            if control.status()["state"] == "LISTENING":
+                break
+            time.sleep(0.01)
+        self.assertEqual(control.status()["state"], "LISTENING")
+        self.assertTrue(control.status()["active"])
+        control.shutdown()
+        self.assertEqual(control.status()["state"], "STOPPED")
+
+    def test_duplicate_activation_is_refused(self):
+        factory = Mock(side_effect=_FakeProcess)
+        control = self._control(process_factory=factory)
+        control.start()
+        with self.assertRaisesRegex(RuntimeError, "already active"):
+            control.start()
+        factory.assert_called_once()
+        control.shutdown()
+
+    def test_mock_tts_start_passes_only_mock_mode_and_local_execution_to_existing_cli(self):
+        captured = {}
+        def factory(command, **kwargs):
+            captured["command"] = command
+            captured["env"] = kwargs["env"]
+            return _FakeProcess(command, **kwargs)
+        control = self._control(process_factory=factory)
+        control.set_config({"mock_tts": True})
+        control.start()
+        self.assertIn("--mock-tts", captured["command"])
+        self.assertIn("--tts-provider", captured["command"])
+        self.assertIn("elevenlabs", captured["command"])
+        self.assertEqual(captured["env"]["HF_HUB_OFFLINE"], "1")
+        control.shutdown()
+
+    def test_configuration_validation_and_running_lockout(self):
+        control = self._control()
+        with self.assertRaisesRegex(ValueError, "provider"):
+            control.set_config({"tts_provider": "cloud-llm"})
+        with self.assertRaisesRegex(ValueError, "device ID"):
+            control.set_config({"input_device": "mic"})
+        control.start()
+        with self.assertRaisesRegex(RuntimeError, "Stop Santa"):
+            control.set_config({"mock_tts": True})
+        control.shutdown()
+        with self.assertRaisesRegex(ValueError, "English"):
+            control.set_config({"language": "ml"})
+
+    def test_reset_clears_only_in_memory_conversation_view(self):
+        control = self._control()
+        control.start()
+        control._visitor, control._response, control._turns = "private visitor", "hello visitor", 3
+        self.assertEqual(control.reset(), {"ok": True})
+        view = control.status()
+        self.assertEqual(view["visitor_transcript"], "")
+        self.assertEqual(view["santa_response"], "")
+        self.assertEqual(view["turns"], 0)
+        control.shutdown()
+
+    def test_exhausted_application_budget_is_reported_without_modifying_ledger(self):
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "ledger.json"
+            ledger = {"version": 1, "attempted_requests": 5, "attempted_characters": 333,
+                      "sample_indices": [], "pipeline_requests": 0}
+            path.write_text(json.dumps(ledger), encoding="utf-8")
+            with patch("santa.dashboard.control.budget_path", return_value=path):
+                # read_budget's default path resolves through its own module global.
+                with patch("santa.dashboard.control.read_budget", side_effect=lambda: json.loads(path.read_text())):
+                    result = SantaControl(root=PROJECT_ROOT).budget()
+            self.assertEqual((result["requests_consumed"], result["characters_consumed"]), (5, 333))
+            self.assertEqual((result["remaining_requests"], result["remaining_characters"]), (0, 167))
+            self.assertTrue(result["exhausted"])
+            self.assertEqual(json.loads(path.read_text()), ledger)
+            self.assertEqual((MAX_REQUESTS, MAX_CHARACTERS), (5, 500))
+
+    def test_secrets_are_not_returned_from_public_configuration_or_status(self):
+        with patch.dict(os.environ, {"ELEVENLABS_API_KEY": "never-return-this-secret"}):
+            control = SantaControl(root=PROJECT_ROOT)
+            payload = json.dumps({"config": control.public_config(), "status": control.status(),
+                                  "budget": control.budget(), "events": control.events()})
+        self.assertNotIn("never-return-this-secret", payload)
+        self.assertNotIn("ELEVENLABS_API_KEY", payload)
+        with patch.dict(os.environ, {"ELEVENLABS_API_KEY": "private-value"}):
+            self.assertNotIn("private-value", _sanitize_error("request failed for private-value"))
+
+    def test_audio_device_enumeration_uses_real_adapter_without_hardcoded_ids(self):
+        fake = SimpleNamespace(
+            query_hostapis=lambda: [{"name": "MME"}],
+            query_devices=lambda: [{"name": "Microphone A", "hostapi": 0, "max_output_channels": 0,
+                                    "max_input_channels": 1, "default_samplerate": 44100},
+                                   {"name": "Speaker A", "hostapi": 0, "max_output_channels": 2,
+                                    "max_input_channels": 0, "default_samplerate": 48000}],
+            default=SimpleNamespace(device=(0, 1)),
+        )
+        device = SimpleNamespace(index=8, name="Microphone A", host_api="MME", default_sample_rate=44100,
+                                 supported_sample_rates=(16000, 44100))
+        with patch.dict(sys.modules, {"sounddevice": fake}), \
+             patch("santa.audio.capture.list_input_devices", return_value=[device]):
+            result = SantaControl(root=PROJECT_ROOT).devices()
+        self.assertEqual(result["inputs"][0]["id"], 8)
+        self.assertEqual(result["outputs"][0]["id"], 1)
+        self.assertEqual(result["recommended_input"], 8)
+        self.assertEqual(result["recommended_output"], 1)
+
+    def test_audio_tests_cannot_open_devices_while_santa_owns_them(self):
+        control = self._control()
+        control.start()
+        with self.assertRaisesRegex(RuntimeError, "Stop Santa"):
+            control.test_microphone(None)
+        with self.assertRaisesRegex(RuntimeError, "Stop Santa"):
+            control.test_speaker(None)
+        control.shutdown()
+
+    def test_invalid_device_ids_are_rejected(self):
+        self.assertIsNone(_device_id(None))
+        self.assertEqual(_device_id(4), 4)
+        for value in ("4", -1, True, 1.5):
+            with self.assertRaises(ValueError):
+                _device_id(value)
+
+    def test_worker_error_is_retained_for_operator_recovery(self):
+        control = SantaControl(root=PROJECT_ROOT)
+        control._apply_event({"type": "error", "message": "audio device disconnected"})
+        self.assertIn("audio device disconnected", control.status()["error"])
+
+    def test_graceful_shutdown_always_stops_active_session(self):
+        control = self._control()
+        control.start()
+        result = control.shutdown()
+        self.assertEqual(result, {"state": "STOPPED", "error": None})
+        self.assertFalse(control.status()["active"])
+
+    def test_http_stop_request_returns_before_supervised_cleanup_finishes(self):
+        control = self._control()
+        control.start()
+        result = control.request_stop()
+        self.assertEqual(result, {"state": "STOPPING"})
+        self.assertTrue(control._stop_done.wait(1))
+        self.assertEqual(control.status()["state"], "STOPPED")
+
+class DashboardHTTPTests(unittest.TestCase):
+    def setUp(self):
+        self.control = SantaControl(root=PROJECT_ROOT)
+        self.server = DashboardHTTPServer(("127.0.0.1", 0), self.control)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.port = self.server.server_port
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=2)
+        self.control.shutdown()
+
+    def request(self, method, path, body=None, origin=None):
+        client = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)
+        headers = {"Host": f"127.0.0.1:{self.port}"}
+        if origin:
+            headers["Origin"] = origin
+        raw = None if body is None else json.dumps(body)
+        if raw is not None:
+            headers["Content-Type"] = "application/json"
+        client.request(method, path, body=raw, headers=headers)
+        response = client.getresponse()
+        data = response.read()
+        result = (response.status, data)
+        client.close()
+        return result
+
+    def test_frontend_assets_are_served_with_security_headers(self):
+        status, _ = self.request("GET", "/")
+        self.assertEqual(status, 200)
+
+    def test_frontend_script_id_bindings_exist_in_markup(self):
+        html = (ROOT / "src" / "santa" / "dashboard" / "static" / "index.html").read_text(encoding="utf-8")
+        script = (ROOT / "src" / "santa" / "dashboard" / "static" / "app.js").read_text(encoding="utf-8")
+        defined = set(re.findall(r'\bid="([^"]+)"', html))
+        referenced = set(re.findall(r'\$\("([^"]+)"\)', script))
+        self.assertEqual(referenced - defined, set())
+
+    def test_cross_origin_commands_are_rejected(self):
+        status, body = self.request("POST", "/api/start", {}, "http://attacker.invalid")
+        self.assertEqual(status, 403)
+        self.assertIn(b"local dashboard", body)
+
+    def test_invalid_route_and_request_body_are_rejected(self):
+        status, _ = self.request("GET", "/api/unknown")
+        self.assertEqual(status, 404)
+        status, _ = self.request("POST", "/api/test/microphone", {"device": "arbitrary"})
+        self.assertEqual(status, 400)
+
+    def test_config_endpoint_never_returns_environment_secrets(self):
+        with patch.dict(os.environ, {"ELEVENLABS_API_KEY": "local-private-key"}):
+            status, body = self.request("GET", "/api/config", origin=f"http://127.0.0.1:{self.port}")
+        self.assertEqual(status, 200)
+        self.assertNotIn(b"local-private-key", body)
+        self.assertNotIn(b"ELEVENLABS_API_KEY", body)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import queue
 import subprocess
@@ -108,6 +109,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--mock-tts", action="store_true",
                         help="Stream silent mock PCM through the selected audio output; no network or ML TTS")
     parser.add_argument("--list-devices", action="store_true", help="List available microphones and speakers")
+    parser.add_argument("--control-events", action="store_true", help=argparse.SUPPRESS)
     return parser
 
 
@@ -133,6 +135,12 @@ def _list_devices() -> int:
 
 def _state_printer(state: ConversationState) -> None:
     print(f"[{state.value}]")
+
+
+def _emit_control_event(enabled: bool, event_type: str, **values: object) -> None:
+    if enabled:
+        print("SANTA_EVENT " + json.dumps({"type": event_type, **values}, ensure_ascii=False),
+              file=sys.stderr, flush=True)
 
 
 def _generate(conversation: SantaConversation, text: str) -> tuple[str, _LLMMetrics]:
@@ -367,8 +375,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         generate=lambda text: _generate(conversation, text),
         speak=mock_speak if args.mock_tts else runner.speak,
         playback_tail_seconds=args.playback_tail,
-        on_state=_state_printer,
-        on_transcript=lambda text: print(f"[VISITOR]: {text}"),
+        on_state=lambda state: (_state_printer(state),
+                                _emit_control_event(args.control_events, "state", state=state.value)),
+        on_transcript=lambda text: (print(f"[VISITOR]: {text}"),
+                                    _emit_control_event(args.control_events, "transcript", text=text)),
         start_acknowledgement=(acknowledgement_player.start_for_valid_turn
                                if acknowledgement_player else None),
     )
@@ -380,6 +390,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.mock_tts:
         print("[MOCK TTS] Streaming silent PCM to the output device; no ElevenLabs request or TTS model is used.")
     print("[READY] Offline-first half-duplex conversation. Audio is held in memory only; Ctrl+C stops.")
+    _emit_control_event(args.control_events, "ready", provider=args.tts_provider)
 
     try:
         while pipeline.state != ConversationState.STOPPED:
@@ -389,6 +400,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     if command == "/reset":
                         pipeline.reset_session()
                         print("[SESSION RESET]")
+                        _emit_control_event(args.control_events, "reset")
                     elif command == "/quit":
                         pipeline.stop()
                         break
@@ -405,6 +417,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     if command == "/reset":
                         pipeline.reset_session()
                         print("[SESSION RESET]")
+                        _emit_control_event(args.control_events, "reset")
                         return "reset"
                     pipeline.stop()
                     return "quit"
@@ -433,10 +446,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if processed:
                     _visitor, _response, metrics = processed
                     _print_metrics(metrics)
+                    _emit_control_event(
+                        args.control_events, "turn", visitor=_visitor, response=_response,
+                        latency_seconds=metrics.total_seconds, provider=metrics.tts_provider,
+                    )
                 if args.once:
                     pipeline.stop()
             except (StageWorkerError, VoicePipelineError, InvalidStateTransition) as exc:
                 print(f"[RECOVERY]: {exc}", file=sys.stderr)
+                _emit_control_event(args.control_events, "error", message=str(exc))
                 if pipeline.state != ConversationState.RECOVERING:
                     try:
                         pipeline.report_stage_error(exc)
