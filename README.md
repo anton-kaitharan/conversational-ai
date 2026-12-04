@@ -361,7 +361,7 @@ Acknowledgements are opt-in with `--acknowledgements` or `SANTA_ACKNOWLEDGEMENTS
 
 ### Timing and verification
 
-The CLI labels the callback `audio_api_submit`, measures the blocking audio API duration/completion, and reports worker startup, dependency imports, model load, synthesis and round-trip separately. End-to-end latency stops at API submission; no callback is described as audible onset. `--mock-tts` runs live ASR/Qwen with TTS audio and remote calls suppressed; it is not an audio-streaming benchmark.
+The CLI labels the first output handoff `audio_api_submit`; for Kokoro it occurs before `sounddevice.play`, and for ElevenLabs after the first PCM chunk is written. Blocking API duration and playback completion are measured separately where available. No callback is described as audible onset. `--mock-tts` streams deterministic silent PCM chunks through the selected output device; it exercises chunking and playback handoff without a network request or TTS model.
 
 **Verification:** 91 automated tests pass. Four local acknowledgement WAVs were generated. No live microphone, performance-mode or resident-worker test was run. The persistent ElevenLabs ledger remains **5/5 requests and 333/500 characters** (0 requests, 167 characters available); it was not reset.
 
@@ -405,3 +405,59 @@ uv run --no-sync python scripts\santa_voice.py --execution-mode sequential --tts
 ```
 
 Stop via Ctrl+C or `/quit`; graceful performance-mode exit unloads Qwen. Check `ollama ps` afterward. Current available RAM is below the 6.5 GiB performance gate.
+
+## Phase 5.2 — Exclusive ElevenLabs mode
+
+`--tts-provider` provides three distinct policies:
+
+- `elevenlabs`: remote TTS only; it never invokes or imports Kokoro/PyTorch, even after a timeout, authentication, quota or service failure.
+- `kokoro`: local-only, no remote request.
+- `auto`: remote first with the existing local Kokoro fallback.
+
+The exclusive remote path does not start the Kokoro stage worker and does not apply its 4.0 GiB TTS-only preflight. The conversation still runs local Qwen (3.5 GiB sequential preflight, or the guarded 6.5 GiB / 2,560 MiB performance gate), plus isolated VAD/Whisper workers. The remote TTS adapter streams PCM directly through SoundDevice. Cached acknowledgement WAVs can still play; this path never initializes the Kokoro clip generator.
+
+On ElevenLabs failure in exclusive mode, the turn completes without local model fallback. If `SANTA_TTS_UNAVAILABLE_WAV` names a valid cached WAV (mono/stereo, at most 30 seconds and 10 MiB), Santa plays that notice. If there is no usable notice, the response is not spoken, a sanitized failure type is logged, and the system returns to listening. `auto` retains its existing Kokoro fallback and `kokoro` remains offline-only. The request ledger still blocks synthesis at its current exhausted state; no request budget was reset or edited.
+
+### Measured resource and latency decision
+
+The prior measured ElevenLabs TTS worker peak was about **47 MiB**, versus **1,321 MiB** for Kokoro, so remote-only operation avoids approximately **1.27 GiB** of Kokoro process peak while it is active. Qwen used about **2,067 MiB VRAM**, Whisper about **330 MiB** process peak, and Silero about **228 MiB**. Those are isolated observations, not a combined-residency test. Qwen performance mode already supports five-minute Ollama residency and GPU offload; it remains gated at **6.5 GiB free RAM and 2,560 MiB free VRAM**. Silero/Whisper remain process-isolated; their persistent combination was not tested.
+
+The existing 6.5 GiB gate was based on approximately 2.24 GiB of summed isolated host free-RAM reductions (including 1.13 GiB for Kokoro), plus the 4 GiB safety reserve and a small margin. Removing Kokoro's measured 1.13 GiB term gives an arithmetic candidate around **5.4 GiB**; a rounded **5.5 GiB exclusive-ElevenLabs performance startup gate** is a proposal only. It would preserve the existing 4 GiB reserve and margin while retaining the 2,560 MiB VRAM gate. **It is not applied**: actual concurrent Qwen + VAD/Whisper residency and paging have not been measured. Until separate approval, the implemented 6.5 GiB gate remains mandatory. The local sequential startup still needs 3.5 GiB for Qwen; global runtime remains 2.5 GiB.
+
+Latest resource-safe mock benchmark ran 20 silent-PCM turns through a null output sink, with zero model loads and zero API requests. Configured mock TTFA/first-chunk delay was 0.150 s; warm median mock stream completion was 0.150 s (RTF 0.588 for 0.256 s of silence). Standalone process peak working set was **26.5 MiB**. Sampled free RAM was **1.006 GiB** before, **0.994 GiB minimum**, and **0.994 GiB** after; NVIDIA usage was **0 / 4,096 MiB**. The later system snapshot reported **1.19 GiB free RAM**, **0 / 4,096 MiB VRAM used**, **72.4 GiB free on E:**, and no Ollama model in `ollama ps`. This is mock plumbing only, not live ElevenLabs latency, device playback, or a full conversational benchmark. Current low RAM prevented Qwen/resident-worker testing.
+
+Comparable prior real measurements remain the latest actual service results: standalone ElevenLabs TTS had **3.652 s first audio** and **5.423 s synthesis completion** for the approved sample; live conversation TTS first-audio delays were **0.70–0.99 s**. The earlier cold live turn took **16.34 s** speech-end-to-output-handoff (including a 7.605 s Qwen load); warm turns took **8.33 s and 9.29 s**. Separate standalone Qwen inference previously measured cold TTFT/total **6.89/7.38 s** and warm total **0.35–0.66 s**; these are not end-to-end voice timings. The 2–4 s target is unmet. No live ElevenLabs request was made in Phase 5.2.
+
+Automated verification: **98 tests pass**. A subprocess import audit loaded the CLI, constructed the exclusive ElevenLabs provider, and ran a fake remote stream while confirming both `torch` and `santa.tts.kokoro` stayed absent from `sys.modules`. Tests also cover authentication and offline timeout failures without Kokoro initialization and absent/oversized cached notices.
+
+Check resources and run a resource-safe mock stream benchmark (no model load, no network, null output):
+
+```powershell
+$os = Get-CimInstance Win32_OperatingSystem
+$freeGiB = [math]::Round($os.FreePhysicalMemory / 1MB, 2)
+$gpu = nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader,nounits
+"RAM free: $freeGiB GiB"; "VRAM used/total: $gpu MiB"
+uv run --no-sync python scripts\benchmark_mock_elevenlabs.py
+```
+
+For guarded live-microphone, persistent-Qwen testing with mocked silent PCM through speaker device 4 (no ElevenLabs request and no TTS model), wait until the explicit guards pass:
+
+```powershell
+$os = Get-CimInstance Win32_OperatingSystem
+$freeGiB = $os.FreePhysicalMemory / 1MB
+$used, $total = (nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader,nounits).Split(',') | ForEach-Object { [int]$_.Trim() }
+if ($freeGiB -lt 6.5) { throw "Need 6.5 GiB free RAM; have $([math]::Round($freeGiB,2)) GiB" }
+if (($total - $used) -lt 2560) { throw "Need 2560 MiB free VRAM" }
+$env:HF_HUB_OFFLINE = '1'; $env:HF_DATASETS_OFFLINE = '1'
+uv run --no-sync python scripts\santa_voice.py --execution-mode performance --mock-tts --input-device 2 --output-device 4 --language en
+```
+
+Exclusive live ElevenLabs mode (no local fallback; use only after a new bounded TTS budget is explicitly approved and the performance gates pass):
+
+```powershell
+$env:HF_HUB_OFFLINE = '1'; $env:HF_DATASETS_OFFLINE = '1'
+$env:SANTA_TTS_UNAVAILABLE_WAV = 'E:\CCE\Projects\IEDC - Robotic Santa\Coversational Santa\.cache\service_unavailable.wav' # optional cached notice
+uv run --no-sync python scripts\santa_voice.py --execution-mode performance --tts-provider elevenlabs --input-device 2 --output-device 4 --language en
+```
+
+The persistent test ledger currently has no requests remaining, so the final command will safely report unavailability without making a synthesis request until the budget is separately approved. Use `--tts-provider auto` for the existing hybrid fallback or `--tts-provider kokoro` for exclusive offline speech. Stop with Ctrl+C or `/quit`; `ollama ps` confirms Qwen unload after shutdown.

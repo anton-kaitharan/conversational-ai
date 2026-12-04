@@ -157,9 +157,13 @@ class VoiceConversationPipeline:
             playback_seconds = time.perf_counter() - speak_started
             # The capture worker is already closed. This quiet interval lets Bluetooth/room
             # output and device buffers settle before a newly opened microphone starts.
-            if self.playback_tail_seconds:
+            if not speaking_marked and speak_values.get("no_audio"):
+                self.machine.transition(ConversationState.LISTENING)
+            elif self.playback_tail_seconds:
                 self._sleep(self.playback_tail_seconds)
-            self.machine.transition(ConversationState.LISTENING)
+                self.machine.transition(ConversationState.LISTENING)
+            else:
+                self.machine.transition(ConversationState.LISTENING)
             self._consecutive_errors = 0
             metrics = PipelineMetrics(
                 endpoint_seconds=endpoint_seconds,

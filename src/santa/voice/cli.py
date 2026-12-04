@@ -73,7 +73,8 @@ def _parser() -> argparse.ArgumentParser:
                         default=os.environ.get("SANTA_ASR_LANGUAGE", "en"))
     parser.add_argument("--tts-provider", choices=("auto", "elevenlabs", "kokoro"),
                         default=os.environ.get("TTS_PROVIDER", "auto"),
-                        help="TTS provider mode (defaults to TTS_PROVIDER in .env)")
+                        help=("auto=ElevenLabs then Kokoro; elevenlabs=exclusive remote (never Kokoro); "
+                              "kokoro=exclusive local"))
     parser.add_argument("--execution-mode", choices=("auto", "performance", "sequential"),
                         default=os.environ.get("SANTA_EXECUTION_MODE", "auto"),
                         help="auto selects resident Qwen only with 6.5 GiB RAM and 2560 MiB VRAM free")
@@ -86,7 +87,7 @@ def _parser() -> argparse.ArgumentParser:
                         default=os.environ.get("SANTA_ACKNOWLEDGEMENTS", "0").lower() in {"1", "true", "yes"},
                         help="Play a cached local acknowledgement on every third valid utterance")
     parser.add_argument("--mock-tts", action="store_true",
-                        help="Use a no-network, no-audio TTS stub for guarded Qwen/ASR latency tests")
+                        help="Stream silent mock PCM through the selected audio output; no network or ML TTS")
     parser.add_argument("--list-devices", action="store_true", help="List available microphones and speakers")
     return parser
 
@@ -326,6 +327,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                              else remote_test_budget_path()),
         preflight_remote=(not args.mock_tts and args.tts_provider != "kokoro"),
         before_local_fallback=engine.unload if performance_mode else None,
+        service_unavailable_wav=(Path(os.environ["SANTA_TTS_UNAVAILABLE_WAV"])
+                                  if os.environ.get("SANTA_TTS_UNAVAILABLE_WAV") else None),
     )
     ack_dir = Path(os.environ.get(
         "SANTA_ACKNOWLEDGEMENT_DIR", str(Path(__file__).resolve().parents[3] / ".cache" / "acknowledgements")
@@ -334,17 +337,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         ack_dir, output_device=_device(args.output_device),
         every_n_valid_turns=int(os.environ.get("SANTA_ACKNOWLEDGEMENT_INTERVAL", "3")),
     ) if args.acknowledgements else None
-    mode_label = ("performance (Qwen resident; mock TTS, no audio/network)" if args.mock_tts
-                  else "performance (Qwen resident; unload before Kokoro)" if performance_mode
-                  else "sequential (unload each turn)")
+    mode_label = ("performance (Qwen resident; mocked silent PCM, no network)" if args.mock_tts
+                  else ("performance (Qwen resident; ElevenLabs exclusive, no Kokoro fallback)"
+                        if args.tts_provider == "elevenlabs" else
+                        "performance (Qwen resident; unload before Kokoro fallback)")
+                  if performance_mode else "sequential (unload each turn)")
     print(f"[MODE] {mode_label}")
 
-    def mock_speak(_text: str, on_submit) -> dict[str, float | str]:
-        on_submit()
-        return {"provider": "mock", "load_seconds": 0.0, "synthesis_seconds": 0.0,
-                "audio_seconds": 0.0, "playback_seconds": 0.0,
-                "real_time_factor": 0.0, "api_request_count": 0, "characters_sent": 0,
-                "fallback_reason": "mocked; no audio or network operation"}
+    def mock_speak(_text: str, on_submit) -> dict[str, float | int | str]:
+        from santa.tts.mock_stream import speak_mock_stream
+
+        return speak_mock_stream(output_device=_device(args.output_device), on_audio_handoff=on_submit)
 
     pipeline = VoiceConversationPipeline(
         conversation,
@@ -363,7 +366,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         threading.Thread(target=_command_listener, args=(commands,), daemon=True).start()
     utterance_number = 0
     if args.mock_tts:
-        print("[MOCK TTS] ASR and Qwen are live; TTS audio and all remote calls are suppressed.")
+        print("[MOCK TTS] Streaming silent PCM to the output device; no ElevenLabs request or TTS model is used.")
     print("[READY] Offline-first half-duplex conversation. Audio is held in memory only; Ctrl+C stops.")
 
     try:

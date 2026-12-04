@@ -6,11 +6,14 @@ import multiprocessing as mp
 import os
 import queue
 import time
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
 from santa.dialogue.resources import memory_status
+
+_LOGGER = logging.getLogger(__name__)
 
 
 RUNTIME_FLOOR_GIB = 2.5
@@ -232,6 +235,7 @@ class SequentialStageRunner:
     preflight_remote: bool = False
     before_local_fallback: Callable[[], None] | None = None
     play_audio: bool = True
+    service_unavailable_wav: Path | None = None
 
     def _run(self, stage: str, payload: dict[str, Any],
              on_event: Callable[[str], None] | None = None,
@@ -345,8 +349,41 @@ class SequentialStageRunner:
             )
         else:
             self._hybrid_tts._local_speak = local_speak
-        result = self._hybrid_tts.speak(
-            text, output_device=self.output_device, on_speaking=on_speaking
-        )
+        remote_requests_before = (self._hybrid_tts._remote.request_count
+                                  if self._hybrid_tts._remote is not None else 0)
+        remote_characters_before = (self._hybrid_tts._remote.characters_sent
+                                    if self._hybrid_tts._remote is not None else 0)
+        try:
+            result = self._hybrid_tts.speak(
+                text, output_device=self.output_device, on_speaking=on_speaking
+            )
+        except Exception as exc:
+            from santa.tts.elevenlabs import ElevenLabsError
+
+            if self._hybrid_tts.provider != "elevenlabs" or not isinstance(exc, ElevenLabsError):
+                raise
+            from santa.voice.failure_audio import play_cached_service_notice
+
+            _LOGGER.warning("ElevenLabs TTS failed (%s); exclusive mode will not load Kokoro", type(exc).__name__)
+            notice = play_cached_service_notice(
+                self.service_unavailable_wav,
+                output_device=self.output_device,
+                on_audio_handoff=on_speaking,
+            ) if self.play_audio else {"audio_played": False, "no_audio": True, "playback_seconds": 0.0}
+            result = {
+                "provider": "elevenlabs",
+                "load_seconds": 0.0,
+                "synthesis_seconds": 0.0,
+                "audio_seconds": notice.get("audio_seconds", 0.0),
+                "playback_seconds": notice.get("playback_seconds", 0.0),
+                "real_time_factor": 0.0,
+                "api_request_count": (self._hybrid_tts._remote.request_count - remote_requests_before
+                                      if self._hybrid_tts._remote is not None else 0),
+                "characters_sent": (self._hybrid_tts._remote.characters_sent - remote_characters_before
+                                    if self._hybrid_tts._remote is not None else 0),
+                "fallback_reason": type(exc).__name__,
+                "no_audio": bool(notice.get("no_audio", True)),
+                "process_memory_peak_bytes": 0,
+            }
         result["minimum_available_gib"] = self.minimum_available_gib or 0.0
         return result

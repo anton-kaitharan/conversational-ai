@@ -32,7 +32,8 @@ _TRANSITIONS = {
         ConversationState.SYNTHESIZING, ConversationState.RECOVERING, ConversationState.STOPPED,
     },
     ConversationState.SYNTHESIZING: {
-        ConversationState.SPEAKING, ConversationState.RECOVERING, ConversationState.STOPPED,
+        ConversationState.SPEAKING, ConversationState.LISTENING,
+        ConversationState.RECOVERING, ConversationState.STOPPED,
     },
     ConversationState.SPEAKING: {
         ConversationState.RECOVERING, ConversationState.LISTENING, ConversationState.STOPPED,

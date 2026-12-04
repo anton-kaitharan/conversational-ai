@@ -120,6 +120,16 @@ class PipelineTests(unittest.TestCase):
         self.assertIsNone(self.pipeline.accept_utterance("rejected-ack", [0.0]))
         acknowledgement.assert_not_called()
 
+    def test_remote_failure_without_cached_notice_returns_to_listening_without_fake_handoff(self) -> None:
+        self.pipeline._speak = lambda _text, _handoff: {
+            "provider": "elevenlabs", "no_audio": True,
+            "fallback_reason": "ElevenLabsTimeout",
+        }
+        result = self.pipeline.accept_utterance("offline", [0.1])
+        self.assertEqual(result[2].tts_provider, "elevenlabs")
+        self.assertIsNone(result[2].audio_api_submit_seconds)
+        self.assertEqual(self.pipeline.state, ConversationState.LISTENING)
+
     def test_speaking_failure_enters_recovery_and_can_resume(self) -> None:
         self.pipeline._speak = Mock(side_effect=OSError("speaker disconnected"))
         with self.assertRaisesRegex(VoicePipelineError, "speaker disconnected"):
