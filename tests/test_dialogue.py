@@ -95,6 +95,7 @@ class OllamaEngineTests(unittest.TestCase):
         request = opened.call_args.args[0]
         payload = json.loads(request.data)
         self.assertTrue(payload["stream"])
+        self.assertEqual(payload["keep_alive"], "5m")
         self.assertEqual(payload["options"], {"num_ctx": 2048, "num_predict": 64, "temperature": 0.7})
         self.assertEqual("".join(event.text for event in events), "Ho, ho, ho! Merry Christmas!")
         metrics = events[-1].metrics
@@ -102,6 +103,29 @@ class OllamaEngineTests(unittest.TestCase):
         self.assertEqual(metrics.prompt_tokens, 100)
         self.assertAlmostEqual(metrics.generation_tokens_per_second, 20.0)
         self.assertTrue(response.closed)
+
+    def test_qwen_residency_request_is_kept_warm_between_turns_until_explicit_unload(self) -> None:
+        cold = FakeResponse([_line({
+            "message": {"role": "assistant", "content": "Cold response."},
+            "done": True, "load_duration": 2_000_000_000,
+            "total_duration": 2_400_000_000, "eval_count": 4, "eval_duration": 200_000_000,
+        })])
+        warm = FakeResponse([_line({
+            "message": {"role": "assistant", "content": "Warm response."},
+            "done": True, "load_duration": 0,
+            "total_duration": 400_000_000, "eval_count": 4, "eval_duration": 200_000_000,
+        })])
+        with patch.object(self.engine, "_open", side_effect=[cold, warm]) as opened:
+            cold_events = list(self.engine.stream_chat([{"role": "user", "content": "one"}]))
+            warm_events = list(self.engine.stream_chat([{"role": "user", "content": "two"}]))
+        cold_payload = json.loads(opened.call_args_list[0].args[0].data)
+        warm_payload = json.loads(opened.call_args_list[1].args[0].data)
+        self.assertEqual(cold_payload["keep_alive"], "5m")
+        self.assertEqual(warm_payload["keep_alive"], "5m")
+        self.assertEqual(cold_events[-1].metrics.model_load_seconds, 2.0)
+        self.assertEqual(warm_events[-1].metrics.model_load_seconds, 0.0)
+        self.assertEqual([event.text for event in cold_events if event.text], ["Cold response."])
+        self.assertEqual([event.text for event in warm_events if event.text], ["Warm response."])
 
     def test_cancelled_stream_closes_the_response(self) -> None:
         ready = threading.Event()

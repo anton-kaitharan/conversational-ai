@@ -191,7 +191,12 @@ class WorkerSafetyTests(unittest.TestCase):
                 runner.speak("Merry Christmas", lambda: None)
 
     def test_parser_exposes_resource_aware_execution_modes(self) -> None:
-        from santa.voice.cli import _parser, _select_performance_mode
+        from santa.voice.cli import (
+            _llm_config_for_execution,
+            _parser,
+            _select_performance_mode,
+        )
+        from santa.dialogue.engine import LLMConfig
 
         self.assertEqual(_parser().parse_args([]).execution_mode, "auto")
         self.assertEqual(_parser().parse_args(["--execution-mode", "sequential"]).execution_mode,
@@ -201,6 +206,13 @@ class WorkerSafetyTests(unittest.TestCase):
         self.assertTrue(_parser().parse_args(["--mock-tts", "--acknowledgements"]).mock_tts)
         self.assertTrue(_parser().parse_args(["--acknowledgements"]).acknowledgements)
         self.assertTrue(_select_performance_mode("performance", "auto", 6.5, (0, 4096)))
+        self.assertTrue(_select_performance_mode("performance", "elevenlabs", 6.5, (0, 4096)))
+        self.assertFalse(_select_performance_mode("auto", "elevenlabs", 5.5, (0, 4096)))
+        with self.assertRaisesRegex(RuntimeError, "6.5 GiB"):
+            _select_performance_mode("performance", "elevenlabs", 5.5, (0, 4096))
+        base = LLMConfig(model="qwen2.5:3b", keep_alive="0")
+        self.assertEqual(_llm_config_for_execution(base, performance_mode=True).keep_alive, "5m")
+        self.assertEqual(_llm_config_for_execution(base, performance_mode=False).keep_alive, "0")
         self.assertFalse(_select_performance_mode("auto", "auto", 6.49, (0, 4096)))
         self.assertTrue(_select_performance_mode("auto", "auto", 6.5, (100, 3000)))
         self.assertFalse(_select_performance_mode("auto", "auto", 8.0, (0, 2500)))

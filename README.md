@@ -461,3 +461,48 @@ uv run --no-sync python scripts\santa_voice.py --execution-mode performance --tt
 ```
 
 The persistent test ledger currently has no requests remaining, so the final command will safely report unavailability without making a synthesis request until the budget is separately approved. Use `--tts-provider auto` for the existing hybrid fallback or `--tts-provider kokoro` for exclusive offline speech. Stop with Ctrl+C or `/quit`; `ollama ps` confirms Qwen unload after shutdown.
+
+## Phase 5.3 — Local Qwen and exclusive ElevenLabs optimization
+
+The deployment remains fully local for intelligence: local Silero VAD and Faster Whisper Base on CPU, Qwen2.5 3B Q4_K_M on the local Ollama GPU, and ElevenLabs Flash v2.5 for primary exclusive speech. Kokoro remains manually selectable via `--tts-provider kokoro`; `auto` remains hybrid. No cloud LLM was added.
+
+### Resource gates and residency results
+
+Current performance experiment is **blocked by available RAM**: at the resource check there were **3.25 GiB free**, later **3.15 GiB** at the guarded launch; VRAM was **0/4,096 MiB used**, E: had **72.4 GiB free**, and `ollama ps` was empty. Sequential Qwen startup requires 3.5 GiB; performance Qwen requires the existing **6.5 GiB RAM and 2,560 MiB free-VRAM** gates. The guarded performance command was attempted at 3.15 GiB and refused before checking the local model or starting any worker. The 2.5 GiB runtime floor remains unchanged.
+
+| Configuration | Code/status | Phase 5.3 measurement |
+| --- | --- | --- |
+| A. Sequential Qwen, VAD and Whisper | Existing selectable mode; separate short-lived workers | Not run now: free RAM 3.15 GiB was below its 3.5 GiB Qwen preflight. Prior ten-turn sequential baseline is 25.43 s median without playback; it is historical and not repeated. |
+| B. Persistent Qwen; sequential VAD and Whisper | Existing performance mode uses Ollama `keep_alive=5m`; speech workers still exit after each stage | Gate is 6.5 GiB / 2,560 MiB. Not run because RAM is insufficient; no Phase 5.3 `ollama ps` or `nvidia-smi` residency interval was observed. |
+| C. Persistent Qwen and VAD; sequential Whisper | Persistent VAD worker is not implemented | Not tested or enabled. |
+| D. Persistent Qwen, VAD and Whisper | Combined resident speech workers are not implemented | Not tested or enabled. |
+
+The existing Qwen config keeps the model warm for five minutes only in guarded performance mode and sends `keep_alive=0` in sequential mode. Graceful shutdown requests Qwen unload; hybrid fallback unloads it before Kokoro. Added regression coverage checks cold/warm request keep-alive flags and explicit unload behavior. Historical Qwen testing confirmed 100% GPU offload and approximately **2,065 MiB VRAM**, but no live residency observation was made in Phase 5.3. VAD endpoint/inference (about 0.6 s silence endpoint), Whisper load/inference (about 0.84/0.93 s), and worker peaks (about 228/330 MiB) are prior isolated/sequence results, not new concurrent-worker measurements.
+
+The proposed exclusive-ElevenLabs **5.5 GiB** startup threshold was not adopted or tested. Its evidence requires Qwen plus VAD/Whisper resident measurements and paging observations, which this host cannot support now. Existing 6.5 GiB and 2,560 MiB guards remain for all performance-mode starts; no gate was weakened. Automatic preflight selects sequential Qwen only when the 3.5 GiB Qwen check passes, and otherwise stops with a clear error. At the measured 3.15 GiB snapshot it must stop.
+
+### Mock streaming benchmark
+
+The null-output mock benchmark ran 20 synthetic silent-PCM turns, with no model loads and no service requests. Cold TTFA/stream completion were **0.772 s** (including first import); warm median TTFA and completion were **0.150/0.150 s**, RTF **0.587** for 0.256 s synthetic audio. Process peak working set was **26.3 MiB**. Free RAM was **3.138 GiB** at start, **3.136 GiB minimum**, and **3.140 GiB** at end. GPU usage was **0/4,096 MiB**, with no model residency; request count was zero. This measures mock plumbing only. Previous actual ElevenLabs and real-conversation latencies remain the latest real results; no live TTS request was made and the 2–4 s end-to-end target is not claimed.
+
+### Recommended event startup
+
+Use `auto` execution mode with the exclusive ElevenLabs provider. The CLI automatically applies the 6.5 GiB/2,560 MiB performance gate, keeps Qwen warm if it passes, otherwise uses sequential Qwen if at least 3.5 GiB is available, and refuses to start below that. `elevenlabs` never falls back to Kokoro. Acknowledgements use their cached WAVs, not the Kokoro generator. Following a separately approved new TTS budget, start the event configuration with:
+
+```powershell
+$os = Get-CimInstance Win32_OperatingSystem
+$freeGiB = $os.FreePhysicalMemory / 1MB
+$used, $total = (nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader,nounits).Split(',') | ForEach-Object { [int]$_.Trim() }
+if ($freeGiB -lt 3.5) { throw "Need at least 3.5 GiB free RAM for local Qwen; have $([math]::Round($freeGiB,2)) GiB" }
+if ($freeGiB -ge 6.5 -and ($total - $used) -lt 2560) { throw "Performance mode needs 2560 MiB free VRAM" }
+$env:HF_HUB_OFFLINE = '1'; $env:HF_DATASETS_OFFLINE = '1'
+uv run --no-sync python scripts\santa_voice.py --execution-mode auto --tts-provider elevenlabs --input-device 2 --output-device 4 --language en --acknowledgements
+```
+
+The startup will not synthesize with the present exhausted ledger: it is still **5/5 requests and 333/500 characters**, with zero requests remaining; the ledger was neither reset nor modified. Stop with Ctrl+C or `/quit`; graceful shutdown unloads Qwen when it was resident. Check `ollama ps` afterward. Use `--execution-mode performance` to require both current performance gates explicitly. For a manual offline switch, run the same command with `--tts-provider kokoro`; `auto` retains the existing Kokoro fallback policy.
+
+### Verification and blockers
+
+The full suite passes **99 tests**. New coverage locks the exclusive ElevenLabs path to the existing 6.5 GiB/2,560 MiB performance guard, verifies `5m` Qwen keep-alive in performance mode versus `0` in sequential mode, tests mocked cold/warm streaming flags, and checks unload. `uv lock --check`, compileall, CLI help, and `git diff --check` passed. No packages/models were installed/downloaded, and no live API request occurred.
+
+Unverified: lower 5.5 GiB gate, persistent-Qwen GPU residency in performance mode on this run, persistent VAD/Whisper combinations C and D, ten-turn stability with combined residency, system paging under those models, and live ElevenLabs/audio handoff. These require a clean-start laptop with the existing gates satisfied. The actual offline-network state was not changed or asserted.

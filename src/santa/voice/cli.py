@@ -25,6 +25,10 @@ from santa.voice.state import ConversationState, InvalidStateTransition
 from santa.voice.workers import SequentialStageRunner, StageWorkerError
 from santa.tts.request_budget import budget_path as remote_test_budget_path
 
+PERFORMANCE_MIN_RAM_GIB = 6.5
+PERFORMANCE_MIN_FREE_VRAM_MIB = 2560
+SEQUENTIAL_QWEN_MIN_RAM_GIB = 3.5
+
 
 @dataclass(frozen=True)
 class _LLMMetrics:
@@ -36,6 +40,19 @@ class _LLMMetrics:
     min_available_ram_gib: float | None
     peak_vram_used_mib: int | None
     total_vram_mib: int | None
+
+
+def _llm_config_for_execution(base: LLMConfig, *, performance_mode: bool) -> LLMConfig:
+    """Keep Ollama's Qwen runner warm only in explicitly guarded performance mode."""
+    return LLMConfig(
+        endpoint=base.endpoint,
+        model=base.model,
+        context_size=base.context_size,
+        max_generated_tokens=base.max_generated_tokens,
+        temperature=base.temperature,
+        timeout_seconds=base.timeout_seconds,
+        keep_alive="5m" if performance_mode else "0",
+    )
 
 
 def _device(value: str | None) -> int | str | None:
@@ -52,10 +69,12 @@ def _select_performance_mode(
     if requested == "performance" and tts_provider == "kokoro":
         raise ValueError("performance mode keeps Qwen resident for remote TTS; use auto or sequential with Kokoro")
     free_vram_mib = (gpu[1] - gpu[0]) if gpu else 0
-    safe = available_ram_gib >= 6.5 and free_vram_mib >= 2560
+    safe = (available_ram_gib >= PERFORMANCE_MIN_RAM_GIB
+            and free_vram_mib >= PERFORMANCE_MIN_FREE_VRAM_MIB)
     if requested == "performance" and not safe:
         raise RuntimeError(
-            "performance mode requires at least 6.5 GiB free RAM and 2,560 MiB free VRAM; "
+            f"performance mode requires at least {PERFORMANCE_MIN_RAM_GIB:.1f} GiB free RAM and "
+            f"{PERFORMANCE_MIN_FREE_VRAM_MIB:,} MiB free VRAM; "
             f"current values are {available_ram_gib:.2f} GiB and {free_vram_mib} MiB"
         )
     return requested == "performance" or (
@@ -291,18 +310,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.execution_mode, selected_provider, initial_memory.available_gib, _gpu_memory_snapshot()
     )
     if performance_mode:
-        require_memory(6.5)  # unchanged conservative combined preflight
+        require_memory(PERFORMANCE_MIN_RAM_GIB)  # unchanged conservative combined preflight
     else:
-        require_memory(3.5)  # sequential Qwen stage preflight
-    engine_config = LLMConfig.from_environment()
-    engine_config = LLMConfig(
-        endpoint=engine_config.endpoint,
-        model=engine_config.model,
-        context_size=engine_config.context_size,
-        max_generated_tokens=engine_config.max_generated_tokens,
-        temperature=engine_config.temperature,
-        timeout_seconds=engine_config.timeout_seconds,
-        keep_alive="5m" if performance_mode else "0",
+        require_memory(SEQUENTIAL_QWEN_MIN_RAM_GIB)  # sequential Qwen stage preflight
+    engine_config = _llm_config_for_execution(
+        LLMConfig.from_environment(), performance_mode=performance_mode
     )
     engine = OllamaEngine(engine_config)
     try:

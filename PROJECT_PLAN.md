@@ -171,6 +171,33 @@ The null-sink mock benchmark ran 20 silent-PCM turns without networking or model
 
 Mock failure tests verify strict mode does not invoke Kokoro on authentication or offline-timeout errors and absent/oversized notice WAVs are skipped. The full suite passes **98 tests**. No external-network-disconnected test was run. Resource-safe, guarded-performance, and exclusive-live commands are documented in README. No dependencies or model weights were added. The ElevenLabs ledger is still **5/5 requests and 333/500 characters** (0 requests, 167 characters remaining), unmodified.
 
+### Phase 5.3 — Local Qwen and exclusive ElevenLabs optimization
+
+The final architecture remains local Silero VAD and Faster Whisper Base on CPU, local Qwen2.5 3B Q4_K_M through Ollama/GPU, exclusive ElevenLabs Flash v2.5 TTS, and optional manual Kokoro TTS. No cloud LLM was added.
+
+#### Resource status and residency matrix
+
+At the Phase 5.3 check, available RAM was **3.25 GiB** (later **3.15 GiB** at the guarded launch), VRAM **0/4,096 MiB**, E: free space **72.4 GiB**, and `ollama ps` showed no model. A guarded performance launch was attempted and refused at 3.15 GiB before model checks or worker startup. Sequential Qwen requires **3.5 GiB**; guarded performance Qwen requires **6.5 GiB and 2,560 MiB free VRAM**. The shared runtime floor remains **2.5 GiB**.
+
+| Configuration | Implementation | Result |
+| --- | --- | --- |
+| A. Sequential Qwen, VAD, Whisper | Existing selectable mode | Not run in Phase 5.3: free RAM was below 3.5 GiB. Prior ten-turn no-playback baseline was 25.43 s median and is not a new result. |
+| B. Persistent Qwen, sequential VAD/Whisper | Existing guarded mode configures `keep_alive=5m`; VAD/Whisper processes remain short-lived | Not run: below 6.5 GiB gate, and no current Ollama GPU residency observation. |
+| C. Persistent Qwen and VAD, sequential Whisper | Persistent VAD worker not implemented | Not implemented or tested. |
+| D. Persistent Qwen, VAD, Whisper | Combined resident speech workers not implemented | Not implemented or tested. |
+
+Qwen uses five-minute keep-alive only in guarded performance mode and `keep_alive=0` sequentially; graceful shutdown requests unload, and hybrid Kokoro fallback unloads Qwen first. Tests now cover the cold/warm request settings and explicit unload endpoint. Historical Qwen run showed 100% GPU offload and ~2,065 MiB VRAM, but no performance-mode residency was measured this phase. Historical Silero/Whisper endpoint/load/inference and worker peak values remain isolated/prior observations, not combined-residency evidence.
+
+The proposed **5.5 GiB** exclusive-ElevenLabs gate was not adopted: concurrent Qwen plus VAD/Whisper use, paging, and stability need measurements after a clean start with adequate RAM. The present 6.5 GiB/2,560 MiB performance guard and 3.5 GiB sequential Qwen preflight are unchanged. Auto mode refuses startup below the sequential preflight.
+
+#### Mock PCM benchmark and acceptance status
+
+The safe null-sink mock ran 20 silent PCM turns with no network, model load, GPU residency, or API request. Cold TTFA/completion were **0.772 s** including first import; warm medians were **0.150/0.150 s**, RTF **0.587** over 0.256 s synthetic audio. Process peak was **26.3 MiB**. Available RAM was **3.138 GiB** start, **3.136 GiB** minimum and **3.140 GiB** end; GPU was **0/4,096 MiB**. These are mock transport measurements only. Latest actual ElevenLabs and full-conversation timings remain from prior phases; no actual acoustic handoff or 2–4 s end-to-end claim is made.
+
+The README Phase 5.3 section documents the recommended auto-execution + exclusive-ElevenLabs startup command, device IDs 2/4, acknowledgement option, automatic gates, manual Kokoro mode, and Ctrl+C/`/quit` cleanup. Present ledger remains **5/5 requests and 333/500 characters**, no requests remaining, unchanged. No package/model downloads or live API synthesis occurred. Full regression passes **99 tests**; compileall, CLI help, `uv lock --check`, and `git diff --check` passed.
+
+**Remaining blockers:** 5.5 GiB gate validation; Qwen performance-mode residency on this host; persistent VAD/Whisper configurations C/D; ten-turn combined-residency stability and paging; live ElevenLabs stream/handoff; and a new approved remote test budget. Actual network-disconnection state was not asserted.
+
 **Future robotics scope:** ESP32 protocol adapter, head tracking, and mouth-motion synchronization; use versioned and bounded local-Wi-Fi messages, safe idle/timeout states, calibrated motion limits, and speech timing mapped to motion without blocking dialogue/audio. Not implemented in Phase 4.
 
 ## Architecture and module boundaries
