@@ -96,6 +96,10 @@ class HybridTTSEngine:
     def _sanitized(text: str) -> str:
         return ElevenLabsTTSEngine._safe_text(text)
 
+    def cancel(self) -> None:
+        if self._remote is not None:
+            self._remote.cancel()
+
     def speak(self, text: str, *, output_device: int | str | None,
               on_speaking: Callable[[], None]) -> dict[str, Any]:
         clean = self._sanitized(text)

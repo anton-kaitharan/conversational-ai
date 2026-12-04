@@ -9,6 +9,7 @@ import os
 import re
 import socket
 import time
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -158,6 +159,29 @@ class ElevenLabsTTSEngine:
         self._last_audio_started = False
         self.last_first_audio_seconds: float | None = None
         self.last_playback_seconds = 0.0
+        self._active_lock = threading.RLock()
+        self._active_response: Any | None = None
+        self._active_output_stream: Any | None = None
+        self._cancelled = threading.Event()
+
+    def cancel(self) -> None:
+        """Abort the current HTTP response and output stream during reset or shutdown."""
+        self._cancelled.set()
+        with self._active_lock:
+            response, output_stream = self._active_response, self._active_output_stream
+        if response is not None:
+            try:
+                response.close()
+            except Exception:
+                pass
+        if output_stream is not None:
+            try:
+                output_stream.abort()
+            except Exception:
+                try:
+                    output_stream.stop()
+                except Exception:
+                    pass
 
     def load(self, voice: str | None = None) -> float:
         if voice is not None and voice != self.config.voice_id:
@@ -293,14 +317,19 @@ class ElevenLabsTTSEngine:
         player = self._player
         target = Path(wav_path).expanduser().resolve() if wav_path is not None else None
         succeeded = False
+        self._cancelled.clear()
         try:
             if target:
                 target.parent.mkdir(parents=True, exist_ok=True)
             with self._urlopen(request) as response:
+                with self._active_lock:
+                    self._active_response = response
                 status = getattr(response, "status", 200)
                 if status >= 400:
                     raise _http_error(status)
                 while True:
+                    if self._cancelled.is_set():
+                        raise InterruptedAudioStream("ElevenLabs audio playback was cancelled")
                     if self._clock() - started > self.config.total_timeout_seconds:
                         raise ElevenLabsTimeout("ElevenLabs stream exceeded its total response timeout")
                     try:
@@ -309,6 +338,8 @@ class ElevenLabsTTSEngine:
                         raise ElevenLabsTimeout("ElevenLabs audio stream timed out") from None
                     except OSError:
                         raise InterruptedAudioStream("ElevenLabs audio stream was interrupted") from None
+                    if self._cancelled.is_set():
+                        raise InterruptedAudioStream("ElevenLabs audio playback was cancelled")
                     if not chunk:
                         break
                     pending += chunk
@@ -329,6 +360,8 @@ class ElevenLabsTTSEngine:
                                 channels=1, dtype="int16",
                             )
                             output_stream.start()
+                            with self._active_lock:
+                                self._active_output_stream = output_stream
                             playback_started = self._clock()
                         except Exception:
                             raise AudioPlaybackError(
@@ -363,6 +396,9 @@ class ElevenLabsTTSEngine:
         except ElevenLabsError:
             raise
         finally:
+            with self._active_lock:
+                self._active_response = None
+                self._active_output_stream = None
             if output_stream is not None:
                 try:
                     output_stream.stop()

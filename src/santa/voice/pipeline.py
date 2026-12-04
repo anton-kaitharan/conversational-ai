@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from santa.dialogue.conversation import SantaConversation
+from santa.dialogue.engine import GenerationCancelled
 
 from .state import ConversationState, ConversationStateMachine, InvalidStateTransition
 
@@ -88,6 +89,8 @@ class VoiceConversationPipeline:
         self._start_acknowledgement = start_acknowledgement
         self.machine = ConversationStateMachine(on_state)
         self._turn_lock = threading.Lock()
+        self._control_lock = threading.RLock()
+        self._control_revision = 0
         self._seen: set[str] = set()
         self._seen_order: list[str] = []
         self._consecutive_errors = 0
@@ -104,7 +107,10 @@ class VoiceConversationPipeline:
         self.machine.transition(ConversationState.LISTENING)
 
     def reset_session(self) -> None:
-        self.conversation.reset()
+        with self._control_lock:
+            self._control_revision += 1
+            self.conversation.reset()
+            self._cancel_output()
 
     def accept_utterance(self, utterance_id: str, audio: Any, *, endpoint_seconds: float = 0.0,
                          vad_load_seconds: float = 0.0,
@@ -113,6 +119,8 @@ class VoiceConversationPipeline:
         if not self._turn_lock.acquire(blocking=False):
             raise InvalidStateTransition("A voice turn is already in progress")
         started = time.perf_counter()
+        with self._control_lock:
+            control_revision = self._control_revision
         try:
             if self.state not in {ConversationState.LISTENING, ConversationState.SPEECH_DETECTED}:
                 raise InvalidStateTransition(f"Cannot accept speech while state is {self.state}")
@@ -123,6 +131,11 @@ class VoiceConversationPipeline:
                 self.machine.transition(ConversationState.SPEECH_DETECTED)
             self.machine.transition(ConversationState.TRANSCRIBING)
             result = self._transcribe(audio)
+            if self.state == ConversationState.STOPPED:
+                return None
+            if control_revision != self._control_revision:
+                self.machine.transition(ConversationState.LISTENING)
+                return None
             if not result.text.strip() or result.rejected_reason:
                 self.machine.transition(ConversationState.LISTENING)
                 self._consecutive_errors = 0
@@ -137,6 +150,11 @@ class VoiceConversationPipeline:
             finally:
                 llm_finished = time.perf_counter()
                 acknowledgement_values = acknowledgement_finish() if acknowledgement_finish else {}
+            if self.state == ConversationState.STOPPED:
+                return None
+            if control_revision != self._control_revision:
+                self.machine.transition(ConversationState.LISTENING)
+                return None
             self.machine.transition(ConversationState.SYNTHESIZING)
             speak_started = time.perf_counter()
 
@@ -154,6 +172,8 @@ class VoiceConversationPipeline:
                 response,
                 mark_speaking,
             )
+            if self.state == ConversationState.STOPPED:
+                return None
             playback_seconds = time.perf_counter() - speak_started
             # The capture worker is already closed. This quiet interval lets Bluetooth/room
             # output and device buffers settle before a newly opened microphone starts.
@@ -224,6 +244,10 @@ class VoiceConversationPipeline:
                 tts_pipeline_setup_seconds=speak_values.get("pipeline_setup_seconds"),
             )
             return result.text, response, metrics
+        except GenerationCancelled:
+            if self.state == ConversationState.THINKING:
+                self.machine.transition(ConversationState.LISTENING)
+            return None
         except InvalidStateTransition:
             raise
         except Exception as exc:
@@ -250,8 +274,25 @@ class VoiceConversationPipeline:
         ) from error
 
     def stop(self) -> None:
-        if self.state != ConversationState.STOPPED:
-            self.machine.transition(ConversationState.STOPPED)
+        with self._control_lock:
+            self._control_revision += 1
+            self.conversation.reset()
+            if self.state != ConversationState.STOPPED:
+                self.machine.transition(ConversationState.STOPPED)
+            self._cancel_output()
+
+    def _cancel_output(self) -> None:
+        owner = getattr(self._speak, "__self__", None)
+        cancel = getattr(owner, "cancel_playback", None)
+        if cancel:
+            cancel()
+        if self.state in {ConversationState.THINKING, ConversationState.SYNTHESIZING,
+                          ConversationState.SPEAKING}:
+            try:
+                import sounddevice as sd
+                sd.stop()
+            except Exception:
+                pass
 
     def _remember(self, utterance_id: str) -> None:
         self._seen.add(utterance_id)

@@ -1,10 +1,26 @@
 # Project plan
 
+## Phase 6 — Conversational Santa experience and audio optimization (implementation complete; operator validation pending)
+
+**Release scope:** conversational Windows laptop application using Silero VAD, Faster Whisper Base, local Qwen2.5 3B through Ollama, exclusive ElevenLabs TTS, and optional Kokoro. No physical movement or motor control is part of the release roadmap.
+
+**Conversation:** the system prompt now describes a warm, cheerful grandfather rather than a robotic or service-desk persona. It favors short spoken replies, varied greetings, relevant follow-ups, conversation memory, polite clarification, no unrealistic gift promises, no sensitive-information requests, and existing child-safety rules. Repeated near-identical replies are replaced with a varied conversational prompt. Thirty synthetic safe/unsafe-theme scenarios exercise the persona policy and validator using deterministic text; this is not a Qwen quality evaluation.
+
+**Session lifecycle:** conversation history remains bounded and in memory. The configurable inactivity timeout clears history before the next turn; reset advances a session revision, cancels an active Qwen request, and prevents stale output from being committed or spoken. Operator stop cancels generation and output playback where the active audio provider exposes cancellation. Restart creates a fresh process and session. Optional welcome playback is limited to the existing local `welcome.wav` cache path; it does not synthesize audio.
+
+**Audio/dashboard:** the model-free dashboard now exposes gain, minimum RMS, VAD threshold, minimum/maximum speech duration, end silence, post-playback quiet interval, inactivity timeout, provider/mode, acknowledgement and optional cached welcome settings. Defaults preserve 0.5 VAD threshold, 600 ms end silence, 250 ms minimum speech, 15 s maximum utterance, 0.002 RMS, and apply an 800 ms post-playback quiet interval in dashboard mode. Device catalogs report host API and supported sample rates. Selected devices are revalidated at activation; a missing endpoint blocks activation with an actionable error rather than selecting another device. Capture remains bounded, microphone tests are blocked while Santa owns the device, and cached-WAV speaker tests do not contact ElevenLabs.
+
+**Verification (2026-12-04):** **130 automated tests passed** (the preceding 120-test suite plus 10 Phase 6 tests). The 30 synthetic conversation scenarios use deterministic responses and exercise the policy/validator; actual Qwen response quality was not tested. `uv lock --check`, `compileall`, CLI help, dashboard script/ID consistency tests, and `git diff --check` passed. Read-only host snapshot: **2.23 GiB available RAM**, **GTX 1650 0/4,096 MiB used**, **C: 58.6 GiB free**, and **E: 72.4 GiB free**. The available RAM is below both the **2.5 GiB runtime floor** and **3.5 GiB sequential Qwen preflight**, so no model inference or activation was attempted. SoundDevice enumerated Realtek microphone device 2 and speaker device 4, plus other Windows endpoints; enumeration does not establish that the peripherals are connected or working. The existing dashboard process measured **40.3 MiB working set** in one point sample; it was already running before the Phase 6 edits, so this is not a fresh-start measurement. Browser memory was not isolated. ElevenLabs allowance remained **5/5 requests, 333/500 characters**; no live synthesis request was made and the ledger was not changed.
+
+**Operator validation still required:** after available RAM reaches at least 3.5 GiB, test the chosen microphone and cached speaker WAV from the dashboard while Santa is stopped; only activate after preflight passes. Confirm real speech pickup, Bluetooth/wireless output buffering, device-disconnect recovery, playback cancellation on selected endpoints, and physical echo suppression. The **2–4 s warm response target is not verified**.
+
+**Policy:** the ElevenLabs test allowance remains read-only at **5/5 requests and 333/500 characters**; no live synthesis request or ledger edit is permitted. Existing resource requirements remain **6.5 GiB + 2,560 MiB free VRAM** for performance, **3.5 GiB free RAM** for sequential Qwen preflight, and a **2.5 GiB runtime floor**.
+
 ## Phase 5.4 — Santa Control Center (implementation complete; operator audio/live-session tests pending)
 
 **Scope:** build a loopback-only operator dashboard using the standard-library HTTP server and static HTML/CSS/vanilla JS; supervise the existing voice CLI in a child process. The local VAD → Faster Whisper → Qwen/Ollama → ElevenLabs/Kokoro architecture is unchanged. No cloud LLM, Node build, framework, database, dependency, or model asset was added.
 
-**Implementation:** `src/santa/dashboard/control.py` owns thread-safe in-memory configuration/status, guarded start, child lifecycle, resource/device inspection, budget display, and transient microphone/speaker diagnostics. `src/santa/dashboard/server.py` validates loopback binding, Host/Origin, request size/types, and serves only fixed static assets. `scripts/santa_dashboard.py` starts at `127.0.0.1:8765`. The existing CLI now emits opt-in structured local control events; all conversation and AI processing stays in the established pipeline. The responsive UI uses native controls, safe text rendering, restrained state animation, and explicit unavailable ESP32 controls.
+**Implementation:** `src/santa/dashboard/control.py` owns thread-safe in-memory configuration/status, guarded start, child lifecycle, resource/device inspection, budget display, and transient microphone/speaker diagnostics. `src/santa/dashboard/server.py` validates loopback binding, Host/Origin, request size/types, and serves only fixed static assets. `scripts/santa_dashboard.py` starts at `127.0.0.1:8765`. The existing CLI emits opt-in structured local control events; all conversation and AI processing stays in the established pipeline. Phase 6 removed the original mockup's movement-control section and added conversational/audio settings.
 
 **Safety and runtime:** defaults are local Qwen2.5 3B, exclusive ElevenLabs TTS, English, and automatic execution selection. Preflight preserves **3.5 GiB** sequential Qwen RAM, **6.5 GiB + 2,560 MiB free VRAM** performance, existing worker stage preflights, and the **2.5 GiB runtime floor**; the child CLI repeats checks. Configuration is locked while active. Devices are enumerated and validated dynamically. This host's Windows default input maps to Stereo Mix, so the UI recommends an actual enumerated microphone when available. Microphone testing captures a short bounded sample in RAM and discards it; speaker testing only plays a cached WAV. Device tests are rejected while the Santa process owns the endpoints.
 
@@ -12,7 +28,7 @@ One child voice session is allowed. Readiness comes from an explicit child ready
 
 **Verification (2026-12-04):** regression suite **120 passed**. A fresh-interpreter import audit verified dashboard startup does not import Torch, Kokoro, Faster Whisper, Silero VAD, ONNX Runtime, or NumPy. The browser smoke check confirmed static content, dynamic audio inventory, host resource readings, empty `ollama ps`, and ledger **5/5 requests / 333/500 characters**. Initial status was STOPPED. An explicit activation probe returned HTTP 409 at **2.44 GiB available RAM**, gave the exact 3.5 GiB sequential-gate reason, and set status to ERROR with no active child; no model was started and no ElevenLabs request was made. RAM snapshots ranged **2.35–2.52 GiB**, GTX 1650 was **0/4,096 MiB VRAM**, and E: had **72.4 GiB** free. Dashboard process working set ranged **28.2–34.6 MiB** across resource-endpoint samples; `Get-Process` reported **34.3 MiB**. This short point sample is below the 50 MiB target, not a sustained maximum. Browser working set was not attributed because existing browser processes serve multiple tabs. Device enumeration included Realtek MME microphone ID 2 and speaker ID 4; no physical audio test was run.
 
-**Operator follow-up:** launch with `uv run --no-sync python scripts/santa_dashboard.py`, then test microphone and cached-WAV playback while Santa is stopped. Attempt activation only after the displayed preflight passes. Resource-eligible voice startup, human conversation, physical device recovery, and sustained dashboard memory measurement remain unverified. Hardware controls remain unavailable until a future phase.
+**Operator follow-up:** launch with `uv run --no-sync python scripts/santa_dashboard.py`, then test microphone and cached-WAV playback while Santa is stopped. Attempt activation only after the displayed preflight passes. Resource-eligible voice startup, human conversation, external device recovery, and sustained dashboard memory measurement remain unverified.
 
 ## Phase 0 — Repository and environment foundation (complete)
 
@@ -60,7 +76,7 @@ One child voice session is allowed. Readiness comes from an explicit child ready
 
 The combined benchmark was attempted with the 4 GiB minimum-free-RAM guard. During cached Kokoro loading free RAM crossed the reserve; the run stopped before Faster Whisper, Silero or combined Qwen were loaded. Sampled minimum free RAM was 3.24 GiB, peak used RAM 8.62 GiB, and pagefile use 10.51 / 31.41 GiB. Simultaneous residency remains unverified and is deferred. No extra models or dependencies were downloaded.
 
-**Deployment decision:** the existing laptop is the AI processing unit. Planned physical components are a receiver-based 2.4 GHz wireless microphone, Bluetooth speaker, ESP32 over local Wi-Fi, head and jaw servos, and independent hardware power. The Phase 4 voice pipeline now supports configurable input/output devices and input sample-rate conversion; Bluetooth latency calibration, robust reconnection testing, and robotics remain future work. English remains the priority and Malayalam is deferred.
+**Deployment decision (superseded by Phase 6):** the Windows laptop runs the AI application with operator-selected Windows audio devices. Phase 6 narrows the release to conversational audio and removes movement/hardware control from the roadmap. External wireless microphone and speaker connections are optional operator-supplied audio devices; no physical device is presumed present. English remains the priority and Malayalam is deferred.
 
 ## Phase 3.1 — Resource optimization and final acceptance (in progress)
 
@@ -112,7 +128,7 @@ An opt-in Santa/Christmas vocabulary prompt was compared against no prompt on th
 
 Phase 5 baseline regression result: **87 automated tests passed**. Phase 5.1 result and verification are recorded below. No dependency or model weights were downloaded; local acknowledgement WAVs were generated from the existing approved Kokoro cache. The remote synthesis ledger remains at 5/5 requests and 333/500 characters.
 
-### Phase 5.1 — Final resource-aware latency optimization (in progress; hardware acceptance pending)
+### Phase 5.1 — Final resource-aware latency optimization (in progress; operator acceptance pending)
 
 No safety threshold changed. Current spot check: **5.04 GiB free RAM**, **4,096 MiB free VRAM**, **72.49 GiB free E:**. The performance-mode startup requirement remains **6.5 GiB free RAM and 2,560 MiB free VRAM**; current RAM does not pass. The 2.5 GiB runtime floor and existing VAD/ASR/Qwen/Kokoro stage preflights remain in force. No expensive full-stack benchmark was repeated.
 
@@ -173,7 +189,7 @@ $env:HF_HUB_OFFLINE = '1'; $env:HF_DATASETS_OFFLINE = '1'
 uv run --no-sync python scripts\santa_voice.py --execution-mode sequential --tts-provider kokoro --input-device 2 --output-device 4 --language en --acknowledgements
 ```
 
-Stop with Ctrl+C or `/quit`; performance mode attempts to unload Qwen during graceful shutdown. Verify release using `ollama ps`. Hardware acceptance and resident-worker experiments remain pending a clean-start host with adequate RAM.
+Stop with Ctrl+C or `/quit`; performance mode attempts to unload Qwen during graceful shutdown. Verify release using `ollama ps`. Operator acceptance and resident-worker experiments remain pending a clean-start host with adequate RAM.
 
 ### Phase 5.2 — Lightweight exclusive ElevenLabs mode (implementation complete; live acceptance blocked)
 
@@ -212,8 +228,6 @@ The README Phase 5.3 section documents the recommended auto-execution + exclusiv
 
 **Remaining blockers:** 5.5 GiB gate validation; Qwen performance-mode residency on this host; persistent VAD/Whisper configurations C/D; ten-turn combined-residency stability and paging; live ElevenLabs stream/handoff; and a new approved remote test budget. Actual network-disconnection state was not asserted.
 
-**Future robotics scope:** ESP32 protocol adapter, head tracking, and mouth-motion synchronization; use versioned and bounded local-Wi-Fi messages, safe idle/timeout states, calibrated motion limits, and speech timing mapped to motion without blocking dialogue/audio. Not implemented in Phase 4.
-
 ## Architecture and module boundaries
 
 ```text
@@ -224,10 +238,9 @@ src/santa/
   dialogue/              Ollama client, prompts, turn policy
   tts/                   engine contract, Kokoro adapter, CLI
   voice/                 half-duplex coordinator, lifecycle workers, voice CLI
-  robotics/              future PySerial/ESP32 protocol and motion
 ```
 
-The application coordinates interfaces only. ASR, dialogue, TTS, audio, and robotics adapters own their respective external APIs. Conversation policy remains independent from device/model libraries. Model artifacts live outside source control. CPU is the default inference target; GPU support is deferred until measured latency shows a clear need and the required software is confirmed compatible.
+The application coordinates interfaces only. ASR, dialogue, TTS, and audio adapters own their respective external APIs. Conversation policy remains independent from device/model libraries. Model artifacts live outside source control. CPU is the default inference target; GPU support is retained only where already approved and guarded by existing measured requirements.
 
 ## Phase 3 implementation notes and pre-inference snapshot (historical)
 
@@ -279,7 +292,7 @@ The checkpoint below records the state before the Phase 3 inference/benchmark wo
 - Host reports Intel Core i5-8300H (4 cores / 8 logical processors), 11.86 GiB physical memory, NVIDIA GTX 1650 with 4 GiB VRAM, and NVIDIA driver 577.00 reporting CUDA 12.9.
 - Logical-drive free space: C: 5.74 GiB, D: 48.74 GiB, E: 75.88 GiB. Workspace is on E:.
 - Python 3.11, 3.12, and 3.10 are registered with the Python launcher; current `python` resolves to 3.13.9. Use explicit Python 3.11 via uv.
-- Suggested dependency baseline for a later reviewed installation: `kokoro>=0.9.4`, `faster-whisper==1.2.1`, `sounddevice==0.5.2`, Silero VAD with the `onnx-cpu` extra, `numpy` as constrained by Silero/ONNX Runtime, and `pyserial==3.5` only when the robotics adapter is implemented. Python metadata and Windows wheels were found for Python 3 / CPython 3.11 for the core packages. Resolve/pin the complete graph with uv before installation; these are compatibility candidates, not an installed lock.
+- Suggested dependency baseline for a later reviewed installation: `kokoro>=0.9.4`, `faster-whisper==1.2.1`, `sounddevice==0.5.2`, Silero VAD with the `onnx-cpu` extra, and `numpy` as constrained by Silero/ONNX Runtime. Python metadata and Windows wheels were found for Python 3 / CPython 3.11 for the core packages. Resolve/pin the complete graph with uv before installation; these are compatibility candidates, not an installed lock.
 - `uv` 0.11.26, Git 2.51.0, and Ollama 0.40.19 are on PATH.
 - Windows reports Realtek High Definition Audio and Intel/NVIDIA display audio devices. SoundDevice is not installed, so PortAudio capture/playback endpoints were not enumerated in Phase 0. Verify active endpoints after the approved package installation.
 - No model inventory has been requested from Ollama and no audio was recorded.

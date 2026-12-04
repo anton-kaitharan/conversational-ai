@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
@@ -141,6 +142,30 @@ class PipelineTests(unittest.TestCase):
     def test_session_reset_clears_conversation(self) -> None:
         self.pipeline.reset_session()
         self.assertEqual(self.conversation.resets, 1)
+
+    def test_stop_during_playback_cancels_turn_without_resuming_listening(self) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+
+        def delayed_speak(_text, mark_speaking):
+            mark_speaking()
+            entered.set()
+            release.wait(1)
+            return {"provider": "mock", "playback_seconds": 0.1}
+
+        self.pipeline._speak = delayed_speak
+        outcome = []
+        worker = threading.Thread(target=lambda: outcome.append(
+            self.pipeline.accept_utterance("cancel-playback", [0.1])
+        ))
+        worker.start()
+        self.assertTrue(entered.wait(1))
+        self.pipeline.stop()
+        release.set()
+        worker.join(timeout=2)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(outcome, [None])
+        self.assertEqual(self.pipeline.state, ConversationState.STOPPED)
 
     def test_cannot_accept_new_audio_while_not_listening(self) -> None:
         self.pipeline.machine.transition(ConversationState.SPEECH_DETECTED)

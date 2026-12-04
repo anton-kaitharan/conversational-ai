@@ -348,6 +348,30 @@ class SantaConversationTests(unittest.TestCase):
         self.assertTrue(any(event.used_fallback for event in events))
         self.assertTrue(any("thoughts are taking" in event.text for event in events))
 
+    def test_reset_cancels_inflight_generation_and_does_not_restore_stale_history(self) -> None:
+        santa = SantaConversation(FakeLLM([["Here is a complete thought. ", "An old reply."]]))
+        events = santa.stream_turn("Remember my story")
+        first = next(events)
+        self.assertEqual(first.text, "Here is a complete thought.")
+        santa.reset()
+        remaining = list(events)
+        self.assertTrue(remaining[-1].cancelled)
+        self.assertEqual(santa.session.history, [])
+
+    def test_repeated_answers_are_replaced_with_fresh_conversation(self) -> None:
+        santa = SantaConversation(FakeLLM([
+            ["That sounds like a lovely Christmas!"],
+            ["That sounds like a lovely Christmas!"],
+        ]))
+        first = " ".join(event.text for event in santa.stream_turn("I like Christmas") if event.text)
+        second = " ".join(event.text for event in santa.stream_turn("I like it a lot") if event.text)
+        self.assertEqual(first, "That sounds like a lovely Christmas!")
+        self.assertNotEqual(second, first)
+        self.assertIn("new", second.casefold())
+
+    def test_service_style_greeting_is_rejected(self) -> None:
+        self.assertFalse(validate_response("How may I assist you today?").accepted)
+
 
 if __name__ == "__main__":
     unittest.main()

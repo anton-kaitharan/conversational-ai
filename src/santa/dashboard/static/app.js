@@ -25,7 +25,7 @@ async function api(path, options = {}) {
 const post = (path, body = {}) => api(path, {method: "POST", body: JSON.stringify(body)});
 function setBusy(value) {
   busy = value;
-  for (const id of ["activate", "stop", "reset", "input-device", "output-device", "tts-provider", "execution-mode", "acknowledgements", "mock-tts"])
+  for (const id of ["activate", "stop", "reset", "input-device", "output-device", "tts-provider", "execution-mode", "acknowledgements", "welcome-message", "mock-tts", "input-gain", "minimum-audio-rms", "vad-threshold", "vad-silence-ms", "vad-min-speech-ms", "vad-max-utterance-ms", "playback-tail-seconds", "inactivity-timeout-seconds"])
     $(id).disabled = value;
 }
 function updateState(status) {
@@ -38,7 +38,7 @@ function updateState(status) {
   $("activate").disabled = busy || status.active || state === "INITIALIZING" || state === "STOPPING";
   $("stop").disabled = busy || !status.active;
   $("reset").disabled = busy || !status.active;
-  for (const id of ["input-device", "output-device", "tts-provider", "execution-mode", "acknowledgements", "mock-tts"])
+  for (const id of ["input-device", "output-device", "tts-provider", "execution-mode", "acknowledgements", "welcome-message", "mock-tts", "input-gain", "minimum-audio-rms", "vad-threshold", "vad-silence-ms", "vad-min-speech-ms", "vad-max-utterance-ms", "playback-tail-seconds", "inactivity-timeout-seconds"])
     $(id).disabled = busy || status.active;
   $("visitor-text").textContent = status.visitor_transcript || "Visitor transcript will appear here when a turn is processed.";
   $("visitor-text").classList.toggle("empty-copy", !status.visitor_transcript);
@@ -109,7 +109,9 @@ async function refreshBudget() {
 function populate(select, list, current, label) {
   const items = [`<option value="">Recommended ${label}</option>`];
   for (const device of list || []) {
-    const name = `${device.name} · ${device.host_api || "audio"}`;
+    const rates = Array.isArray(device.supported_sample_rates) && device.supported_sample_rates.length
+      ? ` · ${device.supported_sample_rates.map((rate) => `${rate/1000}k`).join("/")}` : "";
+    const name = `${device.name} · ${device.host_api || "audio"}${rates}`;
     items.push(`<option value="${device.id}">${escapeOption(name)}</option>`);
   }
   select.innerHTML = items.join("");
@@ -118,8 +120,12 @@ function populate(select, list, current, label) {
 function escapeOption(value) { const node = document.createElement("span"); node.textContent = value; return node.innerHTML; }
 async function refreshDevices() {
   const result = await api("/api/devices");
-  populate($("input-device"), result.inputs, config.input_device ?? result.recommended_input, "microphone");
-  populate($("output-device"), result.outputs, config.output_device ?? result.recommended_output, "speaker");
+  const input = config.input_device ?? result.recommended_input ?? null;
+  const output = config.output_device ?? result.recommended_output ?? null;
+  populate($("input-device"), result.inputs, input, "microphone");
+  populate($("output-device"), result.outputs, output, "speaker");
+  if (config.input_device == null && config.output_device == null && (input != null || output != null))
+    config = await post("/api/config", {input_device: input, output_device: output});
 }
 async function saveConfig() {
   if (busy) return;
@@ -127,7 +133,13 @@ async function saveConfig() {
   try {
     config = await post("/api/config", {input_device: parseDevice("input-device"), output_device: parseDevice("output-device"),
       language: "en", tts_provider: $("tts-provider").value, execution_mode: $("execution-mode").value,
-      acknowledgements: $("acknowledgements").checked, mock_tts: $("mock-tts").checked});
+      acknowledgements: $("acknowledgements").checked, welcome_message: $("welcome-message").checked,
+      mock_tts: $("mock-tts").checked,
+      input_gain: Number($("input-gain").value), minimum_audio_rms: Number($("minimum-audio-rms").value),
+      vad_threshold: Number($("vad-threshold").value), vad_silence_ms: Number($("vad-silence-ms").value),
+      vad_min_speech_ms: Number($("vad-min-speech-ms").value), vad_max_utterance_ms: Number($("vad-max-utterance-ms").value),
+      playback_tail_seconds: Number($("playback-tail-seconds").value),
+      inactivity_timeout_seconds: Number($("inactivity-timeout-seconds").value)});
     $("config-feedback").textContent = "Configuration saved for the next activation.";
     refreshResources();
   } catch (e) { $("config-feedback").textContent = e.message; toast(e.message); }
@@ -154,12 +166,19 @@ $("test-speaker").addEventListener("click", async () => {
   $("audio-feedback").textContent="Playing a cached WAV through the selected output…";
   try {const device=$("output-device").value===""?null:Number($("output-device").value); const r=await post("/api/test/speaker",{device}); $("audio-feedback").textContent=r.played?`Played cached ${r.file} (${r.duration_seconds}s).`:r.message;}
   catch(e){actionError("audio-feedback",e);} });
-for (const id of ["input-device","output-device","tts-provider","execution-mode","acknowledgements","mock-tts"]) $(id).addEventListener("change",saveConfig);
+for (const id of ["input-device","output-device","tts-provider","execution-mode","acknowledgements","welcome-message","mock-tts", "input-gain", "minimum-audio-rms", "vad-threshold", "vad-silence-ms", "vad-min-speech-ms", "vad-max-utterance-ms", "playback-tail-seconds", "inactivity-timeout-seconds"])
+  $(id).addEventListener("change", saveConfig);
 async function boot() {
   try {
     config=await api("/api/config");
     $("tts-provider").value=config.tts_provider; $("execution-mode").value=config.execution_mode;
-    $("acknowledgements").checked=config.acknowledgements; $("mock-tts").checked=config.mock_tts;
+    $("acknowledgements").checked=config.acknowledgements; $("welcome-message").checked=config.welcome_message;
+    $("mock-tts").checked=config.mock_tts;
+    for (const [id,key] of [["input-gain","input_gain"],["minimum-audio-rms","minimum_audio_rms"],
+      ["vad-threshold","vad_threshold"],["vad-silence-ms","vad_silence_ms"],
+      ["vad-min-speech-ms","vad_min_speech_ms"],["vad-max-utterance-ms","vad_max_utterance_ms"],
+      ["playback-tail-seconds","playback_tail_seconds"],["inactivity-timeout-seconds","inactivity_timeout_seconds"]])
+      $(id).value=config[key];
     await refreshDevices(); $("config-feedback").textContent="Configuration ready · changes apply after saving.";
   } catch(e) { toast(`Dashboard initialization: ${e.message}`); }
   await Promise.all([refreshStatus(),refreshResources(),refreshBudget()]);

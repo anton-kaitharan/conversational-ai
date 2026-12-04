@@ -200,6 +200,17 @@ class STTEngineTests(unittest.TestCase):
         self.assertIn("below minimum", result.rejected_reason or "")
         self.assertEqual(FakeWhisper.instances, 0)
 
+    def test_highly_repetitive_hallucinated_transcript_is_rejected(self) -> None:
+        class RepetitiveWhisper(FakeWhisper):
+            def transcribe(self, audio, **kwargs):
+                return iter([SimpleNamespace(text="Santa Santa Santa Santa Santa Santa Santa Santa.")]), SimpleNamespace(
+                    language="en", language_probability=0.99,
+                )
+
+        engine = FasterWhisperEngine(FasterWhisperConfig(), model_factory=RepetitiveWhisper)
+        result = engine.transcribe(np.ones(16_000, dtype=np.float32), language="en")
+        self.assertIn("repetitive transcript", result.rejected_reason or "")
+
     def test_stale_queued_utterances_are_dropped_without_replaying(self) -> None:
         waiting = deque([_QueuedUtterance("old", 1.0), _QueuedUtterance("fresh", 9.0)])
         item = _pop_fresh(waiting, now=10.0, max_age=2.0)

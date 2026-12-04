@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 import os
 import time
+import threading
+from difflib import SequenceMatcher
 from dataclasses import dataclass
 from typing import Iterator
 
@@ -19,6 +21,21 @@ from .policy import ERROR_FALLBACK, SAFE_FALLBACK, SYSTEM_PROMPT, sanitize_visit
 
 
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+_REPEAT_REPLIES = (
+    "I may have said that already! What else is on your Christmas mind?",
+    "Let's try a new bit of Christmas cheer. What would you like to tell me?",
+    "I want to hear something new from you. What has made you smile lately?",
+)
+
+
+def _avoid_recent_repeat(sentence: str, history: list[dict[str, str]]) -> str:
+    """Replace highly repetitive answers using only recent in-memory assistant turns."""
+    normalized = " ".join(sentence.casefold().split())
+    previous = [item["content"] for item in history if item.get("role") == "assistant"][-3:]
+    if any(SequenceMatcher(None, normalized, " ".join(value.casefold().split())).ratio() >= 0.88
+           for value in previous):
+        return _REPEAT_REPLIES[len(previous) % len(_REPEAT_REPLIES)]
+    return sentence
 
 
 @dataclass(frozen=True)
@@ -71,48 +88,63 @@ class ConversationSession:
         self.config = config or ConversationConfig()
         self.history: list[dict[str, str]] = []
         self.last_activity: float | None = None
+        self.revision = 0
+        self._lock = threading.RLock()
 
     def reset(self) -> None:
-        self.history.clear()
-        self.last_activity = None
+        with self._lock:
+            self.revision += 1
+            self.history.clear()
+            self.last_activity = None
 
-    def prepare_turn(self, visitor_text: str, *, now: float | None = None) -> tuple[list[dict[str, str]], str]:
+    def prepare_turn(
+        self, visitor_text: str, *, now: float | None = None, with_revision: bool = False,
+    ) -> tuple[list[dict[str, str]], str] | tuple[list[dict[str, str]], str, int]:
         current_time = time.monotonic() if now is None else now
-        if self.last_activity is not None and current_time - self.last_activity >= self.config.inactivity_timeout_seconds:
-            self.reset()
-        clean_text = sanitize_visitor_text(visitor_text.strip())
-        if not clean_text:
-            raise ValueError("Visitor text cannot be empty")
-        limit = self.config.history_char_limit
-        if len(clean_text) > limit:
-            clean_text = "[Earlier visitor text omitted.] " + clean_text[-(limit - 32):]
+        with self._lock:
+            if self.last_activity is not None and current_time - self.last_activity >= self.config.inactivity_timeout_seconds:
+                self.reset()
+            revision = self.revision
+            clean_text = sanitize_visitor_text(visitor_text.strip())
+            if not clean_text:
+                raise ValueError("Visitor text cannot be empty")
+            limit = self.config.history_char_limit
+            if len(clean_text) > limit:
+                clean_text = "[Earlier visitor text omitted.] " + clean_text[-(limit - 32):]
 
-        kept = list(self.history)
-        history_chars = sum(len(item["content"]) for item in kept)
-        # Drop complete oldest turns, never leave an orphan assistant message.
-        while kept and (
-            history_chars + len(clean_text) > limit
-            or len(kept) // 2 >= self.config.max_history_turns
-        ):
-            removed = kept[:2] if len(kept) >= 2 else kept[:1]
-            history_chars -= sum(len(item["content"]) for item in removed)
-            kept = kept[len(removed):]
-        self.history = kept
-        messages = [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            *[dict(item) for item in kept],
-            {"role": "user", "content": clean_text},
-        ]
-        return messages, clean_text
+            kept = list(self.history)
+            history_chars = sum(len(item["content"]) for item in kept)
+            # Drop complete oldest turns, never leave an orphan assistant message.
+            while kept and (
+                history_chars + len(clean_text) > limit
+                or len(kept) // 2 >= self.config.max_history_turns
+            ):
+                removed = kept[:2] if len(kept) >= 2 else kept[:1]
+                history_chars -= sum(len(item["content"]) for item in removed)
+                kept = kept[len(removed):]
+            self.history = kept
+            messages = [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                *[dict(item) for item in kept],
+                {"role": "user", "content": clean_text},
+            ]
+            if with_revision:
+                return messages, clean_text, revision
+            return messages, clean_text
 
-    def complete_turn(self, visitor_text: str, assistant_text: str, *, now: float | None = None) -> None:
-        self.history.extend(
-            ({"role": "user", "content": visitor_text}, {"role": "assistant", "content": assistant_text})
-        )
-        max_messages = self.config.max_history_turns * 2
-        if len(self.history) > max_messages:
-            self.history = self.history[-max_messages:]
-        self.last_activity = time.monotonic() if now is None else now
+    def complete_turn(self, visitor_text: str, assistant_text: str, *, now: float | None = None,
+                      expected_revision: int | None = None) -> bool:
+        with self._lock:
+            if expected_revision is not None and expected_revision != self.revision:
+                return False
+            self.history.extend(
+                ({"role": "user", "content": visitor_text}, {"role": "assistant", "content": assistant_text})
+            )
+            max_messages = self.config.max_history_turns * 2
+            if len(self.history) > max_messages:
+                self.history = self.history[-max_messages:]
+            self.last_activity = time.monotonic() if now is None else now
+            return True
 
 
 class SantaConversation:
@@ -121,8 +153,13 @@ class SantaConversation:
     def __init__(self, engine: LLMEngine, session: ConversationSession | None = None) -> None:
         self.engine = engine
         self.session = session or ConversationSession()
+        self._active_lock = threading.RLock()
+        self._active_cancellation: CancellationToken | None = None
 
     def reset(self) -> None:
+        with self._active_lock:
+            if self._active_cancellation is not None:
+                self._active_cancellation.cancel()
         self.session.reset()
 
     def stream_turn(
@@ -131,8 +168,12 @@ class SantaConversation:
         *,
         cancellation: CancellationToken | None = None,
     ) -> Iterator[ConversationEvent]:
-        messages, clean_visitor = self.session.prepare_turn(visitor_text)
+        messages, clean_visitor, revision = self.session.prepare_turn(visitor_text, with_revision=True)
         token = cancellation or CancellationToken()
+        with self._active_lock:
+            self._active_cancellation = token
+            if revision != self.session.revision:
+                token.cancel()
         started = time.perf_counter()
         raw_parts: list[str] = []
         displayed_parts: list[str] = []
@@ -167,9 +208,10 @@ class SantaConversation:
                         first_sentence_seconds = first_sentence_seconds or time.perf_counter() - started
                         yield ConversationEvent(text=sentence, used_fallback=True)
                         break
-                    displayed_parts.append(validation.text)
+                    natural_sentence = _avoid_recent_repeat(validation.text, self.session.history)
+                    displayed_parts.append(natural_sentence)
                     first_sentence_seconds = first_sentence_seconds or time.perf_counter() - started
-                    yield ConversationEvent(text=validation.text)
+                    yield ConversationEvent(text=natural_sentence)
                 if used_fallback:
                     break
             if token.cancelled and not used_fallback:
@@ -191,15 +233,19 @@ class SantaConversation:
             close = getattr(updates, "close", None)
             if close:
                 close()
+            with self._active_lock:
+                if self._active_cancellation is token:
+                    self._active_cancellation = None
 
         if not used_fallback:
             trailing = pending.strip()
             if trailing:
                 validation = validate_response(trailing, max_words=32)
                 if validation.accepted:
-                    displayed_parts.append(validation.text)
+                    natural_sentence = _avoid_recent_repeat(validation.text, self.session.history)
+                    displayed_parts.append(natural_sentence)
                     first_sentence_seconds = first_sentence_seconds or time.perf_counter() - started
-                    yield ConversationEvent(text=validation.text)
+                    yield ConversationEvent(text=natural_sentence)
                 else:
                     displayed_parts = [SAFE_FALLBACK]
                     used_fallback = True
@@ -210,8 +256,14 @@ class SantaConversation:
                 used_fallback = True
                 yield ConversationEvent(text=SAFE_FALLBACK, used_fallback=True)
         final_text = " ".join(displayed_parts).strip()
-        if final_text:
-            self.session.complete_turn(clean_visitor, final_text)
+        if token.cancelled or revision != self.session.revision:
+            yield ConversationEvent(final=True, cancelled=True, metrics=metrics)
+            return
+        if final_text and not self.session.complete_turn(
+            clean_visitor, final_text, expected_revision=revision
+        ):
+            yield ConversationEvent(final=True, cancelled=True, metrics=metrics)
+            return
         yield ConversationEvent(
             metrics=metrics,
             final=True,

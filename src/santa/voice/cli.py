@@ -18,7 +18,7 @@ from typing import Sequence
 from santa.audio.capture import AudioCaptureError, list_input_devices
 from santa.config import load_dotenv
 from santa.dialogue.conversation import ConversationConfig, ConversationSession, SantaConversation
-from santa.dialogue.engine import CancellationToken, LLMConfig, LLMError, OllamaEngine
+from santa.dialogue.engine import CancellationToken, GenerationCancelled, LLMConfig, LLMError, OllamaEngine
 from santa.dialogue.resources import memory_status, require_memory
 from santa.voice.pipeline import VoiceConversationPipeline, VoicePipelineError
 from santa.voice.acknowledgements import AcknowledgementPlayer
@@ -153,6 +153,7 @@ def _generate(conversation: SantaConversation, text: str) -> tuple[str, _LLMMetr
     token_rate: float | None = None
     cancellation = CancellationToken()
     monitor_stop = Event()
+    memory_cancelled = Event()
     from santa.dialogue.resources import memory_status
     initial_memory = memory_status()
     minimum_ram: list[float] = [initial_memory.available_gib] if initial_memory else []
@@ -171,6 +172,7 @@ def _generate(conversation: SantaConversation, text: str) -> tuple[str, _LLMMetr
                     continue
                 minimum_ram.append(status.available_gib)
                 if status.available_gib < 2.5:
+                    memory_cancelled.set()
                     cancellation.cancel()
                     return
                 now = time.perf_counter()
@@ -187,6 +189,8 @@ def _generate(conversation: SantaConversation, text: str) -> tuple[str, _LLMMetr
     print("[SANTA]: ", end="", flush=True)
     try:
         for event in conversation.stream_turn(text, cancellation=cancellation):
+            if event.cancelled and not memory_cancelled.is_set():
+                raise GenerationCancelled("Conversation was cancelled by reset or shutdown")
             if event.text:
                 first_sentence = first_sentence or event.first_sentence_seconds or time.perf_counter() - started
                 print(event.text, end=" ", flush=True)
@@ -204,7 +208,9 @@ def _generate(conversation: SantaConversation, text: str) -> tuple[str, _LLMMetr
         gpu_samples.append(final_gpu)
     print()
     if cancellation.cancelled:
-        raise LLMError("Available RAM fell below 2.5 GiB during Qwen inference; the request was cancelled")
+        if memory_cancelled.is_set():
+            raise LLMError("Available RAM fell below 2.5 GiB during Qwen inference; the request was cancelled")
+        raise GenerationCancelled("Conversation was cancelled by reset or shutdown")
     response = " ".join(parts).strip()
     if not response:
         raise LLMError("Local conversation returned no safe response")
@@ -234,13 +240,17 @@ def _gpu_memory_snapshot() -> tuple[int, int] | None:
         return None
 
 
-def _command_listener(commands: queue.Queue[str]) -> None:
+def _command_listener(commands: queue.Queue[str], pipeline: VoiceConversationPipeline) -> None:
     while True:
         try:
             command = input("Type /reset to clear visitor memory, or /quit to stop: ").strip().lower()
         except (EOFError, OSError):
             return
         if command in {"/reset", "/quit"}:
+            if command == "/reset":
+                pipeline.reset_session()
+            else:
+                pipeline.stop()
             commands.put(command)
             if command == "/quit":
                 return
@@ -349,6 +359,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         before_local_fallback=engine.unload if performance_mode else None,
         service_unavailable_wav=(Path(os.environ["SANTA_TTS_UNAVAILABLE_WAV"])
                                   if os.environ.get("SANTA_TTS_UNAVAILABLE_WAV") else None),
+        input_gain=float(os.environ.get("SANTA_AUDIO_INPUT_GAIN", "1.0")),
+        vad_threshold=float(os.environ.get("SANTA_VAD_THRESHOLD", "0.5")),
+        vad_silence_ms=int(os.environ.get("SANTA_VAD_SILENCE_MS", "600")),
+        vad_min_speech_ms=int(os.environ.get("SANTA_VAD_MIN_SPEECH_MS", "250")),
+        vad_max_utterance_ms=int(os.environ.get("SANTA_VAD_MAX_UTTERANCE_MS", "15000")),
     )
     ack_dir = Path(os.environ.get(
         "SANTA_ACKNOWLEDGEMENT_DIR", str(Path(__file__).resolve().parents[3] / ".cache" / "acknowledgements")
@@ -383,9 +398,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                                if acknowledgement_player else None),
     )
     pipeline.start()
+    welcome_wav = os.environ.get("SANTA_WELCOME_WAV")
+    if welcome_wav and Path(welcome_wav).is_file():
+        from santa.voice.failure_audio import play_cached_service_notice
+        play_cached_service_notice(
+            Path(welcome_wav), output_device=_device(args.output_device),
+            on_audio_handoff=lambda: pipeline.machine.transition(ConversationState.SPEAKING),
+        )
+        if pipeline.state == ConversationState.SPEAKING:
+            pipeline.machine.transition(ConversationState.LISTENING)
     commands: queue.Queue[str] = queue.Queue()
     if not args.once:
-        threading.Thread(target=_command_listener, args=(commands,), daemon=True).start()
+        threading.Thread(target=_command_listener, args=(commands, pipeline), daemon=True).start()
     utterance_number = 0
     if args.mock_tts:
         print("[MOCK TTS] Streaming silent PCM to the output device; no ElevenLabs request or TTS model is used.")
@@ -398,11 +422,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 while True:
                     command = commands.get_nowait()
                     if command == "/reset":
-                        pipeline.reset_session()
                         print("[SESSION RESET]")
                         _emit_control_event(args.control_events, "reset")
                     elif command == "/quit":
-                        pipeline.stop()
                         break
             except queue.Empty:
                 pass
@@ -415,11 +437,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     except queue.Empty:
                         return None
                     if command == "/reset":
-                        pipeline.reset_session()
                         print("[SESSION RESET]")
                         _emit_control_event(args.control_events, "reset")
                         return "reset"
-                    pipeline.stop()
                     return "quit"
 
                 detected = lambda event: (

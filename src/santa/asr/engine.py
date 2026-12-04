@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections import Counter
 import time
 import ctypes
 from dataclasses import dataclass
@@ -179,8 +180,14 @@ class FasterWhisperEngine:
             if self.config.initial_prompt:
                 options["initial_prompt"] = self.config.initial_prompt
             segments, info = self._model.transcribe(samples, **options)
-            text = "".join(segment.text for segment in segments).strip()
+            decoded_segments = list(segments)
+            text = "".join(segment.text for segment in decoded_segments).strip()
             rejected_reason = "empty transcript" if not text and self.config.reject_empty_transcript else None
+            words = [word.casefold().strip(".,!?;:'\"()[]{}") for word in text.split()]
+            words = [word for word in words if word]
+            if (rejected_reason is None and len(words) >= 8
+                    and len(set(words)) / len(words) < 0.35):
+                rejected_reason = "repetitive transcript likely caused by background audio"
             elapsed = time.perf_counter() - started
             cpu_elapsed = time.process_time() - cpu_started
             memory_after, peak_memory = _working_set_bytes()

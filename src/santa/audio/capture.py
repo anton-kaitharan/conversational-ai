@@ -106,12 +106,16 @@ class MicrophoneCapture:
         target_rate: int = 16_000,
         block_size: int = 1024,
         queue_blocks: int = 32,
+        gain: float = 1.0,
     ) -> None:
         if block_size <= 0 or queue_blocks <= 0:
             raise ValueError("block_size and queue_blocks must be positive")
+        if not 0.1 <= gain <= 4.0:
+            raise ValueError("microphone gain must be between 0.1 and 4.0")
         self.device = device
         self.target_rate = target_rate
         self.block_size = block_size
+        self.gain = gain
         self._queue: queue.Queue[Any] = queue.Queue(maxsize=queue_blocks)
         self._stream: Any = None
         self._numpy: Any = None
@@ -139,6 +143,16 @@ class MicrophoneCapture:
         try:
             info = sd.query_devices(self.device, "input")
             self._channels = 1 if int(info["max_input_channels"]) == 1 else min(2, int(info["max_input_channels"]))
+            try:
+                sd.check_input_settings(device=self.device, channels=self._channels,
+                                        dtype="float32", samplerate=self._source_rate)
+            except Exception:
+                if self._channels != 1:
+                    self._channels = 1
+                    sd.check_input_settings(device=self.device, channels=1,
+                                            dtype="float32", samplerate=self._source_rate)
+                else:
+                    raise
             stream = sd.InputStream(
                 device=self.device,
                 samplerate=self._source_rate,
@@ -187,7 +201,20 @@ class MicrophoneCapture:
             block = block.mean(axis=1, dtype=self._numpy.float32)
         else:
             block = block.reshape(-1)
-        return resample_mono(block, self._source_rate, self.target_rate)
+        converted = resample_mono(block, self._source_rate, self.target_rate)
+        if self.gain != 1.0:
+            converted = self._numpy.clip(converted * self.gain, -1.0, 1.0).astype(self._numpy.float32)
+        return converted
+
+    def discard_pending(self) -> int:
+        """Drop queued pre-playback blocks before listening resumes."""
+        dropped = 0
+        while True:
+            try:
+                self._queue.get_nowait()
+                dropped += 1
+            except queue.Empty:
+                return dropped
 
     def blocks(self, timeout: float = 1.0) -> Iterator[Any]:
         while self._stream is not None and self._stream.active:

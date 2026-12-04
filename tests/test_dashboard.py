@@ -175,6 +175,26 @@ class DashboardControlTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "English"):
             control.set_config({"language": "ml"})
 
+    def test_audio_and_session_settings_are_bounded(self):
+        control = self._control()
+        with self.assertRaisesRegex(ValueError, "input_gain"):
+            control.set_config({"input_gain": 8})
+        config = control.set_config({"input_gain": 1.5, "vad_silence_ms": 750,
+                                     "inactivity_timeout_seconds": 600, "welcome_message": True})
+        self.assertEqual(config["input_gain"], 1.5)
+        self.assertEqual(config["vad_silence_ms"], 750)
+        self.assertEqual(config["inactivity_timeout_seconds"], 600)
+        self.assertTrue(config["welcome_message"])
+
+    def test_selected_device_disconnection_blocks_activation(self):
+        control = self._control()
+        control.devices = lambda: {"inputs": [{"id": 2}], "outputs": []}
+        control.set_config({"input_device": 2})
+        control.devices = lambda: {"inputs": [], "outputs": []}
+        with self.assertRaisesRegex(RuntimeError, "microphone is no longer available"):
+            control.start()
+        self.assertIsNone(control._proc)
+
     def test_reset_clears_only_in_memory_conversation_view(self):
         control = self._control()
         control.start()
@@ -306,6 +326,15 @@ class DashboardHTTPTests(unittest.TestCase):
         defined = set(re.findall(r'\bid="([^"]+)"', html))
         referenced = set(re.findall(r'\$\("([^"]+)"\)', script))
         self.assertEqual(referenced - defined, set())
+
+    def test_dashboard_removes_out_of_scope_hardware_and_exposes_audio_settings(self):
+        html = (ROOT / "src" / "santa" / "dashboard" / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn('id="hardware"', html)
+        self.assertNotIn("Emergency motor stop", html)
+        for element_id in ("input-gain", "vad-threshold", "vad-silence-ms", "vad-min-speech-ms",
+                           "vad-max-utterance-ms", "inactivity-timeout-seconds", "playback-tail-seconds"):
+            with self.subTest(element_id=element_id):
+                self.assertIn(f'id="{element_id}"', html)
 
     def test_cross_origin_commands_are_rejected(self):
         status, body = self.request("POST", "/api/start", {}, "http://attacker.invalid")

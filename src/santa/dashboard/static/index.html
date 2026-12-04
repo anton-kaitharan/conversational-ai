@@ -21,11 +21,10 @@
         <a class="nav-link" href="#audio"><span class="nav-icon">⌁</span> Audio setup</a>
         <a class="nav-link" href="#intelligence"><span class="nav-icon">✳</span> Intelligence</a>
         <a class="nav-link" href="#resources"><span class="nav-icon">▥</span> Resources</a>
-        <a class="nav-link" href="#hardware"><span class="nav-icon">⌘</span> Hardware</a>
       </nav>
       <div class="sidebar-bottom">
         <div class="local-card"><span class="local-dot"></span><div><strong>Local control</strong><small>Private · This device</small></div></div>
-        <div class="sidebar-foot">SANTA SYSTEMS <span>v0.1 · PHASE 5.4</span></div>
+        <div class="sidebar-foot">SANTA SYSTEMS <span>v0.2 · PHASE 6</span></div>
       </div>
     </aside>
 
@@ -75,7 +74,19 @@
             <div class="mic-meter"><div class="meter-label"><span>MICROPHONE LEVEL</span><span id="mic-level-text">Ready to test</span></div><div class="meter-track"><div class="meter-fill" id="mic-level"></div></div></div>
             <button class="button button-secondary" id="test-mic">Test microphone</button>
           </div>
-          <div class="card-bottom-row"><span class="language-note"><span class="tiny-icon">文</span> Recognition language <strong>English</strong></span><button class="text-button" id="test-speaker">Play speaker test <span>↗</span></button></div>
+          <div class="card-bottom-row"><span class="language-note"><span class="tiny-icon">文</span> Recognition language <strong>English</strong></span><button class="text-button" id="test-speaker">Play cached speaker test <span>↗</span></button></div>
+          <details class="audio-settings"><summary>Audio sensitivity and timing</summary>
+            <div class="form-grid">
+              <label class="field"><span>MICROPHONE GAIN · 0.1–4.0</span><input id="input-gain" type="number" min="0.1" max="4" step="0.1" value="1.0"></label>
+              <label class="field"><span>MINIMUM AUDIO LEVEL · RMS</span><input id="minimum-audio-rms" type="number" min="0.0001" max="0.05" step="0.0005" value="0.002"></label>
+              <label class="field"><span>VAD SENSITIVITY · LOWER IS MORE SENSITIVE</span><input id="vad-threshold" type="number" min="0.1" max="0.95" step="0.05" value="0.5"></label>
+              <label class="field"><span>END-OF-SPEECH SILENCE · MS</span><input id="vad-silence-ms" type="number" min="300" max="1500" step="50" value="600"></label>
+              <label class="field"><span>MINIMUM SPEECH · MS</span><input id="vad-min-speech-ms" type="number" min="100" max="1000" step="50" value="250"></label>
+              <label class="field"><span>MAXIMUM UTTERANCE · MS</span><input id="vad-max-utterance-ms" type="number" min="2000" max="30000" step="1000" value="15000"></label>
+              <label class="field"><span>POST-PLAYBACK QUIET · SECONDS</span><input id="playback-tail-seconds" type="number" min="0.2" max="3" step="0.1" value="0.8"></label>
+              <label class="field"><span>SESSION INACTIVITY TIMEOUT · SECONDS</span><input id="inactivity-timeout-seconds" type="number" min="30" max="3600" step="30" value="300"></label>
+            </div>
+          </details>
           <p class="inline-feedback" id="audio-feedback" role="status"></p>
         </section>
 
@@ -85,6 +96,7 @@
           <label class="field"><span>EXECUTION MODE</span><select id="execution-mode"><option value="auto">Automatic · Resource-aware</option><option value="sequential">Sequential · Lower memory</option><option value="performance">Performance · Resident Qwen</option></select></label>
           <div class="model-summary"><span class="model-glyph">Q</span><div><small>LOCAL LANGUAGE MODEL</small><strong id="llm-model">Qwen2.5 3B · Ollama</strong></div><span class="local-tag">LOCAL</span></div>
           <div class="toggle-row"><div><strong>Acknowledgement audio</strong><small>Occasional cached local clips</small></div><label class="switch"><input id="acknowledgements" type="checkbox" aria-label="Enable acknowledgement audio"><span></span></label></div>
+          <div class="toggle-row"><div><strong>Cached welcome message</strong><small>Play only if .cache/acknowledgements/welcome.wav exists</small></div><label class="switch"><input id="welcome-message" type="checkbox" aria-label="Enable cached welcome audio"><span></span></label></div>
           <div class="toggle-row"><div><strong>Mock TTS testing</strong><small>Silent test stream · no credits used</small></div><label class="switch"><input id="mock-tts" type="checkbox" aria-label="Enable mock TTS testing"><span></span></label></div>
           <p class="inline-feedback" id="config-feedback" role="status"></p>
         </section>
@@ -119,11 +131,6 @@
           <p class="inline-feedback error-feedback" id="session-error" role="status"></p>
         </section>
 
-        <section class="panel section-card hardware-card" id="hardware">
-          <div class="section-title"><div class="section-icon muted-icon">⌘</div><div><h2>Physical hardware</h2><p>Future ESP32 movement controls.</p></div><span class="unavailable-tag">NOT CONNECTED</span></div>
-          <div class="hardware-placeholder"><div class="hardware-outline">⌘</div><strong>Movement controls are unavailable</strong><p>ESP32 connection, head tracking and jaw motion will be added in a future hardware phase.</p></div>
-          <div class="hardware-controls"><button disabled>Head position</button><button disabled>Jaw position</button><button disabled>Emergency motor stop</button></div>
-        </section>
       </div>
       <footer class="page-footer"><span><i></i> Santa services run on this computer</span><span>Audio and conversation data remain in memory</span></footer>
     </main>

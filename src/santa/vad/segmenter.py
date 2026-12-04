@@ -168,5 +168,6 @@ class UtteranceSegmenter:
         self._quiet_frames = 0
         self._last_speech_at = 0.0
         self._pre_roll.clear()
+        self._pending = None
         self.model.reset()
 

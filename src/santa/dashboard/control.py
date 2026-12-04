@@ -113,6 +113,11 @@ class SantaControl:
             "input_device": None, "output_device": None, "language": "en",
             "tts_provider": "elevenlabs", "execution_mode": "auto",
             "acknowledgements": False, "mock_tts": False,
+            "inactivity_timeout_seconds": 300,
+            "input_gain": 1.0, "vad_threshold": 0.5, "vad_silence_ms": 600,
+            "vad_min_speech_ms": 250, "vad_max_utterance_ms": 15000,
+            "minimum_audio_rms": 0.002, "playback_tail_seconds": 0.8,
+            "welcome_message": False,
         }
         self._events: deque[dict[str, Any]] = deque(maxlen=100)
         self._cpu_baseline = _cpu_times()
@@ -139,9 +144,19 @@ class SantaControl:
                 raise ValueError("Execution mode must be Auto, Sequential, or Performance")
             if updated["language"] != "en":
                 raise ValueError("Only English is available in this phase")
-            for name in ("acknowledgements", "mock_tts"):
+            for name in ("acknowledgements", "mock_tts", "welcome_message"):
                 if type(updated[name]) is not bool:
                     raise ValueError(f"{name} must be a boolean")
+            numeric = {
+                "inactivity_timeout_seconds": (30, 3600), "input_gain": (0.1, 4.0),
+                "vad_threshold": (0.1, 0.95), "vad_silence_ms": (300, 1500),
+                "vad_min_speech_ms": (100, 1000), "vad_max_utterance_ms": (2000, 30000),
+                "minimum_audio_rms": (0.0001, 0.05), "playback_tail_seconds": (0.2, 3.0),
+            }
+            for name, (minimum, maximum) in numeric.items():
+                value = updated[name]
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not minimum <= value <= maximum:
+                    raise ValueError(f"{name} must be between {minimum} and {maximum}")
             for name in ("input_device", "output_device"):
                 value = updated[name]
                 if value is not None and (type(value) is not int or value < 0):
@@ -189,6 +204,21 @@ class SantaControl:
             if self._proc is not None and self._proc.poll() is None:
                 raise RuntimeError("Santa is already active")
             config = dict(self._config)
+            if config["input_device"] is not None or config["output_device"] is not None:
+                try:
+                    catalog = self.devices()
+                    if config["input_device"] is not None and config["input_device"] not in {x["id"] for x in catalog["inputs"]}:
+                        raise RuntimeError("Selected microphone is no longer available. Refresh devices and choose a microphone.")
+                    if config["output_device"] is not None and config["output_device"] not in {x["id"] for x in catalog["outputs"]}:
+                        raise RuntimeError("Selected speaker is no longer available. Refresh devices and choose a speaker.")
+                    if config["output_device"] is not None:
+                        selected = next(x for x in catalog["outputs"] if x["id"] == config["output_device"])
+                        if selected["supported_sample_rates"] and 24_000 not in selected["supported_sample_rates"]:
+                            raise RuntimeError("Selected speaker does not support mono 24 kHz TTS playback. Choose a compatible speaker.")
+                except RuntimeError:
+                    raise
+                except Exception as exc:
+                    raise RuntimeError(f"Audio device preflight failed; refresh devices before activation ({type(exc).__name__}).") from None
             preflight, reason, performance = self._preflight(config["execution_mode"])
             if reason:
                 self._state, self._error = "ERROR", reason
@@ -210,6 +240,16 @@ class SantaControl:
             env["HF_HUB_OFFLINE"] = "1"
             env["HF_DATASETS_OFFLINE"] = "1"
             env["TTS_PROVIDER"] = config["tts_provider"]
+            env["SANTA_LLM_INACTIVITY_TIMEOUT"] = str(config["inactivity_timeout_seconds"])
+            env["SANTA_AUDIO_INPUT_GAIN"] = str(config["input_gain"])
+            env["SANTA_VAD_THRESHOLD"] = str(config["vad_threshold"])
+            env["SANTA_VAD_SILENCE_MS"] = str(config["vad_silence_ms"])
+            env["SANTA_VAD_MIN_SPEECH_MS"] = str(config["vad_min_speech_ms"])
+            env["SANTA_VAD_MAX_UTTERANCE_MS"] = str(config["vad_max_utterance_ms"])
+            env["SANTA_ASR_MIN_AUDIO_RMS"] = str(config["minimum_audio_rms"])
+            env["SANTA_AUDIO_PLAYBACK_TAIL_SECONDS"] = str(config["playback_tail_seconds"])
+            if config["welcome_message"]:
+                env.setdefault("SANTA_WELCOME_WAV", str(self.root / ".cache" / "acknowledgements" / "welcome.wav"))
             self._state, self._error = "INITIALIZING", ""
             self._turns, self._visitor, self._response, self._provider = 0, "", "", ""
             self._latency = None
@@ -453,11 +493,22 @@ class SantaControl:
                    "supported_sample_rates": list(item.supported_sample_rates)}
                   for item in list_input_devices()]
         hosts = sd.query_hostapis()
-        outputs = [{"id": index, "name": str(device["name"]),
-                    "host_api": str(hosts[int(device["hostapi"])]["name"]),
-                    "default_sample_rate": float(device["default_samplerate"])}
-                   for index, device in enumerate(sd.query_devices())
-                   if int(device["max_output_channels"]) > 0]
+        outputs = []
+        for index, device in enumerate(sd.query_devices()):
+            if int(device["max_output_channels"]) <= 0:
+                continue
+            rates = []
+            channels = 1
+            for rate in (16_000, 22_050, 24_000, 44_100, 48_000):
+                try:
+                    sd.check_output_settings(device=index, channels=channels, dtype="float32", samplerate=rate)
+                    rates.append(rate)
+                except Exception:
+                    pass
+            outputs.append({"id": index, "name": str(device["name"]),
+                            "host_api": str(hosts[int(device["hostapi"])]["name"]),
+                            "default_sample_rate": float(device["default_samplerate"]),
+                            "supported_sample_rates": rates, "channels": channels})
         default_input, default_output = sd.default.device
         preferred_input = (next((item["id"] for item in inputs if "microphone" in item["name"].casefold()
                                  and (not item["supported_sample_rates"] or 16_000 in item["supported_sample_rates"])),
@@ -477,7 +528,7 @@ class SantaControl:
 
             blocks = []
             started = time.monotonic()
-            with MicrophoneCapture(device=device) as capture:
+            with MicrophoneCapture(device=device, gain=float(self._config["input_gain"])) as capture:
                 while time.monotonic() - started < seconds:
                     try:
                         blocks.append(capture.read(timeout=min(0.5, seconds)))
@@ -505,6 +556,9 @@ class SantaControl:
             import soundfile as sf
 
             samples, sample_rate = sf.read(str(path), dtype="float32", always_2d=False)
+            channels = 1 if getattr(samples, "ndim", 1) == 1 else int(samples.shape[1])
+            sd.check_output_settings(device=device, channels=channels, dtype="float32",
+                                     samplerate=int(sample_rate))
             sd.play(samples, samplerate=int(sample_rate), device=device, blocking=True)
             return {"available": True, "played": True, "duration_seconds": round(len(samples)/sample_rate, 2),
                     "file": path.name}

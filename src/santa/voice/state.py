@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
+import threading
 from typing import Callable
 
 
@@ -21,15 +22,19 @@ class ConversationState(StrEnum):
 _TRANSITIONS = {
     ConversationState.INITIALIZING: {ConversationState.LISTENING, ConversationState.STOPPED},
     ConversationState.LISTENING: {
-        ConversationState.SPEECH_DETECTED, ConversationState.RECOVERING, ConversationState.STOPPED,
+        ConversationState.SPEECH_DETECTED, ConversationState.SPEAKING,
+        ConversationState.RECOVERING, ConversationState.STOPPED,
     },
-    ConversationState.SPEECH_DETECTED: {ConversationState.TRANSCRIBING, ConversationState.RECOVERING},
+    ConversationState.SPEECH_DETECTED: {
+        ConversationState.TRANSCRIBING, ConversationState.RECOVERING, ConversationState.STOPPED,
+    },
     ConversationState.TRANSCRIBING: {
         ConversationState.THINKING, ConversationState.LISTENING,
         ConversationState.RECOVERING, ConversationState.STOPPED,
     },
     ConversationState.THINKING: {
-        ConversationState.SYNTHESIZING, ConversationState.RECOVERING, ConversationState.STOPPED,
+        ConversationState.SYNTHESIZING, ConversationState.LISTENING,
+        ConversationState.RECOVERING, ConversationState.STOPPED,
     },
     ConversationState.SYNTHESIZING: {
         ConversationState.SPEAKING, ConversationState.LISTENING,
@@ -51,10 +56,12 @@ class ConversationStateMachine:
     def __init__(self, on_change: Callable[[ConversationState], None] | None = None) -> None:
         self.state = ConversationState.INITIALIZING
         self.on_change = on_change
+        self._lock = threading.RLock()
 
     def transition(self, target: ConversationState) -> None:
-        if target not in _TRANSITIONS[self.state]:
-            raise InvalidStateTransition(f"Cannot transition from {self.state} to {target}")
-        self.state = target
-        if self.on_change:
-            self.on_change(target)
+        with self._lock:
+            if target not in _TRANSITIONS[self.state]:
+                raise InvalidStateTransition(f"Cannot transition from {self.state} to {target}")
+            self.state = target
+            if self.on_change:
+                self.on_change(target)

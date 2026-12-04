@@ -7,7 +7,8 @@ import os
 import queue
 import time
 import logging
-from dataclasses import dataclass
+import threading
+from dataclasses import dataclass, field as dataclass_field
 from pathlib import Path
 from typing import Any, Callable
 
@@ -93,7 +94,13 @@ def _listen_worker(output: Any, payload: dict[str, Any]) -> dict[str, Any]:
     vad_load = time.perf_counter() - started
     memory_after_load = _available_gib()
     _, vad_peak = _process_working_set()
-    segmenter = UtteranceSegmenter(vad, max_utterance_ms=15_000)
+    segmenter = UtteranceSegmenter(
+        vad,
+        threshold=float(payload.get("vad_threshold", 0.5)),
+        silence_ms=int(payload.get("vad_silence_ms", 600)),
+        min_speech_ms=int(payload.get("vad_min_speech_ms", 250)),
+        max_utterance_ms=int(payload.get("vad_max_utterance_ms", 15_000)),
+    )
 
     def consume(block: Any) -> dict[str, Any] | None:
         before = segmenter.speech_start_count
@@ -129,7 +136,8 @@ def _listen_worker(output: Any, payload: dict[str, Any]) -> dict[str, Any]:
                 return result
         raise StageWorkerError("No speech was found in the supplied WAV")
 
-    with MicrophoneCapture(device=payload.get("input_device")) as capture:
+    with MicrophoneCapture(device=payload.get("input_device"),
+                           gain=float(payload.get("input_gain", 1.0))) as capture:
         while True:
             try:
                 block = capture.read(timeout=0.25)
@@ -233,9 +241,27 @@ class SequentialStageRunner:
     tts_provider: str | None = None
     request_budget_path: Path | None = None
     preflight_remote: bool = False
+    input_gain: float = 1.0
+    vad_threshold: float = 0.5
+    vad_silence_ms: int = 600
+    vad_min_speech_ms: int = 250
+    vad_max_utterance_ms: int = 15_000
     before_local_fallback: Callable[[], None] | None = None
     play_audio: bool = True
     service_unavailable_wav: Path | None = None
+    _playback_cancelled: threading.Event = dataclass_field(default_factory=threading.Event, repr=False)
+    _active_process: Any | None = None
+    _active_stage: str | None = None
+    _active_lock: Any = dataclass_field(default_factory=threading.RLock, repr=False)
+
+    def cancel_playback(self) -> None:
+        self._playback_cancelled.set()
+        if self._hybrid_tts is not None:
+            self._hybrid_tts.cancel()
+        with self._active_lock:
+            process = self._active_process if self._active_stage == "speak" else None
+        if process is not None and process.is_alive():
+            process.terminate()
 
     def _run(self, stage: str, payload: dict[str, Any],
              on_event: Callable[[str], None] | None = None,
@@ -252,6 +278,8 @@ class SequentialStageRunner:
         process = context.Process(target=_worker_entry, args=(output, stage, payload), daemon=True)
         parent_started = time.perf_counter()
         process.start()
+        with self._active_lock:
+            self._active_process, self._active_stage = process, stage
         self.minimum_available_gib = min(self.minimum_available_gib or available, available)
         result = None
         finished = False
@@ -259,6 +287,10 @@ class SequentialStageRunner:
         try:
             result_deadline: float | None = None
             while not finished:
+                if stage == "speak" and self._playback_cancelled.is_set():
+                    process.terminate()
+                    process.join(timeout=5)
+                    return {"control": "cancelled"}
                 available_now = _available_gib()
                 self.minimum_available_gib = min(self.minimum_available_gib or available_now, available_now)
                 if available_now < self.runtime_floor_gib:
@@ -315,6 +347,9 @@ class SequentialStageRunner:
                 process.join(timeout=5)
             output.close()
             output.join_thread()
+            with self._active_lock:
+                if self._active_process is process:
+                    self._active_process, self._active_stage = None, None
 
     def listen_once(self, *, wav: Path | None = None,
                     on_event: Callable[[str], None] | None = None,
@@ -322,6 +357,11 @@ class SequentialStageRunner:
         return self._run("listen", {
             "input_device": self.input_device,
             "wav": str(wav.resolve()) if wav else None,
+            "input_gain": self.input_gain,
+            "vad_threshold": self.vad_threshold,
+            "vad_silence_ms": self.vad_silence_ms,
+            "vad_min_speech_ms": self.vad_min_speech_ms,
+            "vad_max_utterance_ms": self.vad_max_utterance_ms,
         }, on_event, on_poll)
 
     def transcribe(self, audio: Any) -> Any:
@@ -333,12 +373,20 @@ class SequentialStageRunner:
     def speak(self, text: str, on_speaking: Callable[[], None]) -> dict[str, Any]:
         from santa.tts.hybrid import HybridTTSEngine
 
+        if self._playback_cancelled.is_set():
+            return {"no_audio": True, "provider": self.tts_provider or "elevenlabs",
+                    "playback_seconds": 0.0, "api_request_count": 0, "characters_sent": 0}
+        self._playback_cancelled.clear()
+
         def local_speak(clean_text: str, on_local_speaking: Callable[[], None]) -> dict[str, Any]:
-            return self._run(
+            result = self._run(
                 "speak", {"text": clean_text, "output_device": self.output_device,
                          "play_audio": self.play_audio},
                 lambda event: on_local_speaking() if event == "audio_api_submit" else None,
             )
+            if result.get("control") == "cancelled":
+                return {"no_audio": True, "provider": "kokoro", "playback_seconds": 0.0}
+            return result
 
         if self._hybrid_tts is None:
             self._hybrid_tts = HybridTTSEngine(
@@ -362,6 +410,10 @@ class SequentialStageRunner:
 
             if self._hybrid_tts.provider != "elevenlabs" or not isinstance(exc, ElevenLabsError):
                 raise
+            if self._playback_cancelled.is_set():
+                return {"provider": "elevenlabs", "no_audio": True, "playback_seconds": 0.0,
+                        "fallback_reason": "playback cancelled", "api_request_count": 0,
+                        "characters_sent": 0}
             from santa.voice.failure_audio import play_cached_service_notice
 
             _LOGGER.warning("ElevenLabs TTS failed (%s); exclusive mode will not load Kokoro", type(exc).__name__)

@@ -1,10 +1,10 @@
 # Conversational Santa
 
-Offline-first conversational animatronic Santa Claus. The system is planned to capture visitor speech, detect speech activity, transcribe locally, generate a contextual response locally, synthesize Santa's voice, and later coordinate head and mouth motion through an ESP32.
+Offline-first conversational Santa application for a Windows laptop with an external microphone and speaker. It detects visitor speech, transcribes locally, generates contextual responses with local Qwen, and speaks through ElevenLabs or optional offline Kokoro. This release is focused on conversation and audio operation.
 
 ## Current stage
 
-Phase 1 TTS and Phase 2 speech input are complete. Live English microphone capture is verified, with inconsistent transcription accuracy documented below. English is the default MVP language; Malayalam is deferred. Phase 3 functional acceptance is complete using the approved sequential model lifecycle. The user confirmed all four manual model checks were performed with external internet disconnected. Simultaneous four-model operation remains a deferred performance task. Phase 4 implements half-duplex conversation and hybrid ElevenLabs/Kokoro speech; four live microphone-to-speaker turns and the budget-triggered Kokoro fallback were user-verified. External-network-disconnected operation, actual network-failure fallback, and echo/audio-quality acceptance remain pending. Robotics remains future work. See [PROJECT_PLAN.md](PROJECT_PLAN.md) for details.
+Phases 1–5.4 established local TTS, speech recognition, Qwen dialogue, hybrid speech, and the lightweight operator dashboard. Phase 6 refines conversation/session behavior, audio controls, and dashboard usability. English remains the default. Actual microphone pickup and response quality vary by room, microphone placement, and model workload; the operator instructions below distinguish previously verified behavior from pending checks. See [PROJECT_PLAN.md](PROJECT_PLAN.md) for details.
 
 ## Phase 4 — Half-duplex voice conversation
 
@@ -147,7 +147,7 @@ uv run --no-sync python scripts\elevenlabs_samples.py --provider compare --outpu
 - On that successful run, VAD load was 3.50 s; ASR load/inference 1.21/1.20 s; Qwen total/first safe sentence 5.44/5.09 s; Kokoro load/synthesis 2.99/5.06 s for 7.07 s of audio (RTF 0.716); speaker playback took 8.50 s; full turn including process startup/teardown was 37.66 s. The successful first run preceded the addition of per-worker RAM output, so its peak RAM was not captured.
 - A second run confirmed the active guard: after VAD/ASR and Qwen succeeded, sampled available RAM crossed below 2.5 GiB while Kokoro was loading; its worker was terminated before playback. Immediate post-stop system RAM was 3.44 GiB of 11.86 GiB. The earlier starting snapshot was 5.23 GiB. The exact transient nadir was not retained in that run; the guard now includes the observed value in its error message. Kokoro's preflight was raised from 3.8 to 4.0 GiB to preserve the 4 GiB reserve. Do not lower either gate. Run the live test only when the Kokoro stage has enough headroom; a complete successful run and this guarded stop demonstrate that available RAM is variable under Windows workload.
 - The existing isolated Phase 3 resource samples remain the reference peaks (VAD 230 MiB, ASR 328 MiB, Kokoro 1,324 MiB process working set). The successful integrated run predates per-stage peak reporting; the aborted integrated run did not produce a full resource report. Ollama runner host working set and VRAM during this voice turn were not sampled (prior Qwen benchmark reported 100% GPU and 2,065 MiB VRAM).
-- Automated verification before the hybrid integration: **51 tests pass**, including 8 voice state/pipeline tests. The hybrid integration's automated suite subsequently passed **68 tests**. The prerecorded path and Realtek speaker playback were exercised with local Kokoro. Live microphone-to-speaker testing remains for the user; ElevenLabs testing is pending safe RAM headroom. Bluetooth latency compensation, device reconnect behavior on a Bluetooth endpoint, and ESP32/robotics are future work.
+- Automated verification before the hybrid integration: **51 tests pass**, including 8 voice state/pipeline tests. The hybrid integration's automated suite subsequently passed **68 tests**. The prerecorded path and Realtek speaker playback were exercised with local Kokoro. Live microphone-to-speaker testing remains for the operator; ElevenLabs testing is pending safe RAM headroom.
 
 ## Environment
 
@@ -227,7 +227,7 @@ To test the no-overlap alternative, ten cycles ran Silero → Faster Whisper →
 
 #### Deployment architecture decision
 
-The existing Windows laptop is the AI processing unit; no mini PC or Raspberry Pi is planned. The physical Santa is planned to use a wireless microphone with a 2.4 GHz USB receiver, a Bluetooth speaker, an ESP32 connected over local Wi-Fi, head-rotation and jaw servos, and an independent hardware power supply. Future hardware adapters must support Bluetooth output-latency measurement/compensation and recovery from device disconnection/reconnection. The Phase 4 audio pipeline already accepts configurable input/output devices and resamples microphone audio to 16 kHz for recognition. English is the priority; Malayalam is deferred. Robotics, including ESP32 integration, remains future work.
+The Windows laptop runs the AI pipeline, with operator-selected Windows audio endpoints. Microphone rates are converted to the 16 kHz recognition rate; the dashboard checks output endpoint formats and presents available sample rates. Physical peripherals have not been assumed present or tested. English is the priority; Malayalam is deferred.
 
 ## TTS dependencies and model cache
 
@@ -306,7 +306,7 @@ The script uses the Python standard library and reports Python, OS, memory, logi
 
 ## Planned modules
 
-`src/santa/` contains the TTS engine contract and Kokoro adapter, bounded microphone capture/resampling, streaming VAD segmentation, and the Faster Whisper STT contract/engine. Dialogue and the robotics serial adapter remain future interfaces.
+`src/santa/` contains the TTS engine contract and Kokoro adapter, bounded microphone capture/resampling, streaming VAD segmentation, Faster Whisper STT, local dialogue, voice coordination, and the conversational operator dashboard.
 
 ## Phase 2 installed dependencies, model and measured results
 
@@ -527,6 +527,48 @@ Resource panels read physical RAM, CPU counters (when Windows exposes them), NVI
 
 The allowance panel reads the persistent application test ledger only; it is distinct from the ElevenLabs provider-account quota and does not modify the ledger. Current state remains **5/5 requests and 333/500 characters**. Exhaustion blocks remote synthesis in the existing adapter. Mock TTS and the audio tests do not consume allowance. The dashboard never returns the API key.
 
-The Hardware section is deliberately nonfunctional and says **NOT CONNECTED**. Its disabled movement controls do not simulate ESP32, head, jaw, or emergency-stop actions. No hardware protocol was added.
+The current release dashboard focuses on conversation and audio operation.
+
+## Phase 6 — Conversational operation and audio settings
+
+Start the dashboard:
+
+```powershell
+uv run --no-sync python scripts/santa_dashboard.py
+```
+
+Open <http://127.0.0.1:8765>. The dashboard now exposes the inactivity timeout, microphone gain, minimum RMS level, VAD sensitivity, minimum/maximum speech duration, end-of-speech silence, and post-playback quiet time. The defaults preserve the current VAD endpoint settings; dashboard playback uses an **800 ms** quiet interval before capture reopens. Cached welcome audio is optional and plays only when `.cache/acknowledgements/welcome.wav` exists. Acknowledgement clips are local cached WAVs and remain disabled by default.
+
+The session timeout clears history before the next turn. Reset cancels an in-flight Qwen generation and prevents stale work from being spoken or committed. Stop also cancels the active generation and asks the current audio provider to stop playback; local Kokoro playback runs in a child worker that can be terminated. Audio remains half-duplex: capture workers close before generation and playback, and the configured quiet interval elapses before capture resumes. Actual room echo behavior still needs operator validation.
+
+Audio menus enumerate Windows endpoints at runtime and show tested sample rates. The application revalidates selected devices before activation; if a selected device disappears, activation fails with a refresh/select prompt instead of silently switching. Microphone and cached-WAV speaker tests are available only while Santa is stopped. These tests do not send ElevenLabs requests. Current inventory included Realtek microphone **2** and speaker **4**, but enumeration alone does not confirm a physical microphone/speaker connection or successful playback.
+
+### Safe operator checks
+
+Check memory and GPU headroom in PowerShell:
+
+```powershell
+$os = Get-CimInstance Win32_OperatingSystem
+"Available RAM: $([math]::Round($os.FreePhysicalMemory / 1MB, 2)) GiB"
+nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader,nounits
+```
+
+Use dashboard activation only when its preflight passes. Sequential Qwen requires **3.5 GiB** available RAM; performance mode requires **6.5 GiB** and **2,560 MiB free VRAM**. The pipeline retains the **2.5 GiB runtime floor**. The latest implementation snapshot had **2.23 GiB** available RAM, so model execution was not attempted.
+
+While Santa is stopped, select the intended input/output devices, press **Refresh devices**, run **Test microphone** while speaking, and inspect the live level/RMS. Then press **Play cached speaker test** and verify the audio physically. Only after these pass and resource preflight is green, activate Santa and try a few short English turns. Stop the session with the dashboard control or close the server with **Ctrl+C**. For device IDs and rates at any time:
+
+```powershell
+uv run --no-sync python scripts/santa_voice.py --list-devices
+```
+
+### Phase 6 implementation results
+
+- **130 automated tests passed**, including 30 deterministic synthetic persona scenarios, session reset/inactivity behavior, repeated-response replacement, device/configuration guards, and stop-during-playback cancellation. The synthetic scenarios exercise rules and validators; they do **not** verify Qwen's actual response quality.
+- `uv lock --check`, Python `compileall`, CLI help, and `git diff --check` passed. No package or model download occurred.
+- Current host snapshot: **2.23 GiB available RAM**, **GTX 1650 at 0/4,096 MiB**, **C: 58.6 GiB free**, **E: 72.4 GiB free**. This is below the 2.5 GiB runtime and 3.5 GiB sequential gates, so no local inference was started.
+- A dashboard process that was already running measured **40.3 MiB** working set at one point; this was not a fresh-start Phase 6 measurement. Browser memory was not isolated.
+- ElevenLabs allowance remains **5/5 requests and 333/500 characters**. No live API request was made and the ledger was not edited.
+
+Actual Qwen persona quality, full-stack latency, microphone speech pickup, Bluetooth/wireless playback latency, disconnect recovery, and acoustic echo suppression remain operator validation tasks. The warm **2–4 second** response target has not been achieved or verified here.
 
 Automated regression verification: **120 tests pass**. Fresh-interpreter import checks verified dashboard startup does not import Torch, Kokoro, Faster Whisper, Silero VAD, ONNX Runtime, or NumPy. The browser smoke check confirmed actual device enumeration, live RAM/VRAM/storage, empty Ollama residency, and the exhausted application allowance. The dashboard began STOPPED; the explicit resource-gated activation probe then showed ERROR with no active session. Physical microphone/speaker tests and active AI conversations remain operator actions and have not been claimed as verified here.
