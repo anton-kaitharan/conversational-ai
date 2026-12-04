@@ -167,6 +167,33 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(outcome, [None])
         self.assertEqual(self.pipeline.state, ConversationState.STOPPED)
 
+    def test_stop_during_transcription_cancels_the_active_worker_stage(self) -> None:
+        entered = threading.Event()
+        cancelled = threading.Event()
+
+        class BlockingTranscriber:
+            def transcribe(self, _audio):
+                entered.set()
+                cancelled.wait(1)
+                return Transcript()
+
+            def cancel_current_stage(self):
+                cancelled.set()
+
+        transcriber = BlockingTranscriber()
+        self.pipeline._transcribe = transcriber.transcribe
+        outcome = []
+        worker = threading.Thread(target=lambda: outcome.append(
+            self.pipeline.accept_utterance("cancel-transcription", [0.1])
+        ))
+        worker.start()
+        self.assertTrue(entered.wait(1))
+        self.pipeline.stop()
+        worker.join(timeout=2)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(outcome, [None])
+        self.assertEqual(self.pipeline.state, ConversationState.STOPPED)
+
     def test_cannot_accept_new_audio_while_not_listening(self) -> None:
         self.pipeline.machine.transition(ConversationState.SPEECH_DETECTED)
         self.pipeline.machine.transition(ConversationState.TRANSCRIBING)

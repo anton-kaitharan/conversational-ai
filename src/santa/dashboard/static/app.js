@@ -72,11 +72,16 @@ async function refreshResources() {
       $("storage-bar").style.width = `${pct(r.storage.total_gib-r.storage.free_gib,r.storage.total_gib)}%`;
     }
     const pre = r.preflight;
-    const selectedOkay = config.execution_mode === "performance" ? pre.performance_ok : pre.sequential_ok;
-    const reason = config.execution_mode === "performance" ? pre.performance_reason : pre.sequential_reason;
+    const resourceOkay = config.execution_mode === "performance" ? pre.performance_ok : pre.sequential_ok;
+    const selectedOkay = resourceOkay && r.qwen_model_available;
+    const reason = !resourceOkay
+      ? (config.execution_mode === "performance" ? pre.performance_reason : pre.sequential_reason)
+      : 'Local Ollama does not list the configured Qwen model. Start Ollama and verify the model before activation.';
     $("preflight-banner").className = `preflight-banner ${selectedOkay ? "" : "fail"}`;
-    $("preflight-title").textContent = selectedOkay ? "Resource preflight available" : "Activation blocked by resource gate";
-    $("preflight-text").textContent = selectedOkay ? "Current selection meets its configured startup checks." : reason;
+    $("preflight-title").textContent = selectedOkay ? "Activation preflight available" : "Activation preflight blocked";
+    $("preflight-text").textContent = selectedOkay
+      ? 'RAM/VRAM gates and local Qwen model metadata pass. Activation rechecks selected audio devices and TTS allowance.'
+      : reason;
     $("preflight-mark").textContent = selectedOkay ? "✓" : "!";
     $("ollama-residency").textContent = r.ollama_residency || "No residency data";
     $("backend-memory").textContent = r.dashboard_process_working_set_mib == null

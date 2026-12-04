@@ -4,7 +4,21 @@ Offline-first conversational Santa application for a Windows laptop with an exte
 
 ## Current stage
 
-Phases 1–5.4 established local TTS, speech recognition, Qwen dialogue, hybrid speech, and the lightweight operator dashboard. Phase 6 refines conversation/session behavior, audio controls, and dashboard usability. English remains the default. Actual microphone pickup and response quality vary by room, microphone placement, and model workload; the operator instructions below distinguish previously verified behavior from pending checks. See [PROJECT_PLAN.md](PROJECT_PLAN.md) for details.
+Phases 1–6 established local TTS, speech recognition, Qwen dialogue, hybrid speech, the lightweight operator dashboard, and conversational/audio refinements. Phase 7 adds release diagnostics and mocked lifecycle reliability checks. English remains the default. Actual microphone pickup and response quality vary by room, microphone placement, and model workload; see [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) for the operator acceptance process and [PROJECT_PLAN.md](PROJECT_PLAN.md) for measured status.
+
+## Phase 7 — Reliability and release validation
+
+Run the read-only release preflight before starting the dashboard or voice loop:
+
+```powershell
+uv run --no-sync python scripts/validate_release.py
+```
+
+The diagnostic checks `.env` Git state and required variable population without printing values, installed package metadata, model-cache presence, memory/GPU gates, disk availability, audio endpoint enumeration, local Ollama model metadata, and the application TTS allowance. It does not load Whisper, Silero, Qwen, Kokoro, or PyTorch; it does not open an audio stream, run inference, write the budget ledger, or contact ElevenLabs. A `BLOCKED` memory result prevents activation. `WARNING` results describe unavailable optional capability or exhausted remote test allowance; `NOT-TESTED` means physical/live acceptance remains operator work.
+
+Current Phase 7 preflight snapshot (2026-12-04): **2.67 GiB available RAM of 11.86 GiB**, GTX 1650 **0/4,096 MiB used**, **C: 58.56 GiB free**, and **E: 72.40 GiB free**. Sequential activation is blocked by the unchanged **3.5 GiB** preflight. The diagnostic also found the expected Faster Whisper Base cache directory missing; it will not download it. Kokoro is present in the configured E: cache. The local Ollama metadata endpoint listed Qwen2.5. The dashboard endpoint responded with current state `ERROR`, so operator recovery is needed. The application test allowance remains **5/5 requests and 333/500 characters**; no remote TTS request was made. SoundDevice enumerated 17 input and 17 output endpoints; this does not verify physical device connectivity or audio quality.
+
+Automated long-run checks now exercise 100 deterministic mocked turns with bounded history and an isolated second session. A regression cancels an active isolated worker during transcription when the operator stops the pipeline, and ten repeated fake activation/shutdown cycles release their reader threads. The lightweight activation panel checks RAM/VRAM mode gates and local Qwen model metadata; activation rechecks selected audio endpoints, while the TTS allowance is displayed separately. A fresh model-free dashboard process measured **28.4 MiB working set and two threads** after startup. With a fake active child, the measured dashboard process was **29.2 MiB and three threads**; the fake child does not load models or open audio. Five localhost resource polls had a **151.6 ms median** (including local hardware and Ollama metadata checks). Across 100 deterministic turns, bounded history held 16 messages/678 characters; Python `tracemalloc` retained 24.6 KiB and peaked at 33.6 KiB (excludes native allocations and model memory). These are short samples, not sustained maxima; browser overhead and model-worker active memory were not measured. The checks do not establish actual Qwen response quality, physical microphone pickup, playback, or the 2–4 second warm latency target. Follow [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) on the deployment laptop before any public/event use.
 
 ## Phase 4 — Half-duplex voice conversation
 

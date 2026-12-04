@@ -89,6 +89,7 @@ class DashboardControlTests(unittest.TestCase):
     def _control(self, *, process_factory=None):
         control = SantaControl(popen=process_factory or _FakeProcess, root=PROJECT_ROOT)
         control._preflight = lambda _mode: ({"mode": "sequential"}, None, False)
+        control._qwen_ready = lambda: True
         return control
 
     def test_dashboard_import_does_not_load_any_ai_or_audio_model_libraries(self):
@@ -106,6 +107,15 @@ class DashboardControlTests(unittest.TestCase):
         control = self._control(process_factory=launch)
         control._preflight = lambda _mode: ({}, "Santa requires at least 3.5 GiB free RAM; current free RAM is 3.10 GiB.", False)
         with self.assertRaisesRegex(RuntimeError, "3.5 GiB"):
+            control.start()
+        launch.assert_not_called()
+        self.assertEqual(control.status()["state"], "ERROR")
+
+    def test_start_rejects_missing_local_qwen_before_launching_voice_worker(self):
+        launch = Mock()
+        control = self._control(process_factory=launch)
+        control._qwen_ready = lambda: False
+        with self.assertRaisesRegex(RuntimeError, "does not list the configured Qwen model"):
             control.start()
         launch.assert_not_called()
         self.assertEqual(control.status()["state"], "ERROR")
@@ -137,6 +147,22 @@ class DashboardControlTests(unittest.TestCase):
         self.assertTrue(control.status()["active"])
         control.shutdown()
         self.assertEqual(control.status()["state"], "STOPPED")
+
+    def test_repeated_activation_and_shutdown_releases_reader_threads(self):
+        control = self._control()
+        readers = []
+        for _ in range(10):
+            control.start()
+            readers.extend(control._reader_threads)
+            for _ in range(100):
+                if control.status()["state"] == "LISTENING":
+                    break
+                time.sleep(0.005)
+            self.assertEqual(control.status()["state"], "LISTENING")
+            self.assertEqual(control.shutdown()["state"], "STOPPED")
+        for thread in readers:
+            thread.join(timeout=1)
+        self.assertFalse([thread.name for thread in readers if thread.is_alive()])
 
     def test_duplicate_activation_is_refused(self):
         factory = Mock(side_effect=_FakeProcess)

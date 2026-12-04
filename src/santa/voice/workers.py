@@ -250,18 +250,24 @@ class SequentialStageRunner:
     play_audio: bool = True
     service_unavailable_wav: Path | None = None
     _playback_cancelled: threading.Event = dataclass_field(default_factory=threading.Event, repr=False)
+    _stage_cancelled: threading.Event = dataclass_field(default_factory=threading.Event, repr=False)
     _active_process: Any | None = None
     _active_stage: str | None = None
     _active_lock: Any = dataclass_field(default_factory=threading.RLock, repr=False)
+
+    def cancel_current_stage(self) -> None:
+        """Stop an active isolated worker promptly after reset or shutdown."""
+        self._stage_cancelled.set()
+        with self._active_lock:
+            process = self._active_process
+        if process is not None and process.is_alive():
+            process.terminate()
 
     def cancel_playback(self) -> None:
         self._playback_cancelled.set()
         if self._hybrid_tts is not None:
             self._hybrid_tts.cancel()
-        with self._active_lock:
-            process = self._active_process if self._active_stage == "speak" else None
-        if process is not None and process.is_alive():
-            process.terminate()
+        self.cancel_current_stage()
 
     def _run(self, stage: str, payload: dict[str, Any],
              on_event: Callable[[str], None] | None = None,
@@ -277,6 +283,7 @@ class SequentialStageRunner:
         output = context.Queue(maxsize=4)
         process = context.Process(target=_worker_entry, args=(output, stage, payload), daemon=True)
         parent_started = time.perf_counter()
+        self._stage_cancelled.clear()
         process.start()
         with self._active_lock:
             self._active_process, self._active_stage = process, stage
@@ -287,6 +294,10 @@ class SequentialStageRunner:
         try:
             result_deadline: float | None = None
             while not finished:
+                if self._stage_cancelled.is_set():
+                    process.terminate()
+                    process.join(timeout=5)
+                    return {"control": "cancelled"}
                 if stage == "speak" and self._playback_cancelled.is_set():
                     process.terminate()
                     process.join(timeout=5)
@@ -368,6 +379,8 @@ class SequentialStageRunner:
         from types import SimpleNamespace
 
         result = self._run("transcribe", {"audio": audio, "language": self.language})
+        if result.get("control") == "cancelled":
+            return SimpleNamespace(text="", rejected_reason="cancelled")
         return SimpleNamespace(**result)
 
     def speak(self, text: str, on_speaking: Callable[[], None]) -> dict[str, Any]:

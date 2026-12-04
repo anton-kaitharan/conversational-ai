@@ -282,10 +282,15 @@ class VoiceConversationPipeline:
             self._cancel_output()
 
     def _cancel_output(self) -> None:
-        owner = getattr(self._speak, "__self__", None)
-        cancel = getattr(owner, "cancel_playback", None)
+        output_owner = getattr(self._speak, "__self__", None)
+        cancel = getattr(output_owner, "cancel_playback", None)
         if cancel:
             cancel()
+        transcribe_owner = getattr(self._transcribe, "__self__", None)
+        if transcribe_owner is not output_owner:
+            cancel_stage = getattr(transcribe_owner, "cancel_current_stage", None)
+            if cancel_stage:
+                cancel_stage()
         if self.state in {ConversationState.THINKING, ConversationState.SYNTHESIZING,
                           ConversationState.SPEAKING}:
             try:

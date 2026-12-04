@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from collections import deque
 from pathlib import Path
 from typing import Any
@@ -199,6 +200,21 @@ class SantaControl:
             return {}, "Santa runtime safety floor is 2.5 GiB free RAM; current free RAM is below it.", False
         return {"ram": ram, "gpu": gpu, "mode": "performance" if performance else "sequential"}, None, performance
 
+    def _qwen_ready(self) -> bool:
+        """Check the configured model through Ollama's local metadata endpoint only."""
+        from santa.dialogue.engine import LLMConfig
+
+        config = LLMConfig.from_environment()
+        request = urllib.request.Request(f"{config.endpoint}/api/tags", method="GET")
+        with urllib.request.urlopen(request, timeout=1.5) as response:
+            payload = json.loads(response.read(1_000_000))
+        names = [item.get("name", "") for item in payload.get("models", []) if isinstance(item, dict)]
+        return config.model in names or any(
+            name.split(":", 1)[0] == config.model.split(":", 1)[0]
+            and (":" not in config.model or name.endswith(config.model.split(":", 1)[1]))
+            for name in names
+        )
+
     def start(self) -> dict[str, Any]:
         with self._lock:
             if self._proc is not None and self._proc.poll() is None:
@@ -221,6 +237,15 @@ class SantaControl:
                     raise RuntimeError(f"Audio device preflight failed; refresh devices before activation ({type(exc).__name__}).") from None
             preflight, reason, performance = self._preflight(config["execution_mode"])
             if reason:
+                self._state, self._error = "ERROR", reason
+                self._event("activation_rejected", reason=reason)
+                raise RuntimeError(reason)
+            try:
+                qwen_ready = self._qwen_ready()
+            except Exception:
+                qwen_ready = False
+            if not qwen_ready:
+                reason = "Local Ollama does not list the configured Qwen model; start Ollama or verify the local model before activation."
                 self._state, self._error = "ERROR", reason
                 self._event("activation_rejected", reason=reason)
                 raise RuntimeError(reason)
@@ -451,6 +476,10 @@ class SantaControl:
             ollama = result.stdout.strip()
         except (OSError, subprocess.SubprocessError):
             ollama = "Ollama status unavailable"
+        try:
+            qwen_available = self._qwen_ready()
+        except Exception:
+            qwen_available = False
         free_vram = gpu.get("total_mib", 0) - gpu.get("used_mib", 0) if gpu.get("available") else None
         sequential_reason = (None if ram and ram.available_gib >= SEQUENTIAL_QWEN_MIN_RAM_GIB else
                              f"Sequential Qwen requires {SEQUENTIAL_QWEN_MIN_RAM_GIB:.1f} GiB free RAM.")
@@ -462,6 +491,7 @@ class SantaControl:
         return {"ram": ({"available_gib": round(ram.available_gib, 2), "total_gib": round(ram.total_gib, 2),
                           "runtime_floor_gib": 2.5} if ram else None),
                 "cpu_percent": self._sample_cpu(), "gpu": gpu, "ollama_residency": ollama,
+                "qwen_model_available": qwen_available,
                 "dashboard_process_working_set_mib": _working_set_mib(),
                 "storage": storage,
                 "preflight": {"sequential_ok": sequential_reason is None, "sequential_reason": sequential_reason,
