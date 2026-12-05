@@ -102,13 +102,19 @@ async function refreshBudget() {
   try {
     const b = await api("/api/budget");
     if (b.error) throw new Error(b.error);
-    $("budget-state").textContent = b.exhausted ? "Test allowance exhausted" : "Test allowance available";
-    $("budget-note").textContent = `${b.source} · remote speech may be blocked when exhausted.`;
+    const current = b.current || {};
+    const historical = b.historical || {};
+    const currentLabel = current.status === "active" ? "Additional allowance active"
+      : current.status === "exhausted" ? "Latest additional allowance exhausted"
+      : "Historical allowance exhausted · no additional allowance approved";
+    $("budget-state").textContent = b.exhausted ? currentLabel : "Application test allowance available";
+    $("budget-note").textContent = `${b.source} · separate from provider account quota; no automatic renewal.`;
     $("budget-requests").textContent = `${b.requests_consumed} / ${b.authorized_requests}`;
     $("budget-characters").textContent = `${b.characters_consumed} / ${b.authorized_characters}`;
     $("request-bar").style.width = `${pct(b.requests_consumed,b.authorized_requests)}%`;
     $("character-bar").style.width = `${pct(b.characters_consumed,b.authorized_characters)}%`;
-    $("budget-remaining").textContent = `${b.remaining_requests} requests · ${b.remaining_characters} characters`;
+    $("budget-remaining").textContent = b.exhausted ? "None" : `${b.remaining_requests} requests · ${b.remaining_characters} characters`;
+    $("budget-current").textContent = `Historical ${historical.consumed_requests ?? "?"}/${historical.authorized_requests ?? "?"} requests, ${historical.consumed_characters ?? "?"}/${historical.authorized_characters ?? "?"} chars · Current ${current.status || "unknown"}: ${current.consumed_requests ?? 0}/${current.authorized_requests ?? 0} requests, ${current.consumed_characters ?? 0}/${current.authorized_characters ?? 0} chars`;
   } catch (e) { $("budget-state").textContent = "Remote TTS blocked"; $("budget-note").textContent = e.message; }
 }
 function populate(select, list, current, label) {

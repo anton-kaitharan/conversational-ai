@@ -163,13 +163,22 @@ def collect_checks() -> list[dict[str, str]]:
             checks.append(_check(f"Storage {drive[0]}:", "NOT-TESTED", "Drive is unavailable"))
 
     try:
-        from santa.tts.request_budget import MAX_CHARACTERS, MAX_REQUESTS, read_budget
-        ledger = read_budget()
-        exhausted = (ledger["attempted_requests"] >= MAX_REQUESTS or
-                     ledger["attempted_characters"] >= MAX_CHARACTERS)
-        checks.append(_check("ElevenLabs application allowance", "WARNING" if exhausted else "PASS",
-                             f"{ledger['attempted_requests']}/{MAX_REQUESTS} requests, "
-                             f"{ledger['attempted_characters']}/{MAX_CHARACTERS} characters; read-only"))
+        from santa.tts.request_budget import allowance_status
+        allowance = allowance_status()
+        historical = allowance["historical"]
+        current = allowance["current"]
+        exhausted = allowance["exhausted"]
+        checks.append(_check(
+            "ElevenLabs application allowance", "WARNING" if exhausted else "PASS",
+            f"Historical {historical['consumed_requests']}/{historical['authorized_requests']} requests, "
+            f"{historical['consumed_characters']}/{historical['authorized_characters']} chars; "
+            f"additional allowance {current['status']} "
+            f"({current['consumed_requests']}/{current['authorized_requests']} requests, "
+            f"{current['consumed_characters']}/{current['authorized_characters']} chars); "
+            f"combined {allowance['requests_consumed']}/{allowance['authorized_requests']} requests, "
+            f"{allowance['characters_consumed']}/{allowance['authorized_characters']} chars; "
+            "application-only, separate from provider quota, read-only",
+        ))
     except Exception:
         checks.append(_check("ElevenLabs application allowance", "BLOCKED",
                              "Ledger unavailable or invalid; remote requests must remain blocked"))

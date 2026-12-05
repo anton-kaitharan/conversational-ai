@@ -614,3 +614,57 @@ uv run --no-sync python scripts/santa_voice.py --list-devices
 Actual Qwen persona quality, full-stack latency, microphone speech pickup, Bluetooth/wireless playback latency, disconnect recovery, and acoustic echo suppression remain operator validation tasks. The warm **2–4 second** response target has not been achieved or verified here.
 
 Automated regression verification: **120 tests pass**. Fresh-interpreter import checks verified dashboard startup does not import Torch, Kokoro, Faster Whisper, Silero VAD, ONNX Runtime, or NumPy. The browser smoke check confirmed actual device enumeration, live RAM/VRAM/storage, empty Ollama residency, and the exhausted application allowance. The dashboard began STOPPED; the explicit resource-gated activation probe then showed ERROR with no active session. Physical microphone/speaker tests and active AI conversations remain operator actions and have not been claimed as verified here.
+
+## Phase 8.2 — Preparing live conversation testing
+
+Live validation is operator-led; this phase does not activate Santa, send ElevenLabs synthesis requests, record test audio, or change Windows settings. Because the previous ElevenLabs key was exposed in earlier tool output, the operator must revoke it and replace it manually. Configuration checks report only whether required values are present; never use commands that display `.env` contents.
+
+The application keeps the historical ElevenLabs test ledger append-only: **5/5 requests and 333/500 characters consumed**. A separate persistent ledger supports later, explicitly authorized bounded allowances. No additional allowance is active by default. Each synthesis attempt reserves one request and its input characters atomically before the request; failed requests remain consumed. Corrupt or locked ledgers block remote synthesis. Allowances do not renew automatically and do not enable provider overage. Dashboard/release status distinguishes the application test allowance from the actual ElevenLabs account quota.
+
+Only after the operator approves numeric limits and confirms the replacement key and disabled overage setting, the allowance can be activated with this interactive command (replace the example limits with the approved values):
+
+```powershell
+uv run --no-sync python scripts/authorize_elevenlabs_allowance.py --requests 1 --characters 50
+```
+
+The script requires typing the exact limits into its confirmation prompt. Do not run it until those limits are explicitly approved. This action creates an append-only record under `.cache`; it does not call ElevenLabs. No live synthesis was performed during Phase 8.2 implementation.
+
+### Operator test modes
+
+Restart the dashboard by stopping its existing terminal with `Ctrl+C` (do not force-close a process), then start it from the project root:
+
+```powershell
+uv run --no-sync python scripts/santa_dashboard.py
+```
+
+In another PowerShell window, run the read-only release preflight:
+
+```powershell
+uv run --no-sync python scripts/validate_release.py
+```
+
+Resolve every `BLOCKED` result. Sequential Qwen needs at least **3.5 GiB** available RAM; the runtime floor is **2.5 GiB**. Performance needs **6.5 GiB** and **2,560 MiB** free VRAM. Do not bypass a failed gate. In the dashboard refresh devices, explicitly select the intended microphone and speaker, run the microphone pickup test while speaking, check the level meter, then play the cached WAV. Device enumeration is not physical verification.
+
+**A. Local recognition/Qwen with mock TTS** (no ElevenLabs requests, no spoken generated output):
+
+```powershell
+uv run --no-sync python scripts/santa_voice.py --input-device 2 --output-device 4 --language en --execution-mode auto --tts-provider elevenlabs --mock-tts
+```
+
+**B. Fully local conversation with Kokoro** (no remote TTS; requires the normal local model and resource preflights):
+
+```powershell
+uv run --no-sync python scripts/santa_voice.py --input-device 2 --output-device 4 --language en --execution-mode auto --tts-provider kokoro
+```
+
+**C. Local recognition/Qwen with exclusive ElevenLabs speech** (requires a manually rotated key and a separately approved, active additive allowance; no fallback to Kokoro):
+
+```powershell
+uv run --no-sync python scripts/santa_voice.py --input-device 2 --output-device 4 --language en --execution-mode auto --tts-provider elevenlabs
+```
+
+Use `Ctrl+C` to stop gracefully. For each mode, record actual speech-end-to-audio-handoff latency, provider, resource readings, and whether sound was physically heard in a separate operator log. Do not treat mock results as spoken-output verification. Test ten exchanges, follow-up memory, reset/isolation, background noise, room echo, and stopping during listening/playback. No microphone test, speaker test, model inference, or physical acoustic behavior is claimed verified by the automated suite.
+
+The diagnostic and dashboard API never return credential values. The dashboard displays historical and active additional application allowances only; it does not report ElevenLabs account quota. Existing RAM/GPU safeguards remain unchanged.
+
+Phase 8.2 checks: **146 automated tests passed**, including the 139-test baseline; `uv lock --check`, compileall, diff whitespace check, and authorization CLI help passed. The final read-only release diagnostic reported **2.78 GiB available of 11.86 GiB** (other recent samples ranged from 2.27–2.54 GiB), below the 3.5 GiB sequential Qwen gate; GTX 1650 was 0/4,096 MiB used. It found the valid Faster Whisper cache on E:, 20 enumerated input/output endpoints, Ollama/Qwen metadata available, C: 55.26 GiB free and E: 72.38 GiB free. `.env` was present, ignored and untracked; required configuration was populated, with no values printed. It reported the historical allowance **5/5, 333/500**, and no authorized additional allowance. Dashboard was responding in `ERROR` from its prior blocked activation. No model inference, live API request, microphone pickup, or speaker playback was performed; release readiness remains **blocked by RAM** and pending operator audio tests.

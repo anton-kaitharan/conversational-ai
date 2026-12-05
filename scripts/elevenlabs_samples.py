@@ -14,8 +14,10 @@ from santa.dialogue.resources import memory_status  # noqa: E402
 from santa.tts.elevenlabs import ElevenLabsError, ElevenLabsTTSEngine  # noqa: E402
 from santa.tts.request_budget import (  # noqa: E402
     MAX_CHARACTERS, MAX_REQUESTS, TTSBudgetError, budget_path as _budget_path,
+    additional_allowance_path as _additional_allowance_path,
+    allowance_status as _allowance_status, attempted_sample_indices as _attempted_sample_indices,
     budget_snapshot as _budget_snapshot, read_budget as _read_budget,
-    reserve_request as _reserve_request,
+    remaining_budget as _remaining_budget, reserve_request as _reserve_request,
 )
 
 
@@ -82,12 +84,12 @@ def _reserve_budget(path: Path, text: str, sample_index: int) -> dict[str, objec
     return _reserve_request(text, sample_index=sample_index, path=path)
 
 
-def _remaining_samples(state: dict[str, object], single_sample: bool) -> list[tuple[int, str]]:
-    attempted = set(state["sample_indices"])
+def _remaining_samples(state: dict[str, object], single_sample: bool,
+                       path: Path | None = None) -> list[tuple[int, str]]:
+    attempted = _attempted_sample_indices(path)
     candidates = [(index, text) for index, text in enumerate(SAMPLES, 1)
                   if index not in attempted and (not single_sample or index == 1)]
-    requests_left = MAX_REQUESTS - int(state["attempted_requests"])
-    characters_left = MAX_CHARACTERS - int(state["attempted_characters"])
+    requests_left, characters_left = _remaining_budget(path)
     selected: list[tuple[int, str]] = []
     for item in candidates:
         if len(selected) >= requests_left or sum(len(text) for _, text in selected) + len(item[1]) > characters_left:
@@ -98,11 +100,17 @@ def _remaining_samples(state: dict[str, object], single_sample: bool) -> list[tu
     return selected
 
 
-def _print_budget(state: dict[str, object]) -> None:
-    print(f"[CUMULATIVE BUDGET] attempted={state['attempted_requests']}/{MAX_REQUESTS} requests, "
-          f"{state['attempted_characters']}/{MAX_CHARACTERS} chars; "
-          f"remaining={MAX_REQUESTS-int(state['attempted_requests'])} requests, "
-          f"{MAX_CHARACTERS-int(state['attempted_characters'])} chars")
+def _print_budget(state: dict[str, object], path: Path | None = None) -> None:
+    snapshot = _allowance_status(path)
+    historical = snapshot["historical"]
+    current = snapshot["current"]
+    print(f"[HISTORICAL ALLOWANCE] {historical['consumed_requests']}/{historical['authorized_requests']} requests, "
+          f"{historical['consumed_characters']}/{historical['authorized_characters']} chars")
+    print(f"[CURRENT ADDITIONAL] status={current['status']}; "
+          f"{current['consumed_requests']}/{current['authorized_requests']} requests, "
+          f"{current['consumed_characters']}/{current['authorized_characters']} chars")
+    print(f"[COMBINED APPLICATION] {snapshot['requests_consumed']}/{snapshot['authorized_requests']} requests, "
+          f"{snapshot['characters_consumed']}/{snapshot['authorized_characters']} chars")
 
 
 def _verify_elevenlabs(engine: ElevenLabsTTSEngine, chars: int) -> bool:
@@ -131,19 +139,20 @@ def _verify_elevenlabs(engine: ElevenLabsTTSEngine, chars: int) -> bool:
 def _run_elevenlabs(engine: ElevenLabsTTSEngine, args: argparse.Namespace) -> int:
     budget_path = _budget_path()
     state = _budget_snapshot(budget_path)
-    _print_budget(state)
-    planned = _remaining_samples(state, args.single_sample)
+    _print_budget(state, budget_path)
+    planned = _remaining_samples(state, args.single_sample, budget_path)
     planned_chars = sum(len(text) for _, text in planned)
-    if not _verify_elevenlabs(engine, planned_chars):
-        return 2
-    if args.preflight_only:
-        print(f"[BUDGET] This run may send {len(planned)} request(s), {planned_chars} chars; "
-              f"cumulative cap {MAX_REQUESTS} requests/{MAX_CHARACTERS} chars")
-        return 0
     if not planned:
         print("[STOPPED] No unused sample fits within the cumulative approved budget")
         return 2
-
+    if not _verify_elevenlabs(engine, planned_chars):
+        return 2
+    if args.preflight_only:
+        allowance = _allowance_status(budget_path)
+        print(f"[BUDGET] This run may send {len(planned)} request(s), {planned_chars} chars; "
+              f"combined approved cap {allowance['authorized_requests']} requests/"
+              f"{allowance['authorized_characters']} chars")
+        return 0
     args.out_dir.mkdir(parents=True, exist_ok=True)
     completed = 0
     for index, text in planned:
@@ -173,7 +182,7 @@ def _run_elevenlabs(engine: ElevenLabsTTSEngine, args: argparse.Namespace) -> in
         _report_sample(index, len(text), result, engine.last_first_audio_seconds,
                        engine.last_playback_seconds, wall, wav_path)
     state = _budget_snapshot(budget_path)
-    _print_budget(state)
+    _print_budget(state, budget_path)
     print(f"[THIS RUN] successful TTS requests={completed}; attempted by client={engine.request_count}; "
           f"metadata GETs={engine.metadata_request_count}")
     return 0 if completed == len(planned) else 1

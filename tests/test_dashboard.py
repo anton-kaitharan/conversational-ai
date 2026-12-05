@@ -238,12 +238,22 @@ class DashboardControlTests(unittest.TestCase):
             ledger = {"version": 1, "attempted_requests": 5, "attempted_characters": 333,
                       "sample_indices": [], "pipeline_requests": 0}
             path.write_text(json.dumps(ledger), encoding="utf-8")
-            with patch("santa.dashboard.control.budget_path", return_value=path):
-                # read_budget's default path resolves through its own module global.
-                with patch("santa.dashboard.control.read_budget", side_effect=lambda: json.loads(path.read_text())):
-                    result = SantaControl(root=PROJECT_ROOT).budget()
+            extra = Path(temp) / "additional.json"
+            with patch("santa.dashboard.control.allowance_status", return_value={
+                "historical": {"authorized_requests": 5, "consumed_requests": 5,
+                               "authorized_characters": 500, "consumed_characters": 333},
+                "current": {"status": "not_authorized", "authorized_requests": 0,
+                            "consumed_requests": 0, "authorized_characters": 0,
+                            "consumed_characters": 0},
+                "requests_consumed": 5, "characters_consumed": 333,
+                "authorized_requests": 5, "authorized_characters": 500,
+                "remaining_requests": 0, "remaining_characters": 0, "exhausted": True,
+                "source": "combined application test allowances; separate from account quota",
+            }):
+                result = SantaControl(root=PROJECT_ROOT).budget()
             self.assertEqual((result["requests_consumed"], result["characters_consumed"]), (5, 333))
-            self.assertEqual((result["remaining_requests"], result["remaining_characters"]), (0, 167))
+            self.assertEqual((result["remaining_requests"], result["remaining_characters"]), (0, 0))
+            self.assertEqual(result["current"]["status"], "not_authorized")
             self.assertTrue(result["exhausted"])
             self.assertEqual(json.loads(path.read_text()), ledger)
             self.assertEqual((MAX_REQUESTS, MAX_CHARACTERS), (5, 500))

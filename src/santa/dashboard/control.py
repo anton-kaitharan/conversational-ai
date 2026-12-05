@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from santa.dialogue.resources import memory_status
-from santa.tts.request_budget import MAX_CHARACTERS, MAX_REQUESTS, budget_path, read_budget
+from santa.tts.request_budget import allowance_status
 from santa.voice.cli import (  # lightweight CLI imports; no model is initialized
     PERFORMANCE_MIN_FREE_VRAM_MIB,
     PERFORMANCE_MIN_RAM_GIB,
@@ -446,19 +446,12 @@ class SantaControl:
 
     def budget(self) -> dict[str, Any]:
         try:
-            ledger = read_budget()
-            used_requests = int(ledger["attempted_requests"])
-            used_chars = int(ledger["attempted_characters"])
-            return {"authorized_requests": MAX_REQUESTS, "requests_consumed": used_requests,
-                    "remaining_requests": max(0, MAX_REQUESTS-used_requests),
-                    "authorized_characters": MAX_CHARACTERS, "characters_consumed": used_chars,
-                    "remaining_characters": max(0, MAX_CHARACTERS-used_chars),
-                    "exhausted": used_requests >= MAX_REQUESTS or used_chars >= MAX_CHARACTERS,
-                    "source": "application test allowance; separate from ElevenLabs account quota"}
+            return allowance_status()
         except Exception:
-            return {"authorized_requests": MAX_REQUESTS, "requests_consumed": None,
-                    "remaining_requests": None, "authorized_characters": MAX_CHARACTERS,
+            return {"authorized_requests": None, "requests_consumed": None,
+                    "remaining_requests": None, "authorized_characters": None,
                     "characters_consumed": None, "remaining_characters": None, "exhausted": True,
+                    "historical": None, "current": {"status": "invalid"},
                     "error": "Budget ledger is invalid or unavailable; remote TTS requests are blocked."}
 
     def resources(self) -> dict[str, Any]:

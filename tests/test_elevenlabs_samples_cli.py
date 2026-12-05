@@ -92,8 +92,8 @@ class StandaloneElevenLabsCLITests(unittest.TestCase):
             restored = samples_cli._budget_snapshot(path)
             self.assertEqual(restored["attempted_requests"], 2)
             self.assertEqual(restored["attempted_characters"], 78)
-            self.assertEqual(samples_cli._remaining_samples(restored, True), [])
-            self.assertEqual([index for index, _ in samples_cli._remaining_samples(restored, False)], [2, 3, 4])
+            self.assertEqual(samples_cli._remaining_samples(restored, True, path), [])
+            self.assertEqual([index for index, _ in samples_cli._remaining_samples(restored, False, path)], [2, 3, 4])
 
     def test_budget_never_reserves_past_either_limit(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -102,6 +102,21 @@ class StandaloneElevenLabsCLITests(unittest.TestCase):
                 samples_cli._reserve_budget(path, "x" * 100, index + 1)
             with self.assertRaisesRegex(RuntimeError, "exhausted"):
                 samples_cli._reserve_budget(path, "x", 5)
+
+    def test_exhausted_allowance_stops_before_provider_metadata_preflight(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "budget.json"
+            path.write_text(json.dumps({"version": 1, "attempted_requests": 5,
+                                        "attempted_characters": 333, "sample_indices": [],
+                                        "pipeline_requests": 0}), encoding="utf-8")
+            engine = Mock()
+            args = samples_cli._parser().parse_args(["--provider", "elevenlabs", "--single-sample",
+                                                      "--out-dir", temp])
+            with patch.object(samples_cli, "_budget_path", return_value=path), \
+                 patch.object(samples_cli, "_verify_elevenlabs") as verify:
+                result = samples_cli._run_elevenlabs(engine, args)
+            self.assertEqual(result, 2)
+            verify.assert_not_called()
 
     def test_corrupt_budget_fails_closed_instead_of_resetting(self):
         with tempfile.TemporaryDirectory() as temp:
