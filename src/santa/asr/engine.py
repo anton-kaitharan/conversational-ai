@@ -11,6 +11,97 @@ from pathlib import Path
 from typing import Any, Protocol
 
 
+_WHISPER_REQUIRED_FILES = ("config.json", "model.bin", "tokenizer.json", "vocabulary.txt")
+
+
+def _model_folder_name(model: str) -> str:
+    return "models--" + model.replace("/", "--")
+
+
+def _is_complete_snapshot(path: Path) -> bool:
+    try:
+        return path.is_dir() and all((path / name).is_file() and (path / name).stat().st_size > 0
+                                     for name in _WHISPER_REQUIRED_FILES)
+    except OSError:
+        return False
+
+
+def cached_model_snapshot(model: str, cache_root: Path) -> Path | None:
+    """Return a complete Faster Whisper snapshot below a Hugging Face cache root."""
+    local_model = Path(model).expanduser()
+    if local_model.is_dir() and all((local_model / name).is_file() for name in _WHISPER_REQUIRED_FILES):
+        return local_model.resolve()
+    repo = Path(cache_root).expanduser() / _model_folder_name(model)
+    snapshots = repo / "snapshots"
+    if not snapshots.is_dir():
+        return None
+    ref = repo / "refs" / "main"
+    ordered: list[Path] = []
+    try:
+        revision = ref.read_text(encoding="utf-8").strip()
+        if revision:
+            ordered.append(snapshots / revision)
+    except OSError:
+        pass
+    try:
+        ordered.extend(path for path in snapshots.iterdir() if path not in ordered and path.is_dir())
+    except OSError:
+        return None
+    return next((path.resolve() for path in ordered if _is_complete_snapshot(path)), None)
+
+
+def resolve_model_download_root(
+    model: str = "Systran/faster-whisper-base",
+    *,
+    env: dict[str, str] | None = None,
+    project_root: Path | None = None,
+    user_home: Path | None = None,
+) -> Path:
+    """Resolve existing model cache layouts and the root used by Faster Whisper download_root.
+
+    CTranslate2/Faster Whisper passes ``download_root`` as Hugging Face Hub's
+    ``cache_dir``. Its repository directory therefore lives directly under that
+    root (``models--org--name``); it is not necessarily under ``HF_HOME/hub``.
+    Search both conventional and legacy project layouts before selecting the
+    prior E: project root as the default download target.
+    """
+    values = os.environ if env is None else env
+    root = project_root or Path(__file__).resolve().parents[3]
+    home = user_home or Path.home()
+    candidates: list[Path] = []
+    for name in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "TRANSFORMERS_CACHE"):
+        value = values.get(name, "").strip()
+        if value:
+            candidates.append(Path(value).expanduser())
+    hf_home = values.get("HF_HOME", "").strip()
+    if hf_home:
+        home_cache = Path(hf_home).expanduser()
+        candidates.extend((home_cache / "hub", home_cache))
+    project_cache = root / ".models" / "huggingface"
+    candidates.extend((project_cache, project_cache / "hub"))
+    candidates.append(home / ".cache" / "huggingface" / "hub")
+
+    seen: set[str] = set()
+    unique: list[Path] = []
+    for candidate in candidates:
+        identity = os.path.normcase(str(candidate.resolve(strict=False)))
+        if identity not in seen:
+            seen.add(identity)
+            unique.append(candidate)
+    for candidate in unique:
+        if cached_model_snapshot(model, candidate) is not None:
+            return candidate.resolve()
+
+    for name in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
+        value = values.get(name, "").strip()
+        if value:
+            return Path(value).expanduser()
+    if hf_home:
+        # Preserve the project’s historical HF_HOME-as-download_root behavior.
+        return Path(hf_home).expanduser()
+    return project_cache.resolve()
+
+
 class STTError(RuntimeError):
     """Speech recognition failed or its local model is unavailable."""
 
@@ -85,10 +176,9 @@ class FasterWhisperConfig:
 
     @classmethod
     def from_environment(cls) -> "FasterWhisperConfig":
-        cache = os.environ.get("HF_HOME")
-        project_cache = Path(__file__).resolve().parents[3] / ".models" / "huggingface"
+        model = os.environ.get("SANTA_ASR_MODEL", "Systran/faster-whisper-base")
         return cls(
-            model=os.environ.get("SANTA_ASR_MODEL", "Systran/faster-whisper-base"),
+            model=model,
             device=os.environ.get("SANTA_ASR_DEVICE", "cpu"),
             compute_type=os.environ.get("SANTA_ASR_COMPUTE_TYPE", "int8"),
             cpu_threads=int(os.environ.get("SANTA_ASR_CPU_THREADS", "4")),
@@ -100,7 +190,7 @@ class FasterWhisperConfig:
             initial_prompt=os.environ.get("SANTA_ASR_INITIAL_PROMPT", "").strip() or None,
             reject_empty_transcript=os.environ.get("SANTA_ASR_REJECT_EMPTY", "1").strip().lower()
             not in {"0", "false", "no", "off"},
-            cache_dir=Path(cache).expanduser() if cache else project_cache,
+            cache_dir=resolve_model_download_root(model),
         )
 
 

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import sys
 import unittest
+import os
 from collections import deque
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -15,7 +17,8 @@ sys.path.insert(0, str(ROOT / "src"))
 import numpy as np  # noqa: E402
 
 from santa.audio.capture import AudioCaptureError, MicrophoneCapture, resample_mono  # noqa: E402
-from santa.asr.engine import FasterWhisperConfig, FasterWhisperEngine, STTError  # noqa: E402
+from santa.asr.engine import (FasterWhisperConfig, FasterWhisperEngine, STTError,
+                              cached_model_snapshot, resolve_model_download_root)  # noqa: E402
 from santa.asr.cli import _QueuedUtterance, _pop_fresh  # noqa: E402
 from santa.asr.cli import _QueuedUtterance, _pop_fresh  # noqa: E402
 from santa.vad.segmenter import UtteranceSegmenter  # noqa: E402
@@ -48,6 +51,67 @@ class FakeWhisper:
 
 
 class AudioTests(unittest.TestCase):
+    def _write_model_snapshot(self, root: Path) -> Path:
+        snapshot = root / "models--Systran--faster-whisper-base" / "snapshots" / "rev-1"
+        snapshot.mkdir(parents=True)
+        for name in ("config.json", "model.bin", "tokenizer.json", "vocabulary.txt"):
+            (snapshot / name).write_bytes(b"model asset")
+        refs = snapshot.parent.parent / "refs"
+        refs.mkdir()
+        (refs / "main").write_text("rev-1", encoding="utf-8")
+        return snapshot
+
+    def test_cache_resolver_recognizes_faster_whisper_download_root_layout(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary) / "E" / "hf-cache"
+            snapshot = self._write_model_snapshot(root)
+            resolved = resolve_model_download_root(
+                env={"HF_HOME": str(root)}, project_root=Path(temporary) / "project",
+                user_home=Path(temporary) / "user"
+            )
+            self.assertEqual(resolved, root)
+            self.assertEqual(cached_model_snapshot("Systran/faster-whisper-base", resolved), snapshot)
+
+    def test_cache_resolver_honors_hf_hub_cache_and_legacy_alias(self) -> None:
+        for variable in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
+            with self.subTest(variable=variable), TemporaryDirectory() as temporary:
+                root = Path(temporary) / "hub-cache"
+                self._write_model_snapshot(root)
+                self.assertEqual(
+                    resolve_model_download_root("Systran/faster-whisper-base", env={variable: str(root)},
+                                                project_root=Path(temporary) / "project"),
+                    root,
+                )
+
+    def test_environment_config_passes_the_resolved_root_to_faster_whisper_download_root(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary) / "configured-cache"
+            self._write_model_snapshot(root)
+            with patch.dict(os.environ, {"HF_HUB_CACHE": str(root),
+                                         "SANTA_ASR_MODEL": "Systran/faster-whisper-base"}, clear=False):
+                config = FasterWhisperConfig.from_environment()
+            captured = {}
+
+            def factory(_model, **kwargs):
+                captured.update(kwargs)
+                return FakeWhisper()
+
+            FasterWhisperEngine(config, model_factory=factory).load()
+            self.assertEqual(Path(captured["download_root"]), root)
+
+    def test_project_cache_is_preferred_over_windows_user_cache_when_both_exist(self) -> None:
+        with TemporaryDirectory() as temporary:
+            project = Path(temporary) / "project"
+            project_cache = project / ".models" / "huggingface"
+            user_cache = Path(temporary) / "user" / ".cache" / "huggingface" / "hub"
+            self._write_model_snapshot(project_cache)
+            self._write_model_snapshot(user_cache)
+            resolved = resolve_model_download_root(
+                "Systran/faster-whisper-base", env={}, project_root=project,
+                user_home=Path(temporary) / "user",
+            )
+            self.assertEqual(resolved, project_cache)
+
     def test_resampling_changes_length_and_preserves_float32(self) -> None:
         source = np.linspace(-1, 1, 4800, dtype=np.float32)
         converted = resample_mono(source, 48_000)

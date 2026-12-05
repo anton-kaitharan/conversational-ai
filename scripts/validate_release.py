@@ -83,6 +83,7 @@ def collect_checks() -> list[dict[str, str]]:
 
     try:
         from santa.dialogue.resources import memory_status
+        from santa.asr.engine import cached_model_snapshot, resolve_model_download_root
         from santa.voice.cli import (PERFORMANCE_MIN_FREE_VRAM_MIB,
                                      PERFORMANCE_MIN_RAM_GIB,
                                      SEQUENTIAL_QWEN_MIN_RAM_GIB)
@@ -106,14 +107,17 @@ def collect_checks() -> list[dict[str, str]]:
     except Exception as exc:
         checks.append(_check("Resources", "WARNING", f"Read-only resource check failed ({type(exc).__name__})"))
 
-    cache = Path(os.environ.get("HF_HOME", file_values.get("HF_HOME", ROOT / ".models" / "huggingface")))
-    whisper = (cache / "hub" / "models--Systran--faster-whisper-base").is_dir()
-    kokoro = (cache / "hub" / "models--hexgrad--Kokoro-82M").is_dir()
-    cache_status = "PASS" if whisper else "BLOCKED"
-    checks.append(_check("Model cache", cache_status if kokoro else
-                         ("BLOCKED" if cache_status == "BLOCKED" else "WARNING"),
-                         f"HF cache {cache}: Whisper Base {'present' if whisper else 'missing'}, "
-                         f"Kokoro {'present' if kokoro else 'missing'}; files inspected only"))
+    cache_env = {**file_values, **os.environ}
+    asr_model = cache_env.get("SANTA_ASR_MODEL", "Systran/faster-whisper-base")
+    cache = resolve_model_download_root(asr_model, env=cache_env, project_root=ROOT)
+    whisper_snapshot = cached_model_snapshot(asr_model, cache)
+    kokoro_roots = (cache / "hub", cache)
+    kokoro = any((candidate / "models--hexgrad--Kokoro-82M").is_dir() for candidate in kokoro_roots)
+    cache_status = "PASS" if whisper_snapshot else "BLOCKED"
+    checks.append(_check("Model cache", cache_status,
+                         f"Faster Whisper download_root: {cache}; valid Base snapshot: "
+                         f"{whisper_snapshot if whisper_snapshot else 'not found'}; "
+                         f"Kokoro {'present' if kokoro else 'missing (optional)'}; files inspected only"))
 
     required_distributions = ("faster-whisper", "silero-vad", "onnxruntime", "kokoro",
                               "sounddevice", "soundfile")
