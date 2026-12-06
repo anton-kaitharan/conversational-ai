@@ -120,7 +120,8 @@ class SantaControl:
             "inactivity_timeout_seconds": 300,
             "input_gain": 1.0, "vad_threshold": 0.5, "vad_silence_ms": 600,
             "vad_min_speech_ms": 250, "vad_max_utterance_ms": 15000,
-            "minimum_audio_rms": 0.002, "playback_tail_seconds": 0.8,
+            # The laptop Realtek mic measured 0.0015 RMS in the dashboard test.
+            "minimum_audio_rms": 0.001, "playback_tail_seconds": 0.8,
             "welcome_message": False,
         }
         self._events: deque[dict[str, Any]] = deque(maxlen=100)
@@ -278,7 +279,7 @@ class SantaControl:
             env["SANTA_VAD_SILENCE_MS"] = str(config["vad_silence_ms"])
             env["SANTA_VAD_MIN_SPEECH_MS"] = str(config["vad_min_speech_ms"])
             env["SANTA_VAD_MAX_UTTERANCE_MS"] = str(config["vad_max_utterance_ms"])
-            env["SANTA_ASR_MIN_AUDIO_RMS"] = str(config["minimum_audio_rms"])
+            env["SANTA_ASR_MIN_RMS"] = str(config["minimum_audio_rms"])
             env["SANTA_AUDIO_PLAYBACK_TAIL_SECONDS"] = str(config["playback_tail_seconds"])
             if config["welcome_message"]:
                 env.setdefault("SANTA_WELCOME_WAV", str(self.root / ".cache" / "acknowledgements" / "welcome.wav"))
@@ -372,6 +373,7 @@ class SantaControl:
             self._state = "LISTENING"
         elif kind == "transcript":
             self._visitor = _safe_text(event.get("text"), 2_000)
+            self._error = ""
         elif kind == "response":
             self._response = _safe_text(event.get("text"), 4_000)
         elif kind == "turn":
@@ -395,6 +397,16 @@ class SantaControl:
             } if isinstance(raw_metrics, dict) else {}
         elif kind == "error":
             self._error = _sanitize_error(str(event.get("message", "Santa recovered from a voice-stage error.")))
+        elif kind == "audio_rejected":
+            reason = str(event.get("reason", ""))
+            if reason.startswith("audio RMS"):
+                self._error = "Speech was heard but its level was too low for transcription. Raise microphone gain or lower the minimum audio RMS setting."
+            elif reason == "empty transcript":
+                self._error = "Speech was heard, but Faster Whisper returned no words. Try a shorter sentence and speak toward the selected microphone."
+            elif "repetitive transcript" in reason:
+                self._error = "Speech was discarded as repetitive background audio. Reduce background noise or speak closer to the microphone."
+            else:
+                self._error = "Speech was heard but rejected by speech recognition. Try speaking clearly toward the selected microphone."
         elif kind == "reset":
             self._visitor, self._response, self._turns = "", "", 0
         stored = self._event(kind or "worker_event", **{k: v for k, v in event.items() if k != "type"})

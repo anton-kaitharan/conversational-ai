@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from santa.voice.pipeline import VoiceConversationPipeline, VoicePipelineError  # noqa: E402
 from santa.voice.acknowledgements import AcknowledgementPlayer  # noqa: E402
 from santa.voice.state import ConversationState, ConversationStateMachine, InvalidStateTransition  # noqa: E402
+from santa.voice import workers  # noqa: E402
 from santa.voice.workers import SequentialStageRunner, StageWorkerError  # noqa: E402
 
 
@@ -103,10 +104,13 @@ class PipelineTests(unittest.TestCase):
 
     def test_weak_transcript_returns_to_listening_without_llm_or_tts(self) -> None:
         self.pipeline._transcribe.return_value = Transcript(text="", rejected_reason="weak audio")
+        rejected = []
+        self.pipeline._on_rejection = rejected.append
         self.assertIsNone(self.pipeline.accept_utterance("quiet", [0.0]))
         self.pipeline._generate.assert_not_called()
         self.assertEqual(self.played, [])
         self.assertEqual(self.pipeline.state, ConversationState.LISTENING)
+        self.assertEqual(rejected, ["weak audio"])
 
     def test_acknowledgement_starts_only_for_accepted_speech_and_finishes_before_response(self) -> None:
         order = []
@@ -245,6 +249,42 @@ class AcknowledgementTests(unittest.TestCase):
 
 
 class WorkerSafetyTests(unittest.TestCase):
+    def test_isolated_listener_signals_input_ready_after_opening_capture(self):
+        import numpy as np
+        from santa.vad.segmenter import SpeechUtterance
+
+        messages = []
+
+        class Output:
+            def put(self, message):
+                messages.append(message)
+
+        class Capture:
+            dropped_blocks = 0
+            def __init__(self, *, device, gain): pass
+            def __enter__(self): return self
+            def __exit__(self, *_args): pass
+            def read(self, timeout=0.25): return np.ones(1024, dtype=np.float32) * 0.01
+
+        class Segmenter:
+            speech_start_count = 0
+            def __init__(self, *_args, **_kwargs): pass
+            def process(self, block):
+                self.speech_start_count += 1
+                return [SpeechUtterance(np.asarray(block), 1.0, 2.0, 0.6)]
+
+        with unittest.mock.patch("santa.audio.capture.MicrophoneCapture", Capture), \
+             unittest.mock.patch("santa.vad.segmenter.SileroOnnxModel", return_value=object()), \
+             unittest.mock.patch("santa.vad.segmenter.UtteranceSegmenter", Segmenter), \
+             unittest.mock.patch("santa.voice.workers._available_gib", return_value=4.0), \
+             unittest.mock.patch("santa.voice.workers._process_working_set", return_value=(None, 1024)):
+            result = workers._listen_worker(Output(), {"input_device": 2})
+
+        self.assertEqual(messages[0]["value"], "input_ready")
+        self.assertEqual(messages[1]["value"], "audio_level")
+        self.assertEqual(messages[2]["value"], "speech_detected")
+        self.assertEqual(result["dropped_blocks"], 0)
+
     def test_preflight_refuses_to_start_stage_below_required_ram(self) -> None:
         runner = SequentialStageRunner()
         with unittest.mock.patch("santa.voice.workers._available_gib", return_value=3.9):

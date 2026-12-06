@@ -133,6 +133,7 @@ def _listen_worker(output: Any, payload: dict[str, Any]) -> dict[str, Any]:
     if wav:
         import soundfile as sf
 
+        output.put({"kind": "event", "value": "input_ready"})
         samples, rate = sf.read(str(wav), dtype="float32", always_2d=True)
         mono = samples.mean(axis=1, dtype=np.float32)
         data = resample_mono(mono, int(rate), 16_000)
@@ -147,6 +148,7 @@ def _listen_worker(output: Any, payload: dict[str, Any]) -> dict[str, Any]:
 
     with MicrophoneCapture(device=payload.get("input_device"),
                            gain=float(payload.get("input_gain", 1.0))) as capture:
+        output.put({"kind": "event", "value": "input_ready"})
         while True:
             try:
                 block = capture.read(timeout=0.25)

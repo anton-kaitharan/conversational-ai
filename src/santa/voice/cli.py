@@ -384,17 +384,37 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         return speak_mock_stream(output_device=_device(args.output_device), on_audio_handoff=on_submit)
 
+    readiness = {"sent": False}
+
+    def state_changed(state: ConversationState) -> None:
+        # Keep the dashboard in INITIALIZING until the selected input is actually open.
+        if state == ConversationState.LISTENING and not readiness["sent"]:
+            return
+        _state_printer(state)
+        _emit_control_event(args.control_events, "state", state=state.value)
+
+    def listening_event(event: str) -> None:
+        if event == "input_ready" and not readiness["sent"]:
+            readiness["sent"] = True
+            print("[READY] Microphone is open. Speak naturally; Ctrl+C stops.", flush=True)
+            _emit_control_event(args.control_events, "ready", provider=args.tts_provider)
+        elif event == "speech_detected" and pipeline.state == ConversationState.LISTENING:
+            pipeline.machine.transition(ConversationState.SPEECH_DETECTED)
+
     pipeline = VoiceConversationPipeline(
         conversation,
         transcribe=runner.transcribe,
         generate=lambda text: _generate(conversation, text),
         speak=mock_speak if args.mock_tts else runner.speak,
         playback_tail_seconds=args.playback_tail,
-        on_state=lambda state: (_state_printer(state),
-                                _emit_control_event(args.control_events, "state", state=state.value)),
+        on_state=state_changed,
         on_transcript=lambda text: (print(f"[VISITOR]: {text}"),
                                     _emit_control_event(args.control_events, "transcript", text=text)),
         on_response=lambda text: _emit_control_event(args.control_events, "response", text=text),
+        on_rejection=lambda reason: (
+            print(f"[AUDIO REJECTED]: {reason}"),
+            _emit_control_event(args.control_events, "audio_rejected", reason=reason),
+        ),
         start_acknowledgement=(acknowledgement_player.start_for_valid_turn
                                if acknowledgement_player else None),
     )
@@ -414,8 +434,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     utterance_number = 0
     if args.mock_tts:
         print("[MOCK TTS] Streaming silent PCM to the output device; no ElevenLabs request or TTS model is used.")
-    print("[READY] Offline-first half-duplex conversation. Audio is held in memory only; Ctrl+C stops.")
-    _emit_control_event(args.control_events, "ready", provider=args.tts_provider)
 
     try:
         while pipeline.state != ConversationState.STOPPED:
@@ -443,13 +461,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         return "reset"
                     return "quit"
 
-                detected = lambda event: (
-                    pipeline.machine.transition(ConversationState.SPEECH_DETECTED)
-                    if event == "speech_detected" and pipeline.state == ConversationState.LISTENING
-                    else None
-                )
                 listening = runner.listen_once(
-                    wav=args.wav, on_event=detected,
+                    wav=args.wav, on_event=listening_event,
                     on_poll=None if args.wav else poll_commands,
                     on_level=lambda rms, peak: _emit_control_event(
                         args.control_events, "audio_level", rms=rms, peak=peak

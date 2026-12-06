@@ -180,13 +180,20 @@ class DashboardControlTests(unittest.TestCase):
             captured["env"] = kwargs["env"]
             return _FakeProcess(command, **kwargs)
         control = self._control(process_factory=factory)
-        control.set_config({"mock_tts": True})
+        control.set_config({"mock_tts": True, "minimum_audio_rms": 0.001})
         control.start()
         self.assertIn("--mock-tts", captured["command"])
         self.assertIn("--tts-provider", captured["command"])
         self.assertIn("elevenlabs", captured["command"])
         self.assertEqual(captured["env"]["HF_HUB_OFFLINE"], "1")
+        self.assertEqual(captured["env"]["SANTA_ASR_MIN_RMS"], "0.001")
+        self.assertNotIn("SANTA_ASR_MIN_AUDIO_RMS", captured["env"])
         control.shutdown()
+
+    def test_audio_rejection_is_explained_in_operator_status(self):
+        control = SantaControl(root=PROJECT_ROOT)
+        control._apply_event({"type": "audio_rejected", "reason": "empty transcript"})
+        self.assertIn("Faster Whisper returned no words", control.status()["error"])
 
     def test_configuration_validation_and_running_lockout(self):
         control = self._control()
@@ -203,6 +210,7 @@ class DashboardControlTests(unittest.TestCase):
 
     def test_audio_and_session_settings_are_bounded(self):
         control = self._control()
+        self.assertEqual(control.public_config()["minimum_audio_rms"], 0.001)
         with self.assertRaisesRegex(ValueError, "input_gain"):
             control.set_config({"input_gain": 8})
         config = control.set_config({"input_gain": 1.5, "vad_silence_ms": 750,
