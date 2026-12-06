@@ -62,10 +62,20 @@ def _process_working_set() -> tuple[int | None, int | None]:
     return int(values.WorkingSetSize), int(values.PeakWorkingSetSize)
 
 
+def _emit_startup_event(output: Any, payload: dict[str, Any], value: str) -> None:
+    requested_at = payload.get("_worker_start_requested_at")
+    elapsed = (max(0.0, time.perf_counter() - float(requested_at))
+               if isinstance(requested_at, (int, float)) else None)
+    message = {"kind": "event", "value": value}
+    if elapsed is not None:
+        message["elapsed_seconds"] = elapsed
+    output.put(message)
+
+
 def _worker_entry(output: Any, stage: str, payload: dict[str, Any]) -> None:
     try:
         worker_started = time.perf_counter()
-        output.put({"kind": "event", "value": "worker_started"})
+        _emit_startup_event(output, payload, "worker_started")
         from santa.dialogue.resources import require_memory
 
         require_memory(STAGE_PREFLIGHT_GIB[stage])
@@ -85,16 +95,22 @@ def _worker_entry(output: Any, stage: str, payload: dict[str, Any]) -> None:
 
 
 def _listen_worker(output: Any, payload: dict[str, Any]) -> dict[str, Any]:
-    output.put({"kind": "event", "value": "vad_initializing"})
+    _emit_startup_event(output, payload, "importing_vad_dependencies")
     import numpy as np
     from santa.audio.capture import MicrophoneCapture, resample_mono
     from santa.vad.segmenter import SileroOnnxModel, UtteranceSegmenter
+    _emit_startup_event(output, payload, "vad_dependencies_imported")
 
     memory_before = _available_gib()
     started = time.perf_counter()
-    vad = SileroOnnxModel()
+    vad = SileroOnnxModel(on_stage=lambda stage: _emit_startup_event(output, payload, stage))
     vad_load = time.perf_counter() - started
-    output.put({"kind": "event", "value": "vad_ready"})
+    inference_started = time.perf_counter()
+    _emit_startup_event(output, payload, "checking_vad_inference")
+    vad.probability(np.zeros(512, dtype=np.float32))
+    vad.reset()
+    _emit_startup_event(output, payload, "speech_detection_ready")
+    vad_inference_seconds = time.perf_counter() - inference_started
     memory_after_load = _available_gib()
     _, vad_peak = _process_working_set()
     segmenter = UtteranceSegmenter(
@@ -126,6 +142,7 @@ def _listen_worker(output: Any, payload: dict[str, Any]) -> dict[str, Any]:
                 "endpoint_seconds": item.endpoint_latency_seconds,
                 "truncated": item.truncated,
                 "vad_load_seconds": vad_load,
+                "vad_warm_inference_seconds": vad_inference_seconds,
                 "available_ram_before_gib": memory_before,
                 "available_ram_after_vad_load_gib": memory_after_load,
                 "process_memory_peak_bytes": vad_peak,
@@ -149,10 +166,10 @@ def _listen_worker(output: Any, payload: dict[str, Any]) -> dict[str, Any]:
                 return result
         raise StageWorkerError("No speech was found in the supplied WAV")
 
-    output.put({"kind": "event", "value": "opening_microphone"})
+    _emit_startup_event(output, payload, "opening_microphone")
     with MicrophoneCapture(device=payload.get("input_device"),
                            gain=float(payload.get("input_gain", 1.0))) as capture:
-        output.put({"kind": "event", "value": "waiting_audio_readiness"})
+        _emit_startup_event(output, payload, "receiving_first_audio_block")
         input_ready = False
         while True:
             try:
@@ -160,7 +177,8 @@ def _listen_worker(output: Any, payload: dict[str, Any]) -> dict[str, Any]:
             except TimeoutError:
                 continue
             if not input_ready:
-                output.put({"kind": "event", "value": "input_ready"})
+                _emit_startup_event(output, payload, "first_audio_block_received")
+                _emit_startup_event(output, payload, "input_ready")
                 input_ready = True
             result = consume(block)
             if result:
@@ -273,6 +291,7 @@ class SequentialStageRunner:
     _active_process: Any | None = None
     _active_stage: str | None = None
     _active_lock: Any = dataclass_field(default_factory=threading.RLock, repr=False)
+    startup_stage_timings: dict[str, float] = dataclass_field(default_factory=dict)
 
     def cancel_current_stage(self) -> None:
         """Stop an active isolated worker promptly after reset or shutdown."""
@@ -301,10 +320,30 @@ class SequentialStageRunner:
             )
         context = mp.get_context("spawn")
         output = context.Queue(maxsize=4)
-        process = context.Process(target=_worker_entry, args=(output, stage, payload), daemon=True)
         parent_started = time.perf_counter()
+        if stage == "listen":
+            self.startup_stage_timings = {}
+            self.startup_stage_timings["creating_worker"] = 0.0
+            if on_event:
+                on_event("creating_worker")
+        payload = dict(payload)
+        payload["_worker_start_requested_at"] = parent_started
+        process = context.Process(target=_worker_entry, args=(output, stage, payload), daemon=True)
         self._stage_cancelled.clear()
-        process.start()
+        process_start_started = time.perf_counter()
+        try:
+            process.start()
+        except BaseException as exc:
+            output.close()
+            output.join_thread()
+            raise StageWorkerError(
+                f"Unable to create the {stage} worker process: {type(exc).__name__}: {exc}"
+            ) from exc
+        process_creation_seconds = time.perf_counter() - process_start_started
+        if stage == "listen":
+            self.startup_stage_timings["worker_process_creation"] = process_creation_seconds
+            if on_event:
+                on_event("worker_process_started")
         with self._active_lock:
             self._active_process, self._active_stage = process, stage
         self.minimum_available_gib = min(self.minimum_available_gib or available, available)
@@ -322,7 +361,7 @@ class SequentialStageRunner:
                     raise StageWorkerError(
                         f"Microphone/VAD initialization timed out after "
                         f"{LISTEN_INITIALIZATION_TIMEOUT_SECONDS:.0f} seconds; "
-                        "check the selected input device and audio driver"
+                        f"worker exit code {process.exitcode}; check the selected input device and audio driver"
                     )
                 if self._stage_cancelled.is_set():
                     process.terminate()
@@ -358,6 +397,10 @@ class SequentialStageRunner:
                             break
                     continue
                 if message["kind"] == "event":
+                    elapsed = message.get("elapsed_seconds")
+                    if (stage == "listen" and isinstance(elapsed, (int, float))
+                            and not isinstance(elapsed, bool) and elapsed >= 0):
+                        self.startup_stage_timings[str(message["value"])] = float(elapsed)
                     if message["value"] == "input_ready":
                         listen_ready = True
                     if message["value"] == "worker_started":
@@ -367,7 +410,10 @@ class SequentialStageRunner:
                     elif on_event:
                         on_event(str(message["value"]))
                 elif message["kind"] == "error":
-                    raise StageWorkerError(f"{stage} stage failed: {message['value']}")
+                    process.join(timeout=2)
+                    raise StageWorkerError(
+                        f"{stage} worker failed (exit code {process.exitcode}): {message['value']}"
+                    )
                 else:
                     result = message["value"]
                     if isinstance(result, dict):

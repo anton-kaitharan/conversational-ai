@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import os
 import queue
@@ -13,6 +14,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
+from ctypes import wintypes
 from typing import Sequence
 
 from santa.audio.capture import AudioCaptureError, list_input_devices
@@ -29,6 +31,23 @@ from santa.tts.request_budget import budget_path as remote_test_budget_path
 PERFORMANCE_MIN_RAM_GIB = 6.5
 PERFORMANCE_MIN_FREE_VRAM_MIB = 2560
 SEQUENTIAL_QWEN_MIN_RAM_GIB = 3.5
+STARTUP_EVENT_STAGES = {
+    "creating_worker": "creating_speech_detection_worker",
+    "worker_process_started": "worker_process_started",
+    "worker_started": "worker_bootstrap_complete",
+    "importing_vad_dependencies": "importing_vad_dependencies",
+    "vad_dependencies_imported": "vad_dependencies_imported",
+    "importing_onnxruntime": "importing_onnxruntime",
+    "onnxruntime_imported": "onnxruntime_imported",
+    "loading_cached_vad_model": "loading_cached_vad_model",
+    "initializing_onnx_session": "initializing_onnx_session",
+    "onnx_session_ready": "onnx_session_ready",
+    "checking_vad_inference": "checking_vad_inference",
+    "speech_detection_ready": "speech_detection_ready",
+    "opening_microphone": "opening_microphone",
+    "receiving_first_audio_block": "receiving_first_audio_block",
+    "first_audio_block_received": "first_audio_block_received",
+}
 
 
 @dataclass(frozen=True)
@@ -253,6 +272,48 @@ def _command_listener(commands: queue.Queue[str], stop_requested: Event) -> None
                 return
 
 
+class _ControlPipeReader:
+    """Poll the dashboard's Windows stdin pipe without a competing reader thread."""
+
+    def __init__(self, fd: int | None = None) -> None:
+        self._fd = sys.stdin.fileno() if fd is None else fd
+        self._pending = bytearray()
+        self._commands: list[str] = []
+        self._kernel = ctypes.WinDLL("kernel32.dll", use_last_error=True)
+        self._kernel.PeekNamedPipe.argtypes = (
+            wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID,
+            ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID,
+        )
+        self._kernel.PeekNamedPipe.restype = wintypes.BOOL
+
+    def read_command(self) -> str | None:
+        if self._commands:
+            return self._commands.pop(0)
+        available = wintypes.DWORD()
+        handle = wintypes.HANDLE(__import__("msvcrt").get_osfhandle(self._fd))
+        if not self._kernel.PeekNamedPipe(handle, None, 0, None, ctypes.byref(available), None):
+            # Closed dashboard stdin behaves as a graceful quit request.
+            if ctypes.get_last_error() in {6, 109, 232}:
+                return "/quit"
+            return None
+        if not available.value:
+            return None
+        try:
+            self._pending.extend(os.read(self._fd, min(int(available.value), 4096)))
+        except (OSError, BlockingIOError):
+            return None
+        self._parse_pending()
+        return self._commands.pop(0) if self._commands else None
+
+    def _parse_pending(self) -> None:
+        while b"\n" in self._pending:
+            raw, _, remainder = self._pending.partition(b"\n")
+            self._pending = bytearray(remainder)
+            command = raw.decode("utf-8", errors="ignore").strip().lower()
+            if command in {"/reset", "/quit"}:
+                self._commands.append(command)
+
+
 def _print_metrics(metrics) -> None:
     def duration(value: float | None) -> str:
         return "n/a" if value is None else f"{value:.2f}s"
@@ -317,12 +378,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.wav is not None and not args.wav.is_file():
         raise ValueError(f"WAV file does not exist: {args.wav}")
 
+    startup_started = time.perf_counter()
     commands: queue.Queue[str] = queue.Queue()
     stop_requested = Event()
-    if not args.once:
-        threading.Thread(target=_command_listener, args=(commands, stop_requested),
-                         daemon=True, name="santa-control-reader").start()
-    _emit_control_event(args.control_events, "startup_stage", stage="checking_system_resources")
+    command_reader_started = Event()
+    control_pipe = _ControlPipeReader() if args.control_events and os.name == "nt" else None
+
+    def start_command_reader() -> None:
+        if not args.once and not args.control_events and not command_reader_started.is_set():
+            command_reader_started.set()
+            threading.Thread(target=_command_listener, args=(commands, stop_requested),
+                             daemon=True, name="santa-control-reader").start()
+    _emit_control_event(args.control_events, "startup_stage", stage="checking_system_resources",
+                        elapsed_seconds=time.perf_counter() - startup_started)
 
     initial_memory = memory_status()
     if initial_memory is None:
@@ -340,7 +408,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     engine = OllamaEngine(engine_config)
     try:
-        _emit_control_event(args.control_events, "startup_stage", stage="checking_local_qwen")
+        _emit_control_event(args.control_events, "startup_stage", stage="checking_local_qwen",
+                            elapsed_seconds=time.perf_counter() - startup_started)
         if not engine.check_model_available():
             print(f"Local Ollama model {engine_config.model!r} is not installed", file=sys.stderr)
             return 2
@@ -348,6 +417,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(str(exc), file=sys.stderr)
         return 2
     if stop_requested.is_set():
+        return 0
+    if control_pipe and control_pipe.read_command() == "/quit":
         return 0
 
     session = ConversationSession(ConversationConfig.from_environment(
@@ -405,17 +476,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             pipeline.mark_ready()
             readiness["sent"] = True
             print("[READY] Microphone is open. Speak naturally; Ctrl+C stops.", flush=True)
-            _emit_control_event(args.control_events, "ready", provider=args.tts_provider)
-        elif event in {"worker_started", "vad_initializing", "vad_ready", "opening_microphone",
-                       "waiting_audio_readiness"} and not readiness["sent"]:
-            stage = {
-                "worker_started": "starting_speech_detection",
-                "vad_initializing": "starting_speech_detection",
-                "vad_ready": "opening_microphone",
-                "opening_microphone": "opening_microphone",
-                "waiting_audio_readiness": "waiting_audio_readiness",
-            }[event]
-            _emit_control_event(args.control_events, "startup_stage", stage=stage)
+            _emit_control_event(
+                args.control_events, "ready", provider=args.tts_provider,
+                startup_elapsed_seconds=runner.startup_stage_timings.get("input_ready"),
+            )
+        elif event in STARTUP_EVENT_STAGES and not readiness["sent"]:
+            if event == "speech_detection_ready":
+                # Dashboard control uses nonblocking pipe polling; standalone CLI
+                # starts its blocking console reader only after VAD initialization.
+                start_command_reader()
+            stage = STARTUP_EVENT_STAGES[event]
+            elapsed_key = "worker_process_creation" if event == "worker_process_started" else event
+            _emit_control_event(
+                args.control_events, "startup_stage", stage=stage,
+                elapsed_seconds=runner.startup_stage_timings.get(elapsed_key),
+            )
         elif event == "speech_detected" and pipeline.state == ConversationState.LISTENING:
             pipeline.machine.transition(ConversationState.SPEECH_DETECTED)
 
@@ -445,7 +520,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         if pipeline.state == ConversationState.SPEAKING:
             pipeline.machine.transition(ConversationState.LISTENING)
-    _emit_control_event(args.control_events, "startup_stage", stage="starting_speech_detection")
+    _emit_control_event(args.control_events, "startup_stage", stage="starting_speech_detection",
+                        elapsed_seconds=time.perf_counter() - startup_started)
     utterance_number = 0
     if args.mock_tts:
         print("[MOCK TTS] Streaming silent PCM to the output device; no ElevenLabs request or TTS model is used.")
@@ -471,6 +547,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 def poll_commands() -> str | None:
                     if stop_requested.is_set():
                         return "quit"
+                    command = control_pipe.read_command() if control_pipe else None
+                    if command == "/quit":
+                        stop_requested.set()
+                        return "quit"
+                    if command == "/reset":
+                        print("[SESSION RESET]")
+                        _emit_control_event(args.control_events, "reset")
+                        return "reset"
                     try:
                         command = commands.get_nowait()
                     except queue.Empty:

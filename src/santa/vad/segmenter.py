@@ -5,7 +5,9 @@ from __future__ import annotations
 import time
 from collections import deque
 from dataclasses import dataclass
-from typing import Any, Protocol
+from importlib.util import find_spec
+from pathlib import Path
+from typing import Any, Callable, Protocol
 
 
 class ProbabilityModel(Protocol):
@@ -15,25 +17,59 @@ class ProbabilityModel(Protocol):
 
 
 class SileroOnnxModel:
-    """Load the package-provided Silero ONNX model with one CPU thread."""
+    """Run the bundled Silero ONNX model directly on CPU without importing PyTorch."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, on_stage: Callable[[str], None] | None = None) -> None:
+        self._on_stage = on_stage or (lambda _stage: None)
         try:
-            import torch
-            from silero_vad import load_silero_vad
+            self._on_stage("importing_onnxruntime")
+            import numpy as np
+            import onnxruntime as ort
         except ImportError as exc:
-            raise RuntimeError("Silero VAD ONNX dependencies are missing; install the approved STT extra") from exc
-        self._torch = torch
-        self._model = load_silero_vad(onnx=True)
+            raise RuntimeError(
+                "Silero VAD ONNX dependencies are missing; install the approved STT extra"
+            ) from exc
+        self._np = np
+        self._on_stage("onnxruntime_imported")
+
+        # Resolve the package's checked-in model asset without importing silero_vad.model,
+        # which imports Torch even for its ONNX execution path.
+        package = find_spec("silero_vad")
+        if package is None or package.origin is None:
+            raise RuntimeError("The installed Silero VAD package could not be located")
+        model_path = Path(package.origin).parent / "data" / "silero_vad.onnx"
+        if not model_path.is_file():
+            raise RuntimeError("The bundled Silero ONNX model is missing from the installed package")
+        self._on_stage("loading_cached_vad_model")
+        self._on_stage("initializing_onnx_session")
+        options = ort.SessionOptions()
+        options.inter_op_num_threads = 1
+        options.intra_op_num_threads = 1
+        try:
+            self._session = ort.InferenceSession(
+                str(model_path), sess_options=options, providers=["CPUExecutionProvider"]
+            )
+        except Exception as exc:
+            raise RuntimeError(f"Unable to initialize Silero ONNX CPU session: {type(exc).__name__}: {exc}") from exc
+        self._state = np.zeros((2, 1, 128), dtype=np.float32)
+        self._context = np.zeros((1, 64), dtype=np.float32)
+        self._sample_rate = np.asarray(16_000, dtype=np.int64)
+        self._on_stage("onnx_session_ready")
 
     def probability(self, frame: Any) -> float:
-        tensor = self._torch.from_numpy(frame)
-        return float(self._model(tensor, 16_000).item())
+        audio = self._np.asarray(frame, dtype=self._np.float32).reshape(-1)
+        if audio.size != 512:
+            raise ValueError("Silero ONNX input must contain 512 samples at 16 kHz")
+        model_input = self._np.concatenate((self._context, audio.reshape(1, -1)), axis=1)
+        output, self._state = self._session.run(
+            None, {"input": model_input, "state": self._state, "sr": self._sample_rate}
+        )
+        self._context = model_input[:, -64:].copy()
+        return float(output.reshape(-1)[0])
 
     def reset(self) -> None:
-        reset = getattr(self._model, "reset_states", None)
-        if reset:
-            reset()
+        self._state.fill(0)
+        self._context.fill(0)
 
 
 @dataclass(frozen=True)

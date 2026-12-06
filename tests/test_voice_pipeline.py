@@ -251,6 +251,36 @@ class AcknowledgementTests(unittest.TestCase):
 
 
 class WorkerSafetyTests(unittest.TestCase):
+    def test_dashboard_control_pipe_reader_parses_quit_without_blocking(self):
+        import ctypes
+        from ctypes import wintypes
+        from santa.voice.cli import _ControlPipeReader
+
+        reader = _ControlPipeReader.__new__(_ControlPipeReader)
+        reader._fd = 7
+        reader._pending = bytearray()
+        reader._commands = []
+
+        class Kernel:
+            def PeekNamedPipe(self, _handle, _buffer, _size, _read, available, _message):
+                ctypes.cast(available, ctypes.POINTER(wintypes.DWORD)).contents.value = 6
+                return True
+
+        reader._kernel = Kernel()
+        with unittest.mock.patch("msvcrt.get_osfhandle", return_value=7), \
+             unittest.mock.patch("santa.voice.cli.os.read", return_value=b"/quit\n"):
+            self.assertEqual(reader.read_command(), "/quit")
+
+    def test_dashboard_control_pipe_reader_preserves_reset_command(self):
+        from santa.voice.cli import _ControlPipeReader
+
+        reader = _ControlPipeReader.__new__(_ControlPipeReader)
+        reader._pending = bytearray(b"/reset\n/quit\n")
+        reader._commands = []
+        reader._parse_pending()
+        self.assertEqual(reader.read_command(), "/reset")
+        self.assertEqual(reader.read_command(), "/quit")
+
     def test_isolated_listener_signals_input_ready_after_opening_capture(self):
         import numpy as np
         from santa.vad.segmenter import SpeechUtterance
@@ -275,20 +305,59 @@ class WorkerSafetyTests(unittest.TestCase):
                 self.speech_start_count += 1
                 return [SpeechUtterance(np.asarray(block), 1.0, 2.0, 0.6)]
 
+        class Vad:
+            def __init__(self, *, on_stage):
+                for name in ("importing_onnxruntime", "onnxruntime_imported", "loading_cached_vad_model",
+                             "initializing_onnx_session", "onnx_session_ready"):
+                    on_stage(name)
+            def probability(self, _frame): return 0.0
+            def reset(self): pass
+
         with unittest.mock.patch("santa.audio.capture.MicrophoneCapture", Capture), \
-             unittest.mock.patch("santa.vad.segmenter.SileroOnnxModel", return_value=object()), \
+             unittest.mock.patch("santa.vad.segmenter.SileroOnnxModel", Vad), \
              unittest.mock.patch("santa.vad.segmenter.UtteranceSegmenter", Segmenter), \
              unittest.mock.patch("santa.voice.workers._available_gib", return_value=4.0), \
              unittest.mock.patch("santa.voice.workers._process_working_set", return_value=(None, 1024)):
             result = workers._listen_worker(Output(), {"input_device": 2})
 
-        self.assertEqual([item["value"] for item in messages[:5]], [
-            "vad_initializing", "vad_ready", "opening_microphone",
-            "waiting_audio_readiness", "input_ready",
+        self.assertEqual([item["value"] for item in messages[:13]], [
+            "importing_vad_dependencies", "vad_dependencies_imported", "importing_onnxruntime",
+            "onnxruntime_imported", "loading_cached_vad_model", "initializing_onnx_session",
+            "onnx_session_ready", "checking_vad_inference", "speech_detection_ready",
+            "opening_microphone", "receiving_first_audio_block", "first_audio_block_received", "input_ready",
         ])
-        self.assertEqual(messages[5]["value"], "audio_level")
-        self.assertEqual(messages[6]["value"], "speech_detected")
+        self.assertEqual(messages[13]["value"], "audio_level")
+        self.assertEqual(messages[14]["value"], "speech_detected")
         self.assertEqual(result["dropped_blocks"], 0)
+
+    def test_real_silero_cpu_onnx_load_and_synthetic_inference_without_torch(self):
+        from santa.dialogue.resources import memory_status
+
+        memory = memory_status()
+        if memory is None or memory.available_gib < 3.0:
+            self.skipTest("Silero isolated load needs 3.0 GiB available RAM")
+        code = (
+            "import json,sys,time,numpy as np; sys.path.insert(0,'src'); "
+            "from santa.vad.segmenter import SileroOnnxModel; stages=[]; t=time.perf_counter(); "
+            "m=SileroOnnxModel(on_stage=stages.append); load=time.perf_counter()-t; "
+            "p=m.probability(np.zeros(512,dtype=np.float32)); m.reset(); "
+            "assert 'torch' not in sys.modules; "
+            "print(json.dumps({'load_seconds':load,'probability':p,'stages':stages,'torch':False}))"
+        )
+        env = dict(__import__("os").environ)
+        env["HF_HUB_OFFLINE"] = "1"
+        env["PYTHONPATH"] = str(ROOT / "src")
+        project_python = ROOT / ".venv" / "Scripts" / "python.exe"
+        interpreter = str(project_python) if project_python.is_file() else sys.executable
+        result = __import__("subprocess").run(
+            [interpreter, "-c", code], cwd=ROOT, env=env,
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = __import__("json").loads(result.stdout)
+        self.assertTrue(0.0 <= payload["probability"] <= 1.0)
+        self.assertFalse(payload["torch"])
+        self.assertIn("onnx_session_ready", payload["stages"])
 
     def test_preflight_refuses_to_start_stage_below_required_ram(self) -> None:
         runner = SequentialStageRunner()

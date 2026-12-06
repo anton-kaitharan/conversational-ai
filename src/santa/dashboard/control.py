@@ -39,8 +39,21 @@ STARTUP_STAGES = {
     "checking_system_resources": "Checking system resources",
     "checking_local_qwen": "Checking local Qwen model",
     "starting_speech_detection": "Starting speech detection",
+    "creating_speech_detection_worker": "Creating speech detection worker",
+    "worker_process_started": "Speech worker process started",
+    "worker_bootstrap_complete": "Speech worker started",
+    "importing_vad_dependencies": "Importing VAD dependencies",
+    "vad_dependencies_imported": "VAD dependencies imported",
+    "importing_onnxruntime": "Importing ONNX Runtime",
+    "onnxruntime_imported": "ONNX Runtime imported",
+    "loading_cached_vad_model": "Loading cached VAD model",
+    "initializing_onnx_session": "Initializing ONNX session",
+    "onnx_session_ready": "ONNX session ready",
+    "checking_vad_inference": "Checking VAD inference",
+    "speech_detection_ready": "Speech detection ready",
     "opening_microphone": "Opening microphone",
-    "waiting_audio_readiness": "Waiting for audio readiness",
+    "receiving_first_audio_block": "Receiving first audio block",
+    "first_audio_block_received": "First audio block received",
     "ready": "Ready to listen",
 }
 
@@ -125,6 +138,7 @@ class SantaControl:
         self._startup_stage = ""
         self._initialization_failed = False
         self._initialization_elapsed: float | None = None
+        self._startup_stage_timings: dict[str, float] = {}
         self._config: dict[str, Any] = {
             "input_device": None, "output_device": None, "language": "en",
             "tts_provider": "elevenlabs", "execution_mode": "auto",
@@ -306,6 +320,7 @@ class SantaControl:
             self._startup_stage = "starting_voice_engine"
             self._initialization_failed = False
             self._initialization_elapsed = None
+            self._startup_stage_timings = {}
             self._ended_at = None
             self._event("activation_started", mode=preflight["mode"])
             try:
@@ -368,7 +383,10 @@ class SantaControl:
                 safe = line.strip()
                 if safe:
                     with self._lock:
-                        self._error = _sanitize_error(safe)
+                        sanitized = _sanitize_error(safe)
+                        if self._state == "INITIALIZING":
+                            self._event("worker_stderr", message=sanitized)
+                        self._error = sanitized
                 continue
             try:
                 event = json.loads(line[len(marker):])
@@ -410,6 +428,10 @@ class SantaControl:
             stage = event.get("stage")
             if isinstance(stage, str) and stage in STARTUP_STAGES:
                 self._startup_stage = stage
+                elapsed = event.get("elapsed_seconds")
+                if (isinstance(elapsed, (int, float)) and not isinstance(elapsed, bool)
+                        and 0 <= elapsed < 600):
+                    self._startup_stage_timings[stage] = round(float(elapsed), 3)
         elif kind == "startup_failed":
             self._initialization_failed = True
             self._initialization_elapsed = (max(0.0, time.monotonic() - self._started_at)
@@ -421,6 +443,10 @@ class SantaControl:
             self._startup_stage = "ready"
             self._initialization_elapsed = (max(0.0, time.monotonic() - self._started_at)
                                             if self._started_at is not None else None)
+            elapsed = event.get("startup_elapsed_seconds")
+            if (isinstance(elapsed, (int, float)) and not isinstance(elapsed, bool)
+                    and 0 <= elapsed < 600):
+                self._startup_stage_timings["ready"] = round(float(elapsed), 3)
             self._error = ""
         elif kind == "transcript":
             self._visitor = _safe_text(event.get("text"), 2_000)
@@ -564,6 +590,7 @@ class SantaControl:
                     "startup_stage": self._startup_stage,
                     "startup_message": (STARTUP_STAGES.get(self._startup_stage, "Starting Santa")
                                         if self._state == "INITIALIZING" else None),
+                    "startup_stage_timings_seconds": dict(self._startup_stage_timings),
                     "initialization_seconds": round(initialization_seconds, 1)
                     if initialization_seconds is not None else None}
 
