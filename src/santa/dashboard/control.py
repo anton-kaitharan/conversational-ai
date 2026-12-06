@@ -34,6 +34,15 @@ STATES = {
 }
 PROVIDERS = {"elevenlabs", "kokoro", "auto"}
 EXECUTION_MODES = {"auto", "sequential", "performance"}
+INITIALIZATION_TIMEOUT_SECONDS = 90.0
+STARTUP_STAGES = {
+    "checking_system_resources": "Checking system resources",
+    "checking_local_qwen": "Checking local Qwen model",
+    "starting_speech_detection": "Starting speech detection",
+    "opening_microphone": "Opening microphone",
+    "waiting_audio_readiness": "Waiting for audio readiness",
+    "ready": "Ready to listen",
+}
 
 
 def gpu_status() -> dict[str, Any]:
@@ -113,6 +122,9 @@ class SantaControl:
         self._audio_level: dict[str, float] | None = None
         self._event_sequence = 0
         self._error = ""
+        self._startup_stage = ""
+        self._initialization_failed = False
+        self._initialization_elapsed: float | None = None
         self._config: dict[str, Any] = {
             "input_device": None, "output_device": None, "language": "en",
             "tts_provider": "elevenlabs", "execution_mode": "auto",
@@ -291,6 +303,9 @@ class SantaControl:
             self._events.clear()
             self._history.clear()
             self._started_at = time.monotonic()
+            self._startup_stage = "starting_voice_engine"
+            self._initialization_failed = False
+            self._initialization_elapsed = None
             self._ended_at = None
             self._event("activation_started", mode=preflight["mode"])
             try:
@@ -312,7 +327,29 @@ class SantaControl:
             ]
             for thread in self._reader_threads:
                 thread.start()
+            threading.Thread(target=self._watch_initialization, args=(self._proc,), daemon=True,
+                             name="santa-initialization-watchdog").start()
             return {"state": self._state, "mode": preflight["mode"]}
+
+    def _watch_initialization(self, proc: Any) -> None:
+        """Bound startup and route timeout through normal cancellation/cleanup."""
+        started = time.monotonic()
+        while time.monotonic() - started < INITIALIZATION_TIMEOUT_SECONDS:
+            with self._lock:
+                if self._proc is not proc or self._state != "INITIALIZING":
+                    return
+            if proc.poll() is not None:
+                return
+            time.sleep(0.2)
+        with self._lock:
+            if self._proc is not proc or self._state != "INITIALIZING":
+                return
+            self._initialization_failed = True
+            self._error = (f"Santa initialization exceeded {INITIALIZATION_TIMEOUT_SECONDS:.0f} seconds "
+                           f"while {STARTUP_STAGES.get(self._startup_stage, self._startup_stage or 'starting')}. "
+                           "Stop and retry; check the selected microphone and local model readiness.")
+            self._event("initialization_timeout", stage=self._startup_stage)
+        self.request_stop(timeout=8.0)
 
     def _drain_stdout(self) -> None:
         proc = self._proc
@@ -343,7 +380,7 @@ class SantaControl:
         with self._lock:
             if self._proc is proc and self._state not in {"STOPPING", "STOPPED"}:
                 self._ended_at = time.monotonic()
-                if code == 0:
+                if code == 0 and not self._initialization_failed:
                     self._state = "STOPPED"
                 else:
                     self._state = "ERROR"
@@ -369,8 +406,22 @@ class SantaControl:
             self._history.clear()
         if kind == "state" and event.get("state") in STATES:
             self._state = event["state"]
+        elif kind == "startup_stage":
+            stage = event.get("stage")
+            if isinstance(stage, str) and stage in STARTUP_STAGES:
+                self._startup_stage = stage
+        elif kind == "startup_failed":
+            self._initialization_failed = True
+            self._initialization_elapsed = (max(0.0, time.monotonic() - self._started_at)
+                                            if self._started_at is not None else None)
+            self._error = _sanitize_error(str(event.get("message", "Santa initialization failed.")))
+            self._state = "ERROR"
         elif kind == "ready":
             self._state = "LISTENING"
+            self._startup_stage = "ready"
+            self._initialization_elapsed = (max(0.0, time.monotonic() - self._started_at)
+                                            if self._started_at is not None else None)
+            self._error = ""
         elif kind == "transcript":
             self._visitor = _safe_text(event.get("text"), 2_000)
             self._error = ""
@@ -442,7 +493,8 @@ class SantaControl:
         with self._lock:
             proc = self._proc
             if proc is None or proc.poll() is not None:
-                self._state = "STOPPED"
+                if not self._initialization_failed and self._state != "ERROR":
+                    self._state = "STOPPED"
                 return {"state": self._state}
             if self._state == "STOPPING":
                 return {"state": self._state}
@@ -484,7 +536,8 @@ class SantaControl:
                 proc.wait(timeout=2)
         finally:
             with self._lock:
-                self._state = "STOPPED" if proc.returncode == 0 else "ERROR"
+                self._state = ("ERROR" if self._initialization_failed else
+                               "STOPPED" if proc.returncode == 0 else "ERROR")
                 self._ended_at = time.monotonic()
                 if self._state == "ERROR" and not self._error:
                     self._error = "Santa required forced process termination during shutdown."
@@ -494,10 +547,11 @@ class SantaControl:
     def status(self) -> dict[str, Any]:
         with self._lock:
             proc = self._proc
-            if proc is not None and proc.poll() is not None and self._state not in {"ERROR", "STOPPED"}:
-                self._state = "STOPPED"
             duration = (max(0.0, (self._ended_at or time.monotonic()) - self._started_at)
                         if self._started_at is not None else 0.0)
+            initialization_seconds = (max(0.0, time.monotonic() - self._started_at)
+                                      if self._state == "INITIALIZING" and self._started_at is not None
+                                      else self._initialization_elapsed)
             level = None
             if self._audio_level:
                 level = {"rms": self._audio_level["rms"], "peak": self._audio_level["peak"],
@@ -506,7 +560,12 @@ class SantaControl:
                     "visitor_transcript": self._visitor, "santa_response": self._response,
                     "turn_latency_seconds": self._latency, "provider": self._provider,
                     "latency_metrics": dict(self._latency_metrics), "mic_level": level,
-                    "error": self._error or None, "active": proc is not None and proc.poll() is None}
+                    "error": self._error or None, "active": proc is not None and proc.poll() is None,
+                    "startup_stage": self._startup_stage,
+                    "startup_message": (STARTUP_STAGES.get(self._startup_stage, "Starting Santa")
+                                        if self._state == "INITIALIZING" else None),
+                    "initialization_seconds": round(initialization_seconds, 1)
+                    if initialization_seconds is not None else None}
 
     def budget(self) -> dict[str, Any]:
         try:

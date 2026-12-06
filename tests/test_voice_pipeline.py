@@ -69,6 +69,8 @@ class PipelineTests(unittest.TestCase):
             on_state=self.states.append,
         )
         self.pipeline.start()
+        self.assertEqual(self.pipeline.state, ConversationState.INITIALIZING)
+        self.pipeline.mark_ready()
 
     def test_complete_turn_is_sequential_and_returns_stage_metrics(self) -> None:
         result = self.pipeline.accept_utterance("turn-1", [0.1, 0.2], endpoint_seconds=0.6,
@@ -280,9 +282,12 @@ class WorkerSafetyTests(unittest.TestCase):
              unittest.mock.patch("santa.voice.workers._process_working_set", return_value=(None, 1024)):
             result = workers._listen_worker(Output(), {"input_device": 2})
 
-        self.assertEqual(messages[0]["value"], "input_ready")
-        self.assertEqual(messages[1]["value"], "audio_level")
-        self.assertEqual(messages[2]["value"], "speech_detected")
+        self.assertEqual([item["value"] for item in messages[:5]], [
+            "vad_initializing", "vad_ready", "opening_microphone",
+            "waiting_audio_readiness", "input_ready",
+        ])
+        self.assertEqual(messages[5]["value"], "audio_level")
+        self.assertEqual(messages[6]["value"], "speech_detected")
         self.assertEqual(result["dropped_blocks"], 0)
 
     def test_preflight_refuses_to_start_stage_below_required_ram(self) -> None:

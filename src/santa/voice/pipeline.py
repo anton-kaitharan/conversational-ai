@@ -108,7 +108,12 @@ class VoiceConversationPipeline:
         return self._consecutive_errors
 
     def start(self) -> None:
-        self.machine.transition(ConversationState.LISTENING)
+        """Begin in INITIALIZING; the audio adapter confirms readiness explicitly."""
+
+    def mark_ready(self) -> None:
+        """Enter LISTENING only after VAD and the microphone input are ready."""
+        if self.state == ConversationState.INITIALIZING:
+            self.machine.transition(ConversationState.LISTENING)
 
     def reset_session(self) -> None:
         with self._control_lock:

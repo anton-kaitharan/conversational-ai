@@ -74,7 +74,11 @@ function updateState(status) {
   lastStatus = status;
   const state = stateMessages[status.state] ? status.state : "ERROR";
   $("state-text").textContent = state;
-  $("state-message").textContent = status.error || stateMessages[state];
+  const startupElapsed = status.initialization_seconds == null ? ""
+    : ` · ${Number(status.initialization_seconds).toFixed(1)} s`;
+  $("state-message").textContent = status.error ||
+    (state === "INITIALIZING" ? `${status.startup_message || stateMessages.INITIALIZING}${startupElapsed}`
+      : stateMessages[state]);
   $("state-visual").dataset.state = state;
   $("session-duration").textContent = `${String(Math.floor((status.session_seconds || 0) / 60)).padStart(2, "0")}:${String(Math.floor((status.session_seconds || 0) % 60)).padStart(2, "0")}`;
   $("turn-count").textContent = String(status.turns || 0);

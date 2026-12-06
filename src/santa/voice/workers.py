@@ -19,6 +19,7 @@ _LOGGER = logging.getLogger(__name__)
 
 RUNTIME_FLOOR_GIB = 2.5
 STAGE_PREFLIGHT_GIB = {"listen": 3.0, "transcribe": 3.0, "speak": 4.0}
+LISTEN_INITIALIZATION_TIMEOUT_SECONDS = 60.0
 
 
 class StageWorkerError(RuntimeError):
@@ -84,6 +85,7 @@ def _worker_entry(output: Any, stage: str, payload: dict[str, Any]) -> None:
 
 
 def _listen_worker(output: Any, payload: dict[str, Any]) -> dict[str, Any]:
+    output.put({"kind": "event", "value": "vad_initializing"})
     import numpy as np
     from santa.audio.capture import MicrophoneCapture, resample_mono
     from santa.vad.segmenter import SileroOnnxModel, UtteranceSegmenter
@@ -92,6 +94,7 @@ def _listen_worker(output: Any, payload: dict[str, Any]) -> dict[str, Any]:
     started = time.perf_counter()
     vad = SileroOnnxModel()
     vad_load = time.perf_counter() - started
+    output.put({"kind": "event", "value": "vad_ready"})
     memory_after_load = _available_gib()
     _, vad_peak = _process_working_set()
     segmenter = UtteranceSegmenter(
@@ -146,14 +149,19 @@ def _listen_worker(output: Any, payload: dict[str, Any]) -> dict[str, Any]:
                 return result
         raise StageWorkerError("No speech was found in the supplied WAV")
 
+    output.put({"kind": "event", "value": "opening_microphone"})
     with MicrophoneCapture(device=payload.get("input_device"),
                            gain=float(payload.get("input_gain", 1.0))) as capture:
-        output.put({"kind": "event", "value": "input_ready"})
+        output.put({"kind": "event", "value": "waiting_audio_readiness"})
+        input_ready = False
         while True:
             try:
                 block = capture.read(timeout=0.25)
             except TimeoutError:
                 continue
+            if not input_ready:
+                output.put({"kind": "event", "value": "input_ready"})
+                input_ready = True
             result = consume(block)
             if result:
                 result["dropped_blocks"] = capture.dropped_blocks
@@ -305,7 +313,17 @@ class SequentialStageRunner:
         worker_startup_seconds: float | None = None
         try:
             result_deadline: float | None = None
+            listen_ready = False
             while not finished:
+                if (stage == "listen" and not listen_ready
+                        and time.perf_counter() - parent_started > LISTEN_INITIALIZATION_TIMEOUT_SECONDS):
+                    process.terminate()
+                    process.join(timeout=5)
+                    raise StageWorkerError(
+                        f"Microphone/VAD initialization timed out after "
+                        f"{LISTEN_INITIALIZATION_TIMEOUT_SECONDS:.0f} seconds; "
+                        "check the selected input device and audio driver"
+                    )
                 if self._stage_cancelled.is_set():
                     process.terminate()
                     process.join(timeout=5)
@@ -340,6 +358,8 @@ class SequentialStageRunner:
                             break
                     continue
                 if message["kind"] == "event":
+                    if message["value"] == "input_ready":
+                        listen_ready = True
                     if message["value"] == "worker_started":
                         worker_startup_seconds = time.perf_counter() - parent_started
                     if message["value"] == "audio_level" and on_level:

@@ -148,6 +148,68 @@ class DashboardControlTests(unittest.TestCase):
         control.shutdown()
         self.assertEqual(control.status()["state"], "STOPPED")
 
+    def test_startup_progress_and_failure_are_visible_and_terminal(self):
+        control = self._control()
+        control._started_at = time.monotonic() - 1.25
+        control._state = "INITIALIZING"
+        control._apply_event({"type": "startup_stage", "stage": "opening_microphone"})
+        status = control.status()
+        self.assertEqual(status["startup_message"], "Opening microphone")
+        self.assertGreaterEqual(status["initialization_seconds"], 1.2)
+        control._apply_event({"type": "startup_failed", "message": "Microphone device 2 unavailable"})
+        status = control.status()
+        self.assertEqual(status["state"], "ERROR")
+        self.assertIn("device 2", status["error"])
+        self.assertIsNotNone(status["initialization_seconds"])
+
+    def test_initialization_timeout_cancels_child_and_keeps_actionable_error(self):
+        class NoReadyProcess(_FakeProcess):
+            def __init__(self, command, **kwargs):
+                super().__init__(command, **kwargs)
+                while not self.stderr.items.empty():
+                    self.stderr.items.get_nowait()
+
+        control = self._control(process_factory=NoReadyProcess)
+        with patch("santa.dashboard.control.INITIALIZATION_TIMEOUT_SECONDS", 0.05):
+            control.start()
+            for _ in range(100):
+                if control.status()["state"] == "ERROR":
+                    break
+                time.sleep(0.02)
+        self.assertEqual(control.status()["state"], "ERROR")
+        self.assertIn("initialization exceeded", control.status()["error"])
+        self.assertFalse(control.status()["active"])
+
+    def test_stop_during_initialization_is_cooperative(self):
+        class NoReadyProcess(_FakeProcess):
+            def __init__(self, command, **kwargs):
+                super().__init__(command, **kwargs)
+                while not self.stderr.items.empty():
+                    self.stderr.items.get_nowait()
+
+        control = self._control(process_factory=NoReadyProcess)
+        control.start()
+        self.assertEqual(control.status()["state"], "INITIALIZING")
+        self.assertEqual(control.shutdown()["state"], "STOPPED")
+
+    def test_child_exit_before_readiness_is_not_masked_as_stopped(self):
+        class NoReadyProcess(_FakeProcess):
+            def __init__(self, command, **kwargs):
+                super().__init__(command, **kwargs)
+                while not self.stderr.items.empty():
+                    self.stderr.items.get_nowait()
+
+        control = self._control(process_factory=NoReadyProcess)
+        control.start()
+        child = control._proc
+        child.finish(3)
+        for _ in range(100):
+            if control.status()["state"] == "ERROR":
+                break
+            time.sleep(0.01)
+        self.assertEqual(control.status()["state"], "ERROR")
+        self.assertIn("exited unexpectedly with code 3", control.status()["error"])
+
     def test_repeated_activation_and_shutdown_releases_reader_threads(self):
         control = self._control()
         readers = []

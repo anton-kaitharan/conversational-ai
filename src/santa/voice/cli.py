@@ -240,19 +240,16 @@ def _gpu_memory_snapshot() -> tuple[int, int] | None:
         return None
 
 
-def _command_listener(commands: queue.Queue[str], pipeline: VoiceConversationPipeline) -> None:
+def _command_listener(commands: queue.Queue[str], stop_requested: Event) -> None:
     while True:
         try:
             command = input("Type /reset to clear visitor memory, or /quit to stop: ").strip().lower()
         except (EOFError, OSError):
             return
         if command in {"/reset", "/quit"}:
-            if command == "/reset":
-                pipeline.reset_session()
-            else:
-                pipeline.stop()
             commands.put(command)
             if command == "/quit":
+                stop_requested.set()
                 return
 
 
@@ -320,6 +317,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.wav is not None and not args.wav.is_file():
         raise ValueError(f"WAV file does not exist: {args.wav}")
 
+    commands: queue.Queue[str] = queue.Queue()
+    stop_requested = Event()
+    if not args.once:
+        threading.Thread(target=_command_listener, args=(commands, stop_requested),
+                         daemon=True, name="santa-control-reader").start()
+    _emit_control_event(args.control_events, "startup_stage", stage="checking_system_resources")
+
     initial_memory = memory_status()
     if initial_memory is None:
         raise RuntimeError("Cannot read available RAM; refusing to select a voice execution mode")
@@ -336,12 +340,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     engine = OllamaEngine(engine_config)
     try:
+        _emit_control_event(args.control_events, "startup_stage", stage="checking_local_qwen")
         if not engine.check_model_available():
             print(f"Local Ollama model {engine_config.model!r} is not installed", file=sys.stderr)
             return 2
     except LLMError as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    if stop_requested.is_set():
+        return 0
 
     session = ConversationSession(ConversationConfig.from_environment(
         context_size=engine_config.context_size,
@@ -395,9 +402,20 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     def listening_event(event: str) -> None:
         if event == "input_ready" and not readiness["sent"]:
+            pipeline.mark_ready()
             readiness["sent"] = True
             print("[READY] Microphone is open. Speak naturally; Ctrl+C stops.", flush=True)
             _emit_control_event(args.control_events, "ready", provider=args.tts_provider)
+        elif event in {"worker_started", "vad_initializing", "vad_ready", "opening_microphone",
+                       "waiting_audio_readiness"} and not readiness["sent"]:
+            stage = {
+                "worker_started": "starting_speech_detection",
+                "vad_initializing": "starting_speech_detection",
+                "vad_ready": "opening_microphone",
+                "opening_microphone": "opening_microphone",
+                "waiting_audio_readiness": "waiting_audio_readiness",
+            }[event]
+            _emit_control_event(args.control_events, "startup_stage", stage=stage)
         elif event == "speech_detected" and pipeline.state == ConversationState.LISTENING:
             pipeline.machine.transition(ConversationState.SPEECH_DETECTED)
 
@@ -424,19 +442,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         from santa.voice.failure_audio import play_cached_service_notice
         play_cached_service_notice(
             Path(welcome_wav), output_device=_device(args.output_device),
-            on_audio_handoff=lambda: pipeline.machine.transition(ConversationState.SPEAKING),
         )
         if pipeline.state == ConversationState.SPEAKING:
             pipeline.machine.transition(ConversationState.LISTENING)
-    commands: queue.Queue[str] = queue.Queue()
-    if not args.once:
-        threading.Thread(target=_command_listener, args=(commands, pipeline), daemon=True).start()
+    _emit_control_event(args.control_events, "startup_stage", stage="starting_speech_detection")
     utterance_number = 0
     if args.mock_tts:
         print("[MOCK TTS] Streaming silent PCM to the output device; no ElevenLabs request or TTS model is used.")
 
     try:
         while pipeline.state != ConversationState.STOPPED:
+            if stop_requested.is_set():
+                pipeline.stop()
+                break
             try:
                 while True:
                     command = commands.get_nowait()
@@ -451,6 +469,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 break
             try:
                 def poll_commands() -> str | None:
+                    if stop_requested.is_set():
+                        return "quit"
                     try:
                         command = commands.get_nowait()
                     except queue.Empty:
@@ -469,6 +489,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     ),
                 )
                 if "control" in listening:
+                    if listening["control"] == "quit" or stop_requested.is_set():
+                        pipeline.stop()
+                        break
+                    if listening["control"] == "reset":
+                        pipeline.reset_session()
                     continue
                 utterance_number += 1
                 print(f"[ENDPOINT] silence-end={listening['endpoint_seconds']:.3f}s "
@@ -498,6 +523,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             except (StageWorkerError, VoicePipelineError, InvalidStateTransition) as exc:
                 print(f"[RECOVERY]: {exc}", file=sys.stderr)
                 _emit_control_event(args.control_events, "error", message=str(exc))
+                if not readiness["sent"]:
+                    message = f"Santa could not initialize speech input: {exc}"
+                    _emit_control_event(args.control_events, "startup_failed", message=message)
+                    print(message, file=sys.stderr, flush=True)
+                    pipeline.stop()
+                    return 3
                 if pipeline.state != ConversationState.RECOVERING:
                     try:
                         pipeline.report_stage_error(exc)
