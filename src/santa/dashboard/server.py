@@ -91,6 +91,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "/api/config": self.server.control.public_config,
                 "/api/budget": self.server.control.budget,
                 "/api/events": self.server.control.events,
+                "/api/history": self.server.control.history,
             }
             route = routes.get(path)
             if route is None:

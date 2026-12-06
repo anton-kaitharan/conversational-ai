@@ -109,6 +109,9 @@ class SantaControl:
         self._response = ""
         self._provider = ""
         self._latency: float | None = None
+        self._latency_metrics: dict[str, float] = {}
+        self._audio_level: dict[str, float] | None = None
+        self._event_sequence = 0
         self._error = ""
         self._config: dict[str, Any] = {
             "input_device": None, "output_device": None, "language": "en",
@@ -121,11 +124,15 @@ class SantaControl:
             "welcome_message": False,
         }
         self._events: deque[dict[str, Any]] = deque(maxlen=100)
+        self._history: deque[dict[str, Any]] = deque(maxlen=30)
         self._cpu_baseline = _cpu_times()
         self._cpu_percent: float | None = None
 
-    def _event(self, kind: str, **data: Any) -> None:
-        self._events.append({"at": time.time(), "type": kind, **data})
+    def _event(self, kind: str, **data: Any) -> dict[str, Any]:
+        self._event_sequence += 1
+        event = {"id": self._event_sequence, "at": time.time(), "type": kind, **data}
+        self._events.append(event)
+        return event
 
     def public_config(self) -> dict[str, Any]:
         with self._lock:
@@ -278,6 +285,10 @@ class SantaControl:
             self._state, self._error = "INITIALIZING", ""
             self._turns, self._visitor, self._response, self._provider = 0, "", "", ""
             self._latency = None
+            self._latency_metrics = {}
+            self._audio_level = None
+            self._events.clear()
+            self._history.clear()
             self._started_at = time.monotonic()
             self._ended_at = None
             self._event("activation_started", mode=preflight["mode"])
@@ -345,21 +356,52 @@ class SantaControl:
 
     def _apply_event(self, event: dict[str, Any]) -> None:
         kind = event.get("type")
+        if kind == "audio_level":
+            rms, peak = event.get("rms"), event.get("peak")
+            if (isinstance(rms, (int, float)) and not isinstance(rms, bool) and 0 <= rms <= 4
+                    and isinstance(peak, (int, float)) and not isinstance(peak, bool) and 0 <= peak <= 4):
+                self._audio_level = {"rms": round(float(rms), 6), "peak": round(float(peak), 6),
+                                     "at": time.monotonic()}
+            return
+        if kind in {"reset", "activation_started"}:
+            self._events.clear()
+            self._history.clear()
         if kind == "state" and event.get("state") in STATES:
             self._state = event["state"]
         elif kind == "ready":
             self._state = "LISTENING"
+        elif kind == "transcript":
+            self._visitor = _safe_text(event.get("text"), 2_000)
+        elif kind == "response":
+            self._response = _safe_text(event.get("text"), 4_000)
         elif kind == "turn":
             self._turns += 1
             self._visitor = _safe_text(event.get("visitor"), 2_000)
             self._response = _safe_text(event.get("response"), 4_000)
             self._latency = _finite_number(event.get("latency_seconds"))
             self._provider = _safe_text(event.get("provider"), 32)
+            raw_metrics = event.get("metrics")
+            allowed_metrics = {
+                "endpoint_seconds", "vad_load_seconds", "asr_load_seconds", "transcription_seconds",
+                "llm_first_token_seconds", "llm_seconds", "tts_first_audio_seconds", "synthesis_seconds",
+                "audio_api_submit_seconds", "playback_seconds", "end_to_end_to_audio_api_submit_seconds",
+                "total_seconds",
+            }
+            self._latency_metrics = {
+                key: round(float(value), 3)
+                for key, value in raw_metrics.items()
+                if key in allowed_metrics and isinstance(value, (int, float)) and not isinstance(value, bool)
+                and 0 <= value < 86_400
+            } if isinstance(raw_metrics, dict) else {}
         elif kind == "error":
             self._error = _sanitize_error(str(event.get("message", "Santa recovered from a voice-stage error.")))
         elif kind == "reset":
             self._visitor, self._response, self._turns = "", "", 0
-        self._event(kind or "worker_event", **{k: v for k, v in event.items() if k != "type"})
+        stored = self._event(kind or "worker_event", **{k: v for k, v in event.items() if k != "type"})
+        if kind == "turn":
+            self._history.append({"id": stored["id"], "at": stored["at"], "turn": self._turns,
+                                  "visitor": self._visitor, "response": self._response,
+                                  "latency_seconds": self._latency, "provider": self._provider})
 
     def _send_command(self, command: str) -> None:
         proc = self._proc
@@ -376,6 +418,11 @@ class SantaControl:
             self._send_command("/reset")
             self._visitor, self._response = "", ""
             self._turns = 0
+            self._latency = None
+            self._latency_metrics = {}
+            self._audio_level = None
+            self._events.clear()
+            self._history.clear()
             self._event("conversation_reset")
             return {"ok": True}
 
@@ -439,9 +486,14 @@ class SantaControl:
                 self._state = "STOPPED"
             duration = (max(0.0, (self._ended_at or time.monotonic()) - self._started_at)
                         if self._started_at is not None else 0.0)
+            level = None
+            if self._audio_level:
+                level = {"rms": self._audio_level["rms"], "peak": self._audio_level["peak"],
+                         "age_seconds": round(max(0.0, time.monotonic() - self._audio_level["at"]), 2)}
             return {"state": self._state, "session_seconds": round(duration, 1), "turns": self._turns,
                     "visitor_transcript": self._visitor, "santa_response": self._response,
                     "turn_latency_seconds": self._latency, "provider": self._provider,
+                    "latency_metrics": dict(self._latency_metrics), "mic_level": level,
                     "error": self._error or None, "active": proc is not None and proc.poll() is None}
 
     def budget(self) -> dict[str, Any]:
@@ -473,6 +525,19 @@ class SantaControl:
             qwen_available = self._qwen_ready()
         except Exception:
             qwen_available = False
+        qwen_model = os.environ.get("SANTA_LLM_MODEL", "qwen2.5:3b")
+        try:
+            from santa.asr.engine import cached_model_snapshot, resolve_model_download_root
+
+            whisper_model = os.environ.get("SANTA_ASR_MODEL", "Systran/faster-whisper-base")
+            download_root = resolve_model_download_root(whisper_model, env=dict(os.environ), project_root=self.root)
+            whisper_snapshot = cached_model_snapshot(whisper_model, download_root)
+            model_cache = {"model": whisper_model, "ready": whisper_snapshot is not None,
+                           "path": str(whisper_snapshot) if whisper_snapshot else None,
+                           "error": None if whisper_snapshot else "Complete Faster Whisper cache not found"}
+        except Exception:
+            model_cache = {"model": "Faster Whisper Base", "ready": False,
+                           "path": None, "error": "Model cache readiness could not be checked"}
         free_vram = gpu.get("total_mib", 0) - gpu.get("used_mib", 0) if gpu.get("available") else None
         sequential_reason = (None if ram and ram.available_gib >= SEQUENTIAL_QWEN_MIN_RAM_GIB else
                              f"Sequential Qwen requires {SEQUENTIAL_QWEN_MIN_RAM_GIB:.1f} GiB free RAM.")
@@ -484,7 +549,8 @@ class SantaControl:
         return {"ram": ({"available_gib": round(ram.available_gib, 2), "total_gib": round(ram.total_gib, 2),
                           "runtime_floor_gib": 2.5} if ram else None),
                 "cpu_percent": self._sample_cpu(), "gpu": gpu, "ollama_residency": ollama,
-                "qwen_model_available": qwen_available,
+                "qwen_model_available": qwen_available, "qwen_model": qwen_model,
+                "model_cache": model_cache,
                 "dashboard_process_working_set_mib": _working_set_mib(),
                 "storage": storage,
                 "preflight": {"sequential_ok": sequential_reason is None, "sequential_reason": sequential_reason,
@@ -589,6 +655,10 @@ class SantaControl:
     def events(self) -> list[dict[str, Any]]:
         with self._lock:
             return list(self._events)
+
+    def history(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return list(self._history)
 
     def shutdown(self) -> dict[str, Any]:
         return self.stop()

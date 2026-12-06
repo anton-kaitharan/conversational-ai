@@ -85,6 +85,15 @@ class PipelineTests(unittest.TestCase):
                         len(self.states) - 1)
         self.assertEqual(self.played, ["A red bicycle sounds wonderful!"])
 
+    def test_validated_response_callback_runs_before_speech_output(self) -> None:
+        order = []
+        self.pipeline._on_response = lambda text: order.append(("validated", text))
+        self.pipeline._speak = lambda text, handoff: (order.append(("speech", text)), handoff(),
+                                                       {"playback_seconds": 0.1})[-1]
+        self.pipeline.accept_utterance("response-ready", [0.1])
+        self.assertEqual(order, [("validated", "A red bicycle sounds wonderful!"),
+                                 ("speech", "A red bicycle sounds wonderful!")])
+
     def test_duplicate_utterances_are_only_processed_once(self) -> None:
         self.pipeline.accept_utterance("same", [0.1])
         before = self.pipeline.state

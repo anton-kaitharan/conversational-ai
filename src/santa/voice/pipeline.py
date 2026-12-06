@@ -75,6 +75,7 @@ class VoiceConversationPipeline:
         sleep: Callable[[float], None] = time.sleep,
         on_state: Callable[[ConversationState], None] | None = None,
         on_transcript: Callable[[str], None] | None = None,
+        on_response: Callable[[str], None] | None = None,
         start_acknowledgement: Callable[[], Callable[[], dict[str, float]] | None] | None = None,
     ) -> None:
         if playback_tail_seconds < 0:
@@ -86,6 +87,7 @@ class VoiceConversationPipeline:
         self.playback_tail_seconds = playback_tail_seconds
         self._sleep = sleep
         self._on_transcript = on_transcript
+        self._on_response = on_response
         self._start_acknowledgement = start_acknowledgement
         self.machine = ConversationStateMachine(on_state)
         self._turn_lock = threading.Lock()
@@ -155,6 +157,8 @@ class VoiceConversationPipeline:
             if control_revision != self._control_revision:
                 self.machine.transition(ConversationState.LISTENING)
                 return None
+            if self._on_response:
+                self._on_response(response)
             self.machine.transition(ConversationState.SYNTHESIZING)
             speak_started = time.perf_counter()
 

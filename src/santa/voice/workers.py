@@ -101,8 +101,17 @@ def _listen_worker(output: Any, payload: dict[str, Any]) -> dict[str, Any]:
         min_speech_ms=int(payload.get("vad_min_speech_ms", 250)),
         max_utterance_ms=int(payload.get("vad_max_utterance_ms", 15_000)),
     )
+    last_level_event = 0.0
 
     def consume(block: Any) -> dict[str, Any] | None:
+        nonlocal last_level_event
+        now = time.monotonic()
+        if now - last_level_event >= 0.2:
+            level = np.asarray(block, dtype=np.float32)
+            rms = float(np.sqrt(np.mean(np.square(level, dtype=np.float64)))) if level.size else 0.0
+            peak = float(np.max(np.abs(level))) if level.size else 0.0
+            output.put({"kind": "event", "value": "audio_level", "rms": rms, "peak": peak})
+            last_level_event = now
         before = segmenter.speech_start_count
         utterances = segmenter.process(block)
         if segmenter.speech_start_count > before:
@@ -271,7 +280,8 @@ class SequentialStageRunner:
 
     def _run(self, stage: str, payload: dict[str, Any],
              on_event: Callable[[str], None] | None = None,
-             on_poll: Callable[[], str | None] | None = None) -> Any:
+             on_poll: Callable[[], str | None] | None = None,
+             *, on_level: Callable[[float, float], None] | None = None) -> Any:
         available = _available_gib()
         minimum = STAGE_PREFLIGHT_GIB[stage]
         if available < minimum:
@@ -330,7 +340,9 @@ class SequentialStageRunner:
                 if message["kind"] == "event":
                     if message["value"] == "worker_started":
                         worker_startup_seconds = time.perf_counter() - parent_started
-                    if on_event:
+                    if message["value"] == "audio_level" and on_level:
+                        on_level(float(message.get("rms", 0.0)), float(message.get("peak", 0.0)))
+                    elif on_event:
                         on_event(str(message["value"]))
                 elif message["kind"] == "error":
                     raise StageWorkerError(f"{stage} stage failed: {message['value']}")
@@ -364,7 +376,8 @@ class SequentialStageRunner:
 
     def listen_once(self, *, wav: Path | None = None,
                     on_event: Callable[[str], None] | None = None,
-                    on_poll: Callable[[], str | None] | None = None) -> dict[str, Any]:
+                    on_poll: Callable[[], str | None] | None = None,
+                    on_level: Callable[[float, float], None] | None = None) -> dict[str, Any]:
         return self._run("listen", {
             "input_device": self.input_device,
             "wav": str(wav.resolve()) if wav else None,
@@ -373,7 +386,7 @@ class SequentialStageRunner:
             "vad_silence_ms": self.vad_silence_ms,
             "vad_min_speech_ms": self.vad_min_speech_ms,
             "vad_max_utterance_ms": self.vad_max_utterance_ms,
-        }, on_event, on_poll)
+        }, on_event, on_poll, on_level=on_level)
 
     def transcribe(self, audio: Any) -> Any:
         from types import SimpleNamespace

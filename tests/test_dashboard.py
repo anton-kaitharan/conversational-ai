@@ -308,6 +308,32 @@ class DashboardControlTests(unittest.TestCase):
         control._apply_event({"type": "error", "message": "audio device disconnected"})
         self.assertIn("audio device disconnected", control.status()["error"])
 
+    def test_history_is_bounded_and_reset_removes_old_session_text(self):
+        control = SantaControl(root=PROJECT_ROOT)
+        for turn in range(32):
+            control._apply_event({"type": "turn", "visitor": f"visitor {turn}",
+                                  "response": f"safe reply {turn}", "latency_seconds": 1.2,
+                                  "provider": "kokoro", "metrics": {"total_seconds": 1.2}})
+        self.assertEqual(len(control.history()), 30)
+        self.assertNotIn("visitor 0", str(control.history()))
+        self.assertIn("visitor 31", str(control.history()))
+        control._apply_event({"type": "reset"})
+        self.assertEqual(control.history(), [])
+        self.assertNotIn("visitor 31", str(control.events()))
+
+    def test_transcript_response_and_actual_microphone_telemetry_contract(self):
+        control = SantaControl(root=PROJECT_ROOT)
+        control._apply_event({"type": "audio_level", "rms": 0.0125, "peak": 0.4})
+        status = control.status()
+        self.assertAlmostEqual(status["mic_level"]["rms"], 0.0125)
+        self.assertFalse(any(item["type"] == "audio_level" for item in control.events()))
+        control._apply_event({"type": "transcript", "text": "A finalized visitor utterance."})
+        control._apply_event({"type": "response", "text": "A validated Santa answer."})
+        self.assertEqual(control.status()["visitor_transcript"], "A finalized visitor utterance.")
+        self.assertEqual(control.status()["santa_response"], "A validated Santa answer.")
+        event_ids = [item["id"] for item in control.events()]
+        self.assertEqual(len(event_ids), len(set(event_ids)))
+
     def test_graceful_shutdown_always_stops_active_session(self):
         control = self._control()
         control.start()
@@ -355,6 +381,9 @@ class DashboardHTTPTests(unittest.TestCase):
     def test_frontend_assets_are_served_with_security_headers(self):
         status, _ = self.request("GET", "/")
         self.assertEqual(status, 200)
+        status, body = self.request("GET", "/api/history")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), [])
 
     def test_frontend_script_id_bindings_exist_in_markup(self):
         html = (ROOT / "src" / "santa" / "dashboard" / "static" / "index.html").read_text(encoding="utf-8")
@@ -371,6 +400,14 @@ class DashboardHTTPTests(unittest.TestCase):
                            "vad-max-utterance-ms", "inactivity-timeout-seconds", "playback-tail-seconds"):
             with self.subTest(element_id=element_id):
                 self.assertIn(f'id="{element_id}"', html)
+
+    def test_dashboard_contains_four_navigable_operator_views(self):
+        html = (ROOT / "src" / "santa" / "dashboard" / "static" / "index.html").read_text(encoding="utf-8")
+        for view in ("live", "audio", "ai", "diagnostics"):
+            self.assertIn(f'data-view="{view}"', html)
+            self.assertIn(f'data-view-link="{view}"', html)
+        self.assertIn('id="history-list"', html)
+        self.assertIn('id="focus-toggle"', html)
 
     def test_cross_origin_commands_are_rejected(self):
         status, body = self.request("POST", "/api/start", {}, "http://attacker.invalid")

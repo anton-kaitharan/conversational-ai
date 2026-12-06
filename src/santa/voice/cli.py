@@ -394,6 +394,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                                 _emit_control_event(args.control_events, "state", state=state.value)),
         on_transcript=lambda text: (print(f"[VISITOR]: {text}"),
                                     _emit_control_event(args.control_events, "transcript", text=text)),
+        on_response=lambda text: _emit_control_event(args.control_events, "response", text=text),
         start_acknowledgement=(acknowledgement_player.start_for_valid_turn
                                if acknowledgement_player else None),
     )
@@ -450,6 +451,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 listening = runner.listen_once(
                     wav=args.wav, on_event=detected,
                     on_poll=None if args.wav else poll_commands,
+                    on_level=lambda rms, peak: _emit_control_event(
+                        args.control_events, "audio_level", rms=rms, peak=peak
+                    ),
                 )
                 if "control" in listening:
                     continue
@@ -469,6 +473,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                     _emit_control_event(
                         args.control_events, "turn", visitor=_visitor, response=_response,
                         latency_seconds=metrics.total_seconds, provider=metrics.tts_provider,
+                        metrics={name: getattr(metrics, name) for name in (
+                            "endpoint_seconds", "vad_load_seconds", "asr_load_seconds", "transcription_seconds",
+                            "llm_first_token_seconds", "llm_seconds", "tts_first_audio_seconds", "synthesis_seconds",
+                            "audio_api_submit_seconds", "playback_seconds", "end_to_end_to_audio_api_submit_seconds",
+                            "total_seconds",
+                        )},
                     )
                 if args.once:
                     pipeline.stop()

@@ -3,137 +3,189 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#101713">
+  <meta name="theme-color" content="#102018">
   <title>Santa Control Center</title>
   <link rel="stylesheet" href="/styles.css">
   <script defer src="/app.js"></script>
 </head>
 <body>
   <div class="app-shell">
-    <aside class="sidebar" aria-label="Dashboard navigation">
-      <a class="brand" href="#overview" aria-label="Santa Control Center home">
+    <aside class="sidebar" aria-label="Main navigation">
+      <a class="brand" href="#live" aria-label="Santa Control Center home">
         <span class="brand-mark" aria-hidden="true">S</span>
         <span><strong>Santa</strong><small>CONTROL CENTER</small></span>
       </a>
-      <div class="nav-label">WORKSPACE</div>
-      <nav>
-        <a class="nav-link active" href="#overview"><span class="nav-icon">◉</span> Overview</a>
-        <a class="nav-link" href="#audio"><span class="nav-icon">⌁</span> Audio setup</a>
-        <a class="nav-link" href="#intelligence"><span class="nav-icon">✳</span> Intelligence</a>
-        <a class="nav-link" href="#resources"><span class="nav-icon">▥</span> Resources</a>
+      <div class="nav-label">OPERATOR CONSOLE</div>
+      <nav class="primary-nav">
+        <a class="nav-link active" href="#live" data-view-link="live"><span class="nav-icon" aria-hidden="true">◉</span><span>Live conversation</span></a>
+        <a class="nav-link" href="#audio" data-view-link="audio"><span class="nav-icon" aria-hidden="true">⌁</span><span>Audio setup</span></a>
+        <a class="nav-link" href="#ai" data-view-link="ai"><span class="nav-icon" aria-hidden="true">✳</span><span>AI configuration</span></a>
+        <a class="nav-link" href="#diagnostics" data-view-link="diagnostics"><span class="nav-icon" aria-hidden="true">▥</span><span>Diagnostics</span></a>
       </nav>
       <div class="sidebar-bottom">
-        <div class="local-card"><span class="local-dot"></span><div><strong>Local control</strong><small>Private · This device</small></div></div>
-        <div class="sidebar-foot">SANTA SYSTEMS <span>v0.2 · PHASE 6</span></div>
+        <div class="local-card"><span class="local-dot" aria-hidden="true"></span><div><strong>Private session</strong><small>Conversation stays in memory</small></div></div>
+        <div class="sidebar-foot">SANTA SYSTEMS <span>LOCAL OPERATOR CONSOLE</span></div>
       </div>
     </aside>
 
-    <main class="main-content" id="overview">
+    <main class="main-content" id="main-content">
       <header class="topbar">
-        <div class="breadcrumb">OPERATOR CONSOLE <span>/</span> OVERVIEW</div>
-        <div class="topbar-right"><span class="offline-pill"><i></i> LOCAL HOST</span><span class="avatar" aria-label="Santa operator">S</span></div>
+        <div><div class="breadcrumb">SANTA SYSTEMS <span>/</span> <strong id="view-label">LIVE CONVERSATION</strong></div><p class="topbar-caption" id="topbar-status">Offline-first conversational assistant</p></div>
+        <div class="topbar-right"><span class="host-pill"><i aria-hidden="true"></i> THIS DEVICE</span><button class="icon-button focus-toggle" id="focus-toggle" type="button" aria-label="Enter conversation focus mode" title="Focus mode">⛶</button></div>
       </header>
 
-      <section class="page-heading">
-        <div><p class="eyebrow">CHRISTMAS OPERATIONS</p><h1>Good day, Operator</h1><p class="subheading">Your Santa system is ready when you are.</p></div>
-        <div class="date-chip"><span class="date-icon">✳</span><span><strong>Santa Control Center</strong><small>Conversational system · English</small></span></div>
+      <section class="screen active" data-view="live" aria-labelledby="live-title">
+        <div class="screen-heading live-heading">
+          <div><p class="eyebrow">LIVE SESSION</p><h1 id="live-title">Conversation floor</h1><p class="screen-subtitle">See what Santa hears, understands, and says.</p></div>
+          <div class="session-badges"><span class="mode-pill" id="mode-pill">Auto · ElevenLabs</span><span class="mock-pill hidden" id="mock-pill">MOCK TTS · SILENT AUDIO</span></div>
+        </div>
+
+        <section class="session-bar" aria-label="Santa session controls">
+          <div class="session-controls">
+            <button class="button button-primary" id="activate" type="button"><span aria-hidden="true">▶</span> Activate Santa</button>
+            <button class="button button-stop" id="stop" type="button" disabled><span aria-hidden="true">■</span> Stop session</button>
+            <button class="button button-quiet" id="reset" type="button" disabled><span aria-hidden="true">↺</span> Reset conversation</button>
+          </div>
+          <div class="session-meta">
+            <div><span>SESSION</span><strong id="session-duration">00:00</strong></div>
+            <div><span>TURNS</span><strong id="turn-count">0</strong></div>
+            <div><span>LAST RESPONSE</span><strong id="turn-latency">—</strong></div>
+          </div>
+        </section>
+
+        <div class="live-grid">
+          <section class="activity-panel panel" aria-labelledby="activity-title">
+            <div class="panel-kicker"><span class="live-state-dot" id="state-light"></span><span class="eyebrow">SANTA ACTIVITY</span><span class="state-chip" id="state-text" aria-live="polite">STOPPED</span></div>
+            <div class="activity-main" id="state-visual" data-state="STOPPED">
+              <div class="santa-orb" aria-hidden="true">
+                <span class="orb-halo halo-one"></span><span class="orb-halo halo-two"></span>
+                <svg class="santa-mark" viewBox="0 0 120 120" role="presentation" aria-hidden="true">
+                  <path d="M23 45 33 20l24 17-2-24 35 27" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+                  <path d="M30 44c9-12 22-18 37-18 15 0 28 7 35 20l-4 8H31z" fill="#a94f48" stroke="#f1e7cf" stroke-width="3"/>
+                  <circle cx="92" cy="17" r="8" fill="#e8d8a9"/>
+                  <path d="M26 54c0-19 15-34 34-34s34 15 34 34c0 10-4 18-10 24 13 8 21 20 23 31H13c2-13 10-23 23-31-6-6-10-14-10-24" fill="#eadfc9" stroke="#fff7e8" stroke-width="3"/>
+                  <ellipse cx="60" cy="62" rx="25" ry="21" fill="#c48667"/>
+                  <circle cx="51" cy="59" r="2.5" fill="#31251e"/><circle cx="69" cy="59" r="2.5" fill="#31251e"/>
+                  <path d="M53 70c4 4 10 4 14 0" fill="none" stroke="#714538" stroke-width="2.5" stroke-linecap="round"/>
+                  <path d="M34 82c16-10 37-10 53 0l-4 12H39z" fill="#fff7e8"/>
+                </svg>
+                <span class="orb-spark spark-a" aria-hidden="true">✦</span><span class="orb-spark spark-b" aria-hidden="true">·</span>
+              </div>
+              <h2 id="activity-title">Waiting for Santa</h2>
+              <p id="state-message" aria-live="polite">Activate the session when the resource preflight passes.</p>
+            </div>
+            <div class="activity-footer"><span id="activity-audio-state">Microphone idle</span><span id="conversation-provider">TTS · ElevenLabs</span></div>
+          </section>
+
+          <div class="turn-stack">
+            <section class="turn-card visitor-card" aria-labelledby="visitor-heading">
+              <div class="turn-card-heading"><div class="speaker-heading"><span class="speaker-avatar visitor-avatar">V</span><div><span class="eyebrow">VISITOR</span><h2 id="visitor-heading">What Santa heard</h2></div></div><span class="final-label" id="transcript-label">FINAL TRANSCRIPT</span></div>
+              <p id="visitor-text" class="turn-copy empty-copy" aria-live="polite">The recognized utterance appears here after speech is finalized.</p>
+            </section>
+            <section class="turn-card santa-card" aria-labelledby="santa-heading">
+              <div class="turn-card-heading"><div class="speaker-heading"><span class="speaker-avatar santa-avatar">S</span><div><span class="eyebrow">SANTA</span><h2 id="santa-heading">Santa's response</h2></div></div><span class="output-label" id="output-label">READY</span></div>
+              <p id="santa-text" class="turn-copy empty-copy" aria-live="polite">Santa's validated response will appear here.</p>
+              <div class="audio-truth" id="audio-truth"><span class="audio-truth-dot"></span><span id="audio-truth-text">No speech output yet</span></div>
+            </section>
+          </div>
+
+          <section class="mic-live panel" aria-labelledby="mic-live-title">
+            <div class="mic-live-heading"><div><p class="eyebrow">INPUT SIGNAL</p><h2 id="mic-live-title">Microphone level</h2></div><span class="signal-value" id="mic-level-text">No live sample</span></div>
+            <div class="signal-track" role="meter" aria-label="Microphone input RMS level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span class="meter-fill" id="mic-level"></span></div>
+            <div class="signal-foot"><span id="mic-signal-status">Run a mic check or activate Santa</span><button class="text-button" type="button" data-go-view="audio">Audio setup <span aria-hidden="true">→</span></button></div>
+          </section>
+        </div>
+
+        <section class="history-panel panel" aria-labelledby="history-title">
+          <div class="history-heading"><div><p class="eyebrow">THIS SESSION</p><h2 id="history-title">Conversation history</h2></div><span class="memory-note"><span aria-hidden="true">⌑</span> Memory-only · bounded</span></div>
+          <div class="history-list" id="history-list" role="log" aria-live="polite" aria-relevant="additions text">
+            <div class="history-empty" id="history-empty"><span class="empty-spark" aria-hidden="true">✳</span><strong>No conversation yet</strong><p>Completed visitor turns and Santa's validated replies will appear here.</p></div>
+          </div>
+        </section>
+        <p class="inline-feedback error-feedback" id="session-error" role="status"></p>
       </section>
 
-      <section class="control-hero panel" aria-labelledby="control-title">
-        <div class="hero-main">
-          <div class="hero-copy">
-            <div class="eyebrow light">SANTA SESSION</div>
-            <h2 id="control-title">Bring Santa to life.</h2>
-            <p>Start a private, local conversation session. Models load only after activation and resource checks.</p>
-            <div class="hero-actions">
-              <button class="button button-primary" id="activate"><span class="button-icon">▶</span> Activate Santa</button>
-              <button class="button button-quiet" id="stop" disabled><span class="button-icon">■</span> Stop session</button>
-              <button class="button button-quiet" id="reset" disabled><span class="button-icon">↺</span> Reset conversation</button>
-            </div>
+      <section class="screen" data-view="audio" aria-labelledby="audio-title" hidden>
+        <div class="screen-heading"><div><p class="eyebrow">DEVICE CALIBRATION</p><h1 id="audio-title">Audio setup</h1><p class="screen-subtitle">Choose and check the endpoints Santa will use.</p></div><button class="button button-secondary" id="refresh-devices" type="button">↻ Refresh devices</button></div>
+        <section class="settings-panel panel">
+          <div class="settings-heading"><div><p class="eyebrow">INPUT & OUTPUT</p><h2>Connected audio endpoints</h2><p>Device IDs are discovered from Windows at runtime. A successful stream open does not prove speech pickup.</p></div></div>
+          <div class="form-grid device-grid">
+            <label class="field"><span>MICROPHONE</span><select id="input-device" aria-label="Microphone input"><option value="">Recommended microphone</option></select></label>
+            <label class="field"><span>SPEAKER</span><select id="output-device" aria-label="Speaker output"><option value="">Recommended speaker</option></select></label>
           </div>
-          <div class="session-orbit" id="state-visual" data-state="STOPPED" aria-hidden="true">
-            <div class="orbit orbit-one"></div><div class="orbit orbit-two"></div>
-            <div class="orb-core"><span class="orb-star">✳</span></div>
-            <span class="orbit-label">SANTA</span>
-          </div>
-        </div>
-        <div class="hero-footer">
-          <div class="state-wrap"><span class="state-light" id="state-light"></span><span class="state-label">CURRENT STATE</span><strong id="state-text" aria-live="polite">STOPPED</strong><span class="state-message" id="state-message">Waiting for activation</span></div>
-          <div class="hero-stats"><div><small>SESSION DURATION</small><strong id="session-duration">00:00</strong></div><div><small>COMPLETED TURNS</small><strong id="turn-count">0</strong></div></div>
-        </div>
-      </section>
-
-      <div class="content-grid">
-        <section class="panel section-card audio-card" id="audio">
-          <div class="section-title"><div class="section-icon green-icon">⌁</div><div><h2>Audio configuration</h2><p>Choose the devices Santa will listen and speak through.</p></div><button class="icon-button" id="refresh-devices" title="Refresh audio devices" aria-label="Refresh audio devices">↻</button></div>
-          <div class="form-grid">
-            <label class="field"><span>MICROPHONE INPUT</span><select id="input-device" aria-label="Microphone input"><option value="">System default</option></select></label>
-            <label class="field"><span>SPEAKER OUTPUT</span><select id="output-device" aria-label="Speaker output"><option value="">System default</option></select></label>
-          </div>
-          <div class="audio-tools">
-            <div class="mic-meter"><div class="meter-label"><span>MICROPHONE LEVEL</span><span id="mic-level-text">Ready to test</span></div><div class="meter-track"><div class="meter-fill" id="mic-level"></div></div></div>
-            <button class="button button-secondary" id="test-mic">Test microphone</button>
-          </div>
-          <div class="card-bottom-row"><span class="language-note"><span class="tiny-icon">文</span> Recognition language <strong>English</strong></span><button class="text-button" id="test-speaker">Play cached speaker test <span>↗</span></button></div>
-          <details class="audio-settings"><summary>Audio sensitivity and timing</summary>
-            <div class="form-grid">
-              <label class="field"><span>MICROPHONE GAIN · 0.1–4.0</span><input id="input-gain" type="number" min="0.1" max="4" step="0.1" value="1.0"></label>
-              <label class="field"><span>MINIMUM AUDIO LEVEL · RMS</span><input id="minimum-audio-rms" type="number" min="0.0001" max="0.05" step="0.0005" value="0.002"></label>
-              <label class="field"><span>VAD SENSITIVITY · LOWER IS MORE SENSITIVE</span><input id="vad-threshold" type="number" min="0.1" max="0.95" step="0.05" value="0.5"></label>
-              <label class="field"><span>END-OF-SPEECH SILENCE · MS</span><input id="vad-silence-ms" type="number" min="300" max="1500" step="50" value="600"></label>
-              <label class="field"><span>MINIMUM SPEECH · MS</span><input id="vad-min-speech-ms" type="number" min="100" max="1000" step="50" value="250"></label>
-              <label class="field"><span>MAXIMUM UTTERANCE · MS</span><input id="vad-max-utterance-ms" type="number" min="2000" max="30000" step="1000" value="15000"></label>
-              <label class="field"><span>POST-PLAYBACK QUIET · SECONDS</span><input id="playback-tail-seconds" type="number" min="0.2" max="3" step="0.1" value="0.8"></label>
-              <label class="field"><span>SESSION INACTIVITY TIMEOUT · SECONDS</span><input id="inactivity-timeout-seconds" type="number" min="30" max="3600" step="30" value="300"></label>
-            </div>
-          </details>
+          <div class="audio-actions"><button class="button button-secondary" id="test-mic" type="button">Test microphone pickup</button><button class="button button-quiet" id="test-speaker" type="button">Play cached speaker test</button><span class="language-note">Recognition language <strong>English</strong></span></div>
+          <div class="mic-test-result"><div class="meter-caption"><span>LAST MEASURED INPUT</span><strong id="mic-level-text-setup">Waiting for microphone test</strong></div><div class="signal-track"><span class="meter-fill" id="mic-level-setup"></span></div></div>
           <p class="inline-feedback" id="audio-feedback" role="status"></p>
         </section>
-
-        <section class="panel section-card ai-card" id="intelligence">
-          <div class="section-title"><div class="section-icon red-icon">✳</div><div><h2>AI configuration</h2><p>Configure Santa’s local intelligence and voice.</p></div></div>
-          <label class="field"><span>TEXT-TO-SPEECH PROVIDER</span><select id="tts-provider"><option value="elevenlabs">ElevenLabs · Exclusive</option><option value="kokoro">Kokoro · Offline</option><option value="auto">Auto · Hybrid fallback</option></select></label>
-          <label class="field"><span>EXECUTION MODE</span><select id="execution-mode"><option value="auto">Automatic · Resource-aware</option><option value="sequential">Sequential · Lower memory</option><option value="performance">Performance · Resident Qwen</option></select></label>
-          <div class="model-summary"><span class="model-glyph">Q</span><div><small>LOCAL LANGUAGE MODEL</small><strong id="llm-model">Qwen2.5 3B · Ollama</strong></div><span class="local-tag">LOCAL</span></div>
-          <div class="toggle-row"><div><strong>Acknowledgement audio</strong><small>Occasional cached local clips</small></div><label class="switch"><input id="acknowledgements" type="checkbox" aria-label="Enable acknowledgement audio"><span></span></label></div>
-          <div class="toggle-row"><div><strong>Cached welcome message</strong><small>Play only if .cache/acknowledgements/welcome.wav exists</small></div><label class="switch"><input id="welcome-message" type="checkbox" aria-label="Enable cached welcome audio"><span></span></label></div>
-          <div class="toggle-row"><div><strong>Mock TTS testing</strong><small>Silent test stream · no credits used</small></div><label class="switch"><input id="mock-tts" type="checkbox" aria-label="Enable mock TTS testing"><span></span></label></div>
-          <p class="inline-feedback" id="config-feedback" role="status"></p>
+        <section class="settings-panel panel">
+          <details class="advanced-settings" open>
+            <summary><span><span class="eyebrow">TUNING</span><strong>Audio sensitivity and timing</strong><small>Changes apply after saving and restarting Santa.</small></span><span class="chevron" aria-hidden="true">⌄</span></summary>
+            <div class="form-grid settings-grid">
+              <label class="field"><span>MICROPHONE GAIN <span class="hint" title="Input amplification before speech detection">ⓘ</span></span><input id="input-gain" type="number" min="0.1" max="4" step="0.1" value="1.0"></label>
+              <label class="field"><span>MINIMUM AUDIO LEVEL · RMS <span class="hint" title="Reject utterances below this signal level">ⓘ</span></span><input id="minimum-audio-rms" type="number" min="0.0001" max="0.05" step="0.0005" value="0.002"></label>
+              <label class="field"><span>VAD SENSITIVITY <span class="hint" title="Lower values are more sensitive to quiet speech">ⓘ</span></span><input id="vad-threshold" type="number" min="0.1" max="0.95" step="0.05" value="0.5"></label>
+              <label class="field"><span>END-OF-SPEECH SILENCE · MS <span class="hint" title="Silence required before an utterance is finalized">ⓘ</span></span><input id="vad-silence-ms" type="number" min="300" max="1500" step="50" value="600"></label>
+              <label class="field"><span>MINIMUM SPEECH · MS</span><input id="vad-min-speech-ms" type="number" min="100" max="1000" step="50" value="250"></label>
+              <label class="field"><span>MAXIMUM UTTERANCE · MS</span><input id="vad-max-utterance-ms" type="number" min="2000" max="30000" step="1000" value="15000"></label>
+              <label class="field"><span>POST-PLAYBACK QUIET · SECONDS <span class="hint" title="Wait after audio output to reduce Bluetooth buffering and room echo in capture">ⓘ</span></span><input id="playback-tail-seconds" type="number" min="0.2" max="3" step="0.1" value="0.8"></label>
+            </div>
+          </details>
         </section>
+      </section>
 
-        <section class="panel section-card resource-card" id="resources">
-          <div class="section-title"><div class="section-icon amber-icon">▥</div><div><h2>System resources</h2><p>Live host health and activation readiness.</p></div><span class="refresh-note" id="resource-updated">Updating…</span></div>
-          <div class="resource-list">
-            <div class="resource-row"><div class="resource-label"><span class="resource-symbol">▤</span><span>System memory</span></div><div class="resource-value"><strong id="ram-value">—</strong><small id="ram-detail">Available / total</small></div><div class="resource-bar"><span id="ram-bar"></span></div></div>
-            <div class="resource-row"><div class="resource-label"><span class="resource-symbol">◉</span><span>Processor</span></div><div class="resource-value"><strong id="cpu-value">—</strong><small>Current utilization</small></div><div class="resource-bar"><span id="cpu-bar"></span></div></div>
-            <div class="resource-row"><div class="resource-label"><span class="resource-symbol">▧</span><span>Graphics memory</span></div><div class="resource-value"><strong id="vram-value">—</strong><small id="gpu-name">GPU status</small></div><div class="resource-bar"><span id="vram-bar"></span></div></div>
-            <div class="resource-row"><div class="resource-label"><span class="resource-symbol">▱</span><span>Project storage</span></div><div class="resource-value"><strong id="storage-value">—</strong><small id="storage-detail">Free space</small></div><div class="resource-bar"><span id="storage-bar"></span></div></div>
-          </div>
-          <div class="preflight-banner" id="preflight-banner"><span class="preflight-mark" id="preflight-mark">✓</span><div><strong id="preflight-title">Checking resource preflight</strong><small id="preflight-text">Activation checks use the existing safety gates.</small></div></div>
-          <div class="residency-row"><span>OLLAMA MODEL RESIDENCY</span><code id="ollama-residency">Checking…</code></div>
-          <div class="residency-row"><span>CONTROL SERVER WORKING SET</span><code id="backend-memory">—</code></div>
-        </section>
+      <section class="screen" data-view="ai" aria-labelledby="ai-title" hidden>
+        <div class="screen-heading"><div><p class="eyebrow">SESSION POLICY</p><h1 id="ai-title">AI configuration</h1><p class="screen-subtitle">Local recognition and reasoning; choose how Santa speaks.</p></div><span class="config-lock-note" id="config-lock-note">Configuration applies after the next activation</span></div>
+        <div class="config-layout">
+          <section class="settings-panel panel">
+            <p class="eyebrow">VOICE & EXECUTION</p><h2>Choose the operating mode</h2>
+            <div class="form-grid settings-grid">
+              <label class="field"><span>TTS PROVIDER</span><select id="tts-provider"><option value="elevenlabs">ElevenLabs · Exclusive</option><option value="kokoro">Kokoro · Offline</option><option value="auto">Auto · Hybrid fallback</option></select></label>
+              <label class="field"><span>EXECUTION MODE</span><select id="execution-mode"><option value="auto">Automatic · Resource-aware</option><option value="sequential">Sequential · Lower memory</option><option value="performance">Performance · Resident Qwen</option></select></label>
+            </div>
+            <div class="model-summary"><span class="model-glyph">Q</span><div><small>LOCAL LANGUAGE MODEL</small><strong id="llm-model">Qwen2.5 3B · Ollama</strong><span id="llm-readiness">Readiness checked in Diagnostics</span></div><span class="local-tag">LOCAL</span></div>
+            <div class="toggle-row"><div><strong>Mock TTS testing</strong><small>Silent test stream; no remote TTS request or speech model</small></div><label class="switch"><input id="mock-tts" type="checkbox" aria-label="Enable mock TTS testing"><span></span></label></div>
+            <div class="toggle-row"><div><strong>Acknowledgement audio</strong><small>Occasional short, locally cached clips</small></div><label class="switch"><input id="acknowledgements" type="checkbox" aria-label="Enable acknowledgement audio"><span></span></label></div>
+            <div class="toggle-row"><div><strong>Cached welcome message</strong><small>Play only when a local welcome WAV is available</small></div><label class="switch"><input id="welcome-message" type="checkbox" aria-label="Enable cached welcome audio"><span></span></label></div>
+            <label class="field timeout-field"><span>SESSION INACTIVITY RESET · SECONDS</span><input id="inactivity-timeout-seconds" type="number" min="30" max="3600" step="30" value="300"></label>
+            <p class="inline-feedback" id="config-feedback" role="status"></p>
+          </section>
+          <aside class="policy-note panel"><span class="policy-mark" aria-hidden="true">✳</span><p class="eyebrow">PRIVACY & SAFETY</p><h2>Local by design</h2><p>Speech recognition and Qwen response generation run locally. Visitor audio and bounded conversation history remain in memory only.</p><div class="policy-rule"><span>01</span><p>Only the validated Santa response is sent to the selected TTS provider.</p></div><div class="policy-rule"><span>02</span><p>Mock mode submits silent test audio and never calls ElevenLabs.</p></div><div class="policy-rule"><span>03</span><p>Changing settings is disabled while the session is active.</p></div></aside>
+        </div>
+      </section>
 
-        <section class="panel section-card budget-card">
-          <div class="section-title"><div class="section-icon cream-icon">◎</div><div><h2>ElevenLabs allowance</h2><p>Application test allowance · separate from account quota.</p></div></div>
-          <div class="budget-status"><span class="budget-lock">⌑</span><div><strong id="budget-state">Loading allowance</strong><small id="budget-note">The application ledger is checked locally.</small></div></div>
-          <div class="budget-meter-block"><div class="budget-meter-head"><span>COMBINED REQUESTS CONSUMED</span><strong id="budget-requests">—</strong></div><div class="budget-track"><span id="request-bar"></span></div></div>
-          <div class="budget-meter-block"><div class="budget-meter-head"><span>COMBINED CHARACTERS CONSUMED</span><strong id="budget-characters">—</strong></div><div class="budget-track"><span id="character-bar"></span></div></div>
-          <div class="budget-foot"><span>Currently available</span><strong id="budget-remaining">—</strong></div>
-          <p class="privacy-note" id="budget-current">Historical and current allowance details</p>
-        </section>
+      <section class="screen" data-view="diagnostics" aria-labelledby="diagnostics-title" hidden>
+        <div class="screen-heading"><div><p class="eyebrow">READ-ONLY HEALTH</p><h1 id="diagnostics-title">Diagnostics</h1><p class="screen-subtitle">Live measurements and guarded activation readiness.</p></div><span class="refresh-note" id="resource-updated">Waiting for first sample</span></div>
+        <div class="diagnostics-grid">
+          <section class="settings-panel panel">
+            <div class="settings-heading"><div><p class="eyebrow">HOST RESOURCES</p><h2>System health</h2></div></div>
+            <div class="resource-grid">
+              <article class="resource-tile"><span>AVAILABLE RAM</span><strong id="ram-value">—</strong><small id="ram-detail">Available / total</small><div class="resource-bar"><span id="ram-bar"></span></div></article>
+              <article class="resource-tile"><span>CPU UTILIZATION</span><strong id="cpu-value">—</strong><small>System sample</small><div class="resource-bar"><span id="cpu-bar"></span></div></article>
+              <article class="resource-tile"><span>GPU MEMORY</span><strong id="vram-value">—</strong><small id="gpu-name">NVIDIA telemetry</small><div class="resource-bar"><span id="vram-bar"></span></div></article>
+              <article class="resource-tile"><span>PROJECT STORAGE</span><strong id="storage-value">—</strong><small id="storage-detail">Free space</small><div class="resource-bar"><span id="storage-bar"></span></div></article>
+            </div>
+            <div class="preflight-banner" id="preflight-banner"><span class="preflight-mark" id="preflight-mark">…</span><div><strong id="preflight-title">Checking resource preflight</strong><small id="preflight-text">Existing RAM and VRAM gates apply.</small></div></div>
+            <div class="diagnostic-lines"><div><span>OLLAMA MODEL RESIDENCY</span><code id="ollama-residency">Checking…</code></div><div><span>LOCAL QWEN MODEL</span><code id="qwen-readiness">Checking…</code></div><div><span>FASTER WHISPER CACHE</span><code id="whisper-cache">Checking…</code></div><div><span>DASHBOARD WORKING SET</span><code id="backend-memory">—</code></div></div>
+          </section>
+          <section class="settings-panel panel allowance-panel">
+            <p class="eyebrow">REMOTE TTS SAFEGUARD</p><h2>ElevenLabs application allowance</h2>
+            <p class="muted-copy">These are local test caps, separate from the provider's account quota. This panel is read-only.</p>
+            <div class="allowance-status"><span class="allowance-mark" aria-hidden="true">⌑</span><div><strong id="budget-state">Loading allowance</strong><small id="budget-note">Local allowance status</small></div></div>
+            <div class="budget-meter-block"><div class="meter-caption"><span>COMBINED REQUESTS</span><strong id="budget-requests">—</strong></div><div class="resource-bar"><span id="request-bar"></span></div></div>
+            <div class="budget-meter-block"><div class="meter-caption"><span>COMBINED CHARACTERS</span><strong id="budget-characters">—</strong></div><div class="resource-bar"><span id="character-bar"></span></div></div>
+            <div class="budget-foot"><span>Currently available</span><strong id="budget-remaining">—</strong></div><p class="allowance-detail" id="budget-current">Historical and current usage detail</p>
+          </section>
+          <section class="settings-panel panel latency-panel">
+            <p class="eyebrow">LATEST COMPLETED TURN</p><h2>Latency breakdown</h2><p class="muted-copy">Measured stage times; the actual audio handoff is not the same as audible onset.</p>
+            <div class="latency-list" id="latency-list"><p class="empty-inline">No completed-turn measurements yet.</p></div>
+          </section>
+          <section class="settings-panel panel error-panel">
+            <p class="eyebrow">RECOVERY</p><h2>Current issue</h2><p id="diagnostic-error" class="diagnostic-error">No reported session error.</p><p class="muted-copy">Use the readiness message above before activation. If a selected device is missing, refresh endpoints and choose it explicitly.</p>
+          </section>
+        </div>
+      </section>
 
-        <section class="panel section-card conversation-card">
-          <div class="section-title"><div class="section-icon green-icon">◉</div><div><h2>Live conversation</h2><p>Current turn details remain in memory only.</p></div><span class="privacy-tag">⌑ PRIVATE</span></div>
-          <div class="conversation-state"><span class="pulse-dot" id="conversation-dot"></span><span id="conversation-status">No active conversation</span><span class="conversation-provider" id="conversation-provider"></span></div>
-          <div class="utterance-box"><div class="utterance-heading"><span>VISITOR</span><span class="live-wave" id="listen-wave"><i></i><i></i><i></i><i></i><i></i></span></div><p id="visitor-text" class="empty-copy">Visitor transcript will appear here when a turn is processed.</p></div>
-          <div class="utterance-box response-box"><div class="utterance-heading"><span>SANTA</span><span class="speaking-indicator" id="speak-indicator">VOICE OUTPUT</span></div><p id="santa-text" class="empty-copy">Santa’s validated response will appear here.</p></div>
-          <div class="turn-footer"><span>LAST TURN LATENCY</span><strong id="turn-latency">—</strong><span class="privacy-note">Transcripts are not written to disk</span></div>
-          <p class="inline-feedback error-feedback" id="session-error" role="status"></p>
-        </section>
-
-      </div>
-      <footer class="page-footer"><span><i></i> Santa services run on this computer</span><span>Audio and conversation data remain in memory</span></footer>
+      <footer class="page-footer"><span><i aria-hidden="true"></i> Santa services run on this computer</span><span>Audio and conversation data remain in memory</span></footer>
     </main>
   </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
