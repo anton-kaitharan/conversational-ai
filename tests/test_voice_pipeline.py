@@ -293,15 +293,22 @@ class WorkerSafetyTests(unittest.TestCase):
 
         class Capture:
             dropped_blocks = 0
+            source_rate = 16_000
+            channels = 1
             def __init__(self, *, device, gain): pass
             def __enter__(self): return self
             def __exit__(self, *_args): pass
             def read(self, timeout=0.25): return np.ones(1024, dtype=np.float32) * 0.01
+            def read_with_diagnostics(self, timeout=0.25):
+                block = self.read(timeout)
+                return block, block.copy(), {"sample_count": block.size, "raw_rms": 0.01,
+                    "raw_peak": 0.01, "rms_after_gain": 0.01, "peak_after_gain": 0.01,
+                    "raw_clipping_percent": 0.0, "clipping_percent": 0.0}
 
         class Segmenter:
             speech_start_count = 0
             def __init__(self, *_args, **_kwargs): pass
-            def process(self, block):
+            def process(self, block, **_kwargs):
                 self.speech_start_count += 1
                 return [SpeechUtterance(np.asarray(block), 1.0, 2.0, 0.6)]
 

@@ -75,6 +75,7 @@ class VoiceConversationPipeline:
         sleep: Callable[[float], None] = time.sleep,
         on_state: Callable[[ConversationState], None] | None = None,
         on_transcript: Callable[[str], None] | None = None,
+        on_transcription: Callable[[Any], None] | None = None,
         on_response: Callable[[str], None] | None = None,
         on_rejection: Callable[[str], None] | None = None,
         start_acknowledgement: Callable[[], Callable[[], dict[str, float]] | None] | None = None,
@@ -88,6 +89,7 @@ class VoiceConversationPipeline:
         self.playback_tail_seconds = playback_tail_seconds
         self._sleep = sleep
         self._on_transcript = on_transcript
+        self._on_transcription = on_transcription
         self._on_response = on_response
         self._on_rejection = on_rejection
         self._start_acknowledgement = start_acknowledgement
@@ -140,6 +142,8 @@ class VoiceConversationPipeline:
                 self.machine.transition(ConversationState.SPEECH_DETECTED)
             self.machine.transition(ConversationState.TRANSCRIBING)
             result = self._transcribe(audio)
+            if self._on_transcription:
+                self._on_transcription(result)
             if self.state == ConversationState.STOPPED:
                 return None
             if control_revision != self._control_revision:

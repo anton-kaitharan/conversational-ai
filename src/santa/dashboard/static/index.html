@@ -113,8 +113,19 @@
             <label class="field"><span>MICROPHONE</span><select id="input-device" aria-label="Microphone input"><option value="">Recommended microphone</option></select></label>
             <label class="field"><span>SPEAKER</span><select id="output-device" aria-label="Speaker output"><option value="">Recommended speaker</option></select></label>
           </div>
+          <div class="calibration-panel" aria-labelledby="calibration-title">
+            <div><p class="eyebrow">GUIDED CALIBRATION · 4 SECONDS EACH</p><h3 id="calibration-title">Measure noise, then normal speech</h3>
+              <p>First keep the room quiet. Then speak a normal sentence from your usual position. Only numeric summaries stay in memory; audio is discarded.</p></div>
+            <div class="audio-actions"><button class="button button-secondary" id="calibrate-noise" type="button">Measure silence</button><button class="button button-secondary" id="calibrate-speech" type="button">Measure my speech</button></div>
+            <p class="calibration-result" id="calibration-noise-result" aria-live="polite">Background measurement: not measured.</p>
+            <p class="calibration-result" id="calibration-speech-result" aria-live="polite">Speech measurement: not measured.</p>
+            <p class="calibration-result" id="calibration-recommendation" aria-live="polite">Complete both measurements to see signal separation and suggested settings.</p>
+            <button class="button button-primary" id="apply-calibration" type="button" disabled>Review and apply measured settings</button>
+          </div>
           <div class="audio-actions"><button class="button button-secondary" id="test-mic" type="button">Test microphone pickup</button><button class="button button-quiet" id="test-speaker" type="button">Play cached speaker test</button><span class="language-note">Recognition language <strong>English</strong></span></div>
           <div class="mic-test-result"><div class="meter-caption"><span>LAST MEASURED INPUT</span><strong id="mic-level-text-setup">Waiting for microphone test</strong></div><div class="signal-track"><span class="meter-fill" id="mic-level-setup"></span></div></div>
+          <div class="calibration-result" id="utterance-diagnostics" aria-live="polite">Finalized utterance diagnostics appear here during a session.</div>
+          <div class="calibration-result" id="transcription-diagnostics" aria-live="polite">Whisper timing and rejection category appear here after recognition.</div>
           <p class="inline-feedback" id="audio-feedback" role="status"></p>
         </section>
         <section class="settings-panel panel">

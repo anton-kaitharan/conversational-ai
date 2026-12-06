@@ -79,6 +79,9 @@ class SpeechUtterance:
     speech_ended_at: float
     endpoint_latency_seconds: float
     truncated: bool = False
+    raw_audio: Any = None
+    vad_confidence: float | None = None
+    speech_frames: int = 0
 
 
 class UtteranceSegmenter:
@@ -109,7 +112,10 @@ class UtteranceSegmenter:
         self.min_speech_frames = max(1, round(min_speech_ms * sample_rate / 1000 / frame_samples))
         self.max_frames = max(1, round(max_utterance_ms * sample_rate / 1000 / frame_samples))
         self._pre_roll: deque[Any] = deque(maxlen=self.pre_roll_frames)
+        self._raw_pre_roll: deque[Any] = deque(maxlen=self.pre_roll_frames)
         self._frames: list[Any] = []
+        self._raw_frames: list[Any] = []
+        self._speech_probabilities: list[float] = []
         self._active = False
         self._speech_frames = 0
         self._quiet_frames = 0
@@ -117,6 +123,7 @@ class UtteranceSegmenter:
         self._last_speech_at = 0.0
         self.speech_start_count = 0
         self._pending: Any = None
+        self._raw_pending: Any = None
 
     @property
     def active(self) -> bool:
@@ -126,12 +133,16 @@ class UtteranceSegmenter:
     def speech_started_at(self) -> float:
         return self._speech_started
 
-    def process_frame(self, frame: Any, *, now: float | None = None) -> SpeechUtterance | None:
+    def process_frame(self, frame: Any, *, raw_frame: Any | None = None,
+                      now: float | None = None) -> SpeechUtterance | None:
         import numpy as np
 
         data = np.asarray(frame, dtype=np.float32).reshape(-1)
+        raw = data if raw_frame is None else np.asarray(raw_frame, dtype=np.float32).reshape(-1)
         if data.size != self.frame_samples:
             raise ValueError(f"VAD frame must contain {self.frame_samples} samples")
+        if raw.size != self.frame_samples:
+            raise ValueError(f"Raw audio frame must contain {self.frame_samples} samples")
         timestamp = time.perf_counter() if now is None else now
         probability = self.model.probability(data)
         speech = probability >= self.threshold
@@ -139,6 +150,7 @@ class UtteranceSegmenter:
         if not self._active:
             if not speech:
                 self._pre_roll.append(data.copy())
+                self._raw_pre_roll.append(raw.copy())
                 return None
             self._active = True
             self._speech_started = timestamp
@@ -146,13 +158,18 @@ class UtteranceSegmenter:
             self.speech_start_count += 1
             self._frames = list(self._pre_roll)
             self._frames.append(data.copy())
+            self._raw_frames = list(self._raw_pre_roll)
+            self._raw_frames.append(raw.copy())
             self._speech_frames = 1
+            self._speech_probabilities = [probability]
             self._quiet_frames = 0
             return None
 
         self._frames.append(data.copy())
+        self._raw_frames.append(raw.copy())
         if speech:
             self._speech_frames += 1
+            self._speech_probabilities.append(probability)
             self._quiet_frames = 0
             self._last_speech_at = timestamp
         else:
@@ -171,15 +188,23 @@ class UtteranceSegmenter:
             speech_ended_at=timestamp,
             endpoint_latency_seconds=max(0.0, timestamp - self._last_speech_at),
             truncated=truncated,
+            raw_audio=np.concatenate(self._raw_frames).astype(np.float32, copy=False),
+            vad_confidence=(float(np.mean(self._speech_probabilities)) if self._speech_probabilities else None),
+            speech_frames=self._speech_frames,
         )
         self._reset()
         return utterance
 
-    def process(self, samples: Any, *, now: float | None = None) -> list[SpeechUtterance]:
+    def process(self, samples: Any, *, raw_samples: Any | None = None,
+                now: float | None = None) -> list[SpeechUtterance]:
         import numpy as np
 
         data = np.asarray(samples, dtype=np.float32).reshape(-1)
+        raw_data = data if raw_samples is None else np.asarray(raw_samples, dtype=np.float32).reshape(-1)
+        if raw_data.size != data.size:
+            raise ValueError("Raw and processed audio must contain the same number of samples")
         joined = data if self._pending is None else np.concatenate((self._pending, data))
+        raw_joined = raw_data if self._raw_pending is None else np.concatenate((self._raw_pending, raw_data))
         utterances: list[SpeechUtterance] = []
         frame_count = joined.size // self.frame_samples
         block_timestamp = time.perf_counter() if now is None else now
@@ -189,21 +214,27 @@ class UtteranceSegmenter:
                 self.frame_samples / self.sample_rate
             )
             utterance = self.process_frame(
-                joined[start:start + self.frame_samples], now=frame_timestamp
+                joined[start:start + self.frame_samples], raw_frame=raw_joined[start:start + self.frame_samples],
+                now=frame_timestamp
             )
             if utterance:
                 utterances.append(utterance)
         consumed = frame_count * self.frame_samples
         self._pending = joined[consumed:].copy()
+        self._raw_pending = raw_joined[consumed:].copy()
         return utterances
 
     def _reset(self) -> None:
         self._active = False
         self._frames = []
+        self._raw_frames = []
+        self._speech_probabilities = []
         self._speech_frames = 0
         self._quiet_frames = 0
         self._last_speech_at = 0.0
         self._pre_roll.clear()
+        self._raw_pre_roll.clear()
         self._pending = None
+        self._raw_pending = None
         self.model.reset()
 

@@ -257,6 +257,19 @@ class DashboardControlTests(unittest.TestCase):
         control._apply_event({"type": "audio_rejected", "reason": "empty transcript"})
         self.assertIn("Faster Whisper returned no words", control.status()["error"])
 
+    def test_utterance_and_transcription_diagnostics_are_numeric_and_sanitized(self):
+        control = SantaControl(root=PROJECT_ROOT)
+        control._apply_event({"type": "utterance_diagnostics", "raw_rms": .01,
+                              "rms_after_gain": .02, "clipping_percent": 0,
+                              "speech_duration_seconds": 1.0, "sample_count": 20_000,
+                              "sample_rate": 16_000, "transcript": "secret text"})
+        control._apply_event({"type": "transcription_diagnostics", "inference_seconds": .5,
+                              "audio_seconds": 1.25, "rejection_reason": "no-speech rejection"})
+        status = control.status()
+        self.assertAlmostEqual(status["utterance_diagnostics"]["rms_after_gain"], .02)
+        self.assertEqual(status["transcription_diagnostics"]["rejection_category"], "no_speech_rejection")
+        self.assertNotIn("transcript", status["utterance_diagnostics"])
+
     def test_configuration_validation_and_running_lockout(self):
         control = self._control()
         with self.assertRaisesRegex(ValueError, "provider"):
@@ -364,6 +377,52 @@ class DashboardControlTests(unittest.TestCase):
             control.test_microphone(None)
         with self.assertRaisesRegex(RuntimeError, "Stop Santa"):
             control.test_speaker(None)
+        control.shutdown()
+
+    def test_microphone_calibration_requires_both_stages_and_applies_only_measured_values(self):
+        control = SantaControl(root=PROJECT_ROOT)
+        control._config["input_device"] = 2
+        control.devices = lambda: {"inputs": [{"id": 2, "name": "Microphone A"}], "outputs": []}
+        class Capture:
+            source_rate, channels = 48_000, 1
+            signal = 0.001
+            def __init__(self, *, device, gain): self.device, self.gain = device, gain
+            def __enter__(self): return self
+            def __exit__(self, *_args): pass
+            def read_with_diagnostics(self, timeout=0.5):
+                amp = type(self).signal
+                return None, None, {"sample_count": 16_000, "raw_rms": amp,
+                    "raw_peak": amp, "rms_after_gain": amp * self.gain,
+                    "peak_after_gain": amp * self.gain, "raw_clipping_percent": 0.0,
+                    "clipping_percent": 0.0}
+        clock = [0.0]
+        def monotonic():
+            clock[0] += 0.5
+            return clock[0]
+        with patch("santa.audio.capture.MicrophoneCapture", Capture), \
+             patch("santa.dashboard.control.time.monotonic", side_effect=monotonic):
+            with self.assertRaisesRegex(RuntimeError, "Complete both"):
+                control.apply_microphone_recommendation({"input_gain": 1.5, "minimum_audio_rms": 0.00375})
+            noise = control.calibrate_microphone("noise", 2, seconds=2)
+            Capture.signal = 0.02
+            speech = control.calibrate_microphone("speech", 2, seconds=2)
+            self.assertEqual(noise["measurement"]["source_rate"], 48_000)
+            self.assertGreater(speech["recommendation"]["speech_to_noise_db"], 20)
+            self.assertTrue(speech["recommendation"]["apply_allowed"])
+            with self.assertRaisesRegex(ValueError, "calculated from the completed calibration"):
+                control.apply_microphone_recommendation({"input_gain": 2.0, "minimum_audio_rms": 0.00375})
+            applied = control.apply_microphone_recommendation({
+                "input_gain": speech["recommendation"]["input_gain"],
+                "minimum_audio_rms": speech["recommendation"]["minimum_audio_rms"],
+            })
+        self.assertAlmostEqual(applied["input_gain"], 1.5)
+        self.assertFalse(speech["saved"])
+
+    def test_microphone_calibration_refuses_while_santa_owns_input(self):
+        control = self._control()
+        control.start()
+        with self.assertRaisesRegex(RuntimeError, "Stop Santa"):
+            control.calibrate_microphone("noise", None)
         control.shutdown()
 
     def test_invalid_device_ids_are_rejected(self):

@@ -133,6 +133,9 @@ class SantaControl:
         self._latency: float | None = None
         self._latency_metrics: dict[str, float] = {}
         self._audio_level: dict[str, float] | None = None
+        self._utterance_diagnostics: dict[str, Any] | None = None
+        self._transcription_diagnostics: dict[str, Any] | None = None
+        self._calibration: dict[str, Any] = {}
         self._event_sequence = 0
         self._error = ""
         self._startup_stage = ""
@@ -314,6 +317,8 @@ class SantaControl:
             self._latency = None
             self._latency_metrics = {}
             self._audio_level = None
+            self._utterance_diagnostics = None
+            self._transcription_diagnostics = None
             self._events.clear()
             self._history.clear()
             self._started_at = time.monotonic()
@@ -419,9 +424,37 @@ class SantaControl:
                 self._audio_level = {"rms": round(float(rms), 6), "peak": round(float(peak), 6),
                                      "at": time.monotonic()}
             return
+        if kind == "utterance_diagnostics":
+            fields = ("raw_rms", "raw_peak", "rms_after_gain", "peak_after_gain", "raw_clipping_percent",
+                      "clipping_percent", "speech_duration_seconds", "finalized_audio_seconds", "sample_count",
+                      "vad_confidence", "endpoint_seconds", "minimum_rms", "gain", "source_rate",
+                      "source_channels", "channels_after_mix")
+            self._utterance_diagnostics = {
+                key: round(float(value), 6) if value is not None else None
+                for key, value in event.items()
+                if key in fields and isinstance(value, (int, float)) and not isinstance(value, bool)
+                and abs(value) < 1_000_000_000
+            }
+            self._utterance_diagnostics["truncated"] = bool(event.get("truncated", False))
+            self._utterance_diagnostics["sample_rate"] = 16_000
+        elif kind == "transcription_diagnostics":
+            reason = str(event.get("rejection_reason") or "")
+            category = ("weak_audio_rejected_before_transcription" if reason.startswith("audio RMS") else
+                        "no_speech_rejection" if "no-speech" in reason else
+                        "repetitive_transcript_rejection" if "repetitive transcript" in reason else
+                        "empty_whisper_output" if reason == "empty transcript" or not event.get("has_text", True) else
+                        "accepted" if not reason else "other_rejection")
+            self._transcription_diagnostics = {
+                "inference_seconds": round(_finite_number(event.get("inference_seconds")) or 0.0, 4),
+                "audio_seconds": round(_finite_number(event.get("audio_seconds")) or 0.0, 4),
+                "language_probability": _finite_number(event.get("language_probability")),
+                "rejection_category": category,
+            }
         if kind in {"reset", "activation_started"}:
             self._events.clear()
             self._history.clear()
+            self._utterance_diagnostics = None
+            self._transcription_diagnostics = None
         if kind == "state" and event.get("state") in STATES:
             self._state = event["state"]
         elif kind == "startup_stage":
@@ -480,6 +513,10 @@ class SantaControl:
                 self._error = "Speech was heard but its level was too low for transcription. Raise microphone gain or lower the minimum audio RMS setting."
             elif reason == "empty transcript":
                 self._error = "Speech was heard, but Faster Whisper returned no words. Try a shorter sentence and speak toward the selected microphone."
+            elif "no-speech rejection" in reason:
+                self._error = "Faster Whisper classified the finalized audio as no speech. Check mic level and VAD boundaries, then retry speaking clearly."
+            elif "stale utterance" in reason:
+                self._error = "A finalized utterance waited too long to process and was discarded. Reduce background speech or restart listening."
             elif "repetitive transcript" in reason:
                 self._error = "Speech was discarded as repetitive background audio. Reduce background noise or speak closer to the microphone."
             else:
@@ -591,6 +628,8 @@ class SantaControl:
                     "startup_message": (STARTUP_STAGES.get(self._startup_stage, "Starting Santa")
                                         if self._state == "INITIALIZING" else None),
                     "startup_stage_timings_seconds": dict(self._startup_stage_timings),
+                    "utterance_diagnostics": dict(self._utterance_diagnostics) if self._utterance_diagnostics else None,
+                    "transcription_diagnostics": dict(self._transcription_diagnostics) if self._transcription_diagnostics else None,
                     "initialization_seconds": round(initialization_seconds, 1)
                     if initialization_seconds is not None else None}
 
@@ -710,24 +749,176 @@ class SantaControl:
         with self._lock:
             if self._proc is not None and self._proc.poll() is None:
                 raise RuntimeError("Stop Santa before testing the microphone")
-            import numpy as np
             from santa.audio.capture import MicrophoneCapture
 
-            blocks = []
             started = time.monotonic()
+            raw_squares = processed_squares = 0.0
+            raw_peak = processed_peak = 0.0
+            raw_clipped = processed_clipped = samples = 0
+            channel_squares: list[float] = []
+            retention_sum = 0.0
             with MicrophoneCapture(device=device, gain=float(self._config["input_gain"])) as capture:
+                source_rate, source_channels = capture.source_rate, capture.channels
                 while time.monotonic() - started < seconds:
                     try:
-                        blocks.append(capture.read(timeout=min(0.5, seconds)))
+                        _processed, _raw, metrics = capture.read_with_diagnostics(timeout=min(0.5, seconds))
                     except TimeoutError:
                         continue
-            if not blocks:
+                    count = int(metrics["sample_count"])
+                    samples += count
+                    raw_squares += float(metrics["raw_rms"]) ** 2 * count
+                    processed_squares += float(metrics["rms_after_gain"]) ** 2 * count
+                    raw_peak = max(raw_peak, float(metrics["raw_peak"]))
+                    processed_peak = max(processed_peak, float(metrics["peak_after_gain"]))
+                    raw_clipped += round(float(metrics["raw_clipping_percent"]) * count / 100)
+                    processed_clipped += round(float(metrics["clipping_percent"]) * count / 100)
+                    levels = metrics.get("channel_rms", [])
+                    while len(channel_squares) < len(levels):
+                        channel_squares.append(0.0)
+                    for index, level in enumerate(levels):
+                        channel_squares[index] += float(level) ** 2 * count
+                    retention_sum += float(metrics.get("mono_retention", 1.0)) * count
+            if not samples:
                 raise RuntimeError("No microphone samples arrived during the test")
-            audio = np.concatenate(blocks)
-            rms = float(np.sqrt(np.mean(np.square(audio, dtype=np.float64))))
-            return {"duration_seconds": round(time.monotonic()-started, 2), "rms": round(rms, 6),
-                    "peak": round(float(np.max(np.abs(audio))), 6), "samples": int(audio.size),
-                    "saved": False}
+            return {"duration_seconds": round(time.monotonic()-started, 2),
+                    "rms": round((processed_squares / samples) ** 0.5, 6),
+                    "raw_rms": round((raw_squares / samples) ** 0.5, 6),
+                    "peak": round(processed_peak, 6), "raw_peak": round(raw_peak, 6),
+                    "clipping_percent": round(processed_clipped * 100 / samples, 4),
+                    "samples": samples, "sample_rate": 16_000, "channels_after_mix": 1,
+                    "source_rate": source_rate, "source_channels": source_channels,
+                    "channel_rms": [round((value / samples) ** 0.5, 6) for value in channel_squares],
+                    "mono_retention": round(retention_sum / samples, 4),
+                    "dtype": "float32", "normalization": "none; float32 remains in [-1, 1]",
+                    "gain": float(self._config["input_gain"]), "saved": False}
+
+    def calibrate_microphone(self, stage: str, device: int | None, seconds: float = 4.0) -> dict[str, Any]:
+        """Measure one guided silent/speech interval; retain only aggregate numbers in memory."""
+        if stage not in {"noise", "speech"}:
+            raise ValueError("Calibration stage must be noise or speech")
+        with self._lock:
+            if self._proc is not None and self._proc.poll() is None:
+                raise RuntimeError("Stop Santa before calibrating the microphone")
+            if seconds < 2 or seconds > 10:
+                raise ValueError("Calibration sample duration must be between 2 and 10 seconds")
+            import math
+            from santa.audio.capture import MicrophoneCapture
+
+            sums = {key: 0.0 for key in ("raw_rms", "rms_after_gain")}
+            peaks = {key: 0.0 for key in ("raw_peak", "peak_after_gain")}
+            clipped = {key: 0 for key in ("raw_clipping_percent", "clipping_percent")}
+            samples = 0
+            channel_squares: list[float] = []
+            retention_sum = 0.0
+            started = time.monotonic()
+            with MicrophoneCapture(device=device, gain=float(self._config["input_gain"])) as capture:
+                source_rate, source_channels = capture.source_rate, capture.channels
+                while time.monotonic() - started < seconds:
+                    try:
+                        _processed, _raw, measured = capture.read_with_diagnostics(timeout=0.5)
+                    except TimeoutError:
+                        continue
+                    count = int(measured["sample_count"])
+                    samples += count
+                    for key in sums:
+                        sums[key] += float(measured[key]) ** 2 * count
+                    for key in peaks:
+                        peaks[key] = max(peaks[key], float(measured[key]))
+                    for key in clipped:
+                        clipped[key] += round(float(measured[key]) * count / 100)
+                    levels = measured.get("channel_rms", [])
+                    while len(channel_squares) < len(levels):
+                        channel_squares.append(0.0)
+                    for index, level in enumerate(levels):
+                        channel_squares[index] += float(level) ** 2 * count
+                    retention_sum += float(measured.get("mono_retention", 1.0)) * count
+            if not samples:
+                raise RuntimeError("No microphone samples arrived during calibration")
+            result = {key: (sums[key] / samples) ** 0.5 for key in sums}
+            result.update({key: peaks[key] for key in peaks})
+            result.update({key: clipped[key] * 100 / samples for key in clipped})
+            result.update({"stage": stage, "duration_seconds": time.monotonic() - started,
+                           "sample_count": samples, "sample_rate": 16_000,
+                           "source_rate": source_rate, "source_channels": source_channels,
+                           "channels_after_mix": 1, "dtype": "float32",
+                           "channel_rms": [(value / samples) ** 0.5 for value in channel_squares],
+                           "mono_retention": retention_sum / samples,
+                           "device": device,
+                           "device_name": next((item["name"] for item in self.devices()["inputs"]
+                                                if item["id"] == device), "System default" if device is None else "Unavailable"),
+                           "configured_device": self._config["input_device"],
+                           "gain": float(self._config["input_gain"])})
+            self._calibration[stage] = result
+            recommendation = None
+            if "noise" in self._calibration and "speech" in self._calibration:
+                noise, speech = self._calibration["noise"], self._calibration["speech"]
+                raw_speech = float(speech["raw_rms"])
+                raw_noise = float(noise["raw_rms"])
+                separation_db = 20 * math.log10(max(raw_speech, 1e-9) / max(raw_noise, 1e-9))
+                recommended_gain = min(4.0, max(0.1, 0.03 / max(raw_speech, 1e-9)))
+                speech_target_rms = raw_speech * recommended_gain
+                recommended_rms = min(0.05, max(0.0001, min(speech_target_rms * 0.5,
+                                                            max(raw_noise * recommended_gain * 2.5,
+                                                                speech_target_rms * 0.12))))
+                warnings = []
+                if raw_speech < 0.003:
+                    warnings.append("Speech level is very weak; move closer or check the selected microphone and Windows input level.")
+                if raw_noise > 0.005:
+                    warnings.append("Background noise is high; reduce nearby noise before raising microphone gain.")
+                if float(noise["mono_retention"]) < 0.5 or float(speech["mono_retention"]) < 0.5:
+                    warnings.append("Averaging the input channels strongly attenuated the signal; verify the stereo input's channel routing before calibrating gain.")
+                if float(speech["clipping_percent"]) >= 0.1 or float(speech["raw_clipping_percent"]) >= 0.1:
+                    warnings.append("Speech sample clips at the current gain; lower gain before applying any recommendation.")
+                if float(noise["clipping_percent"]) >= 0.1 or float(noise["raw_clipping_percent"]) >= 0.1:
+                    warnings.append("Background sample clips at the current gain; check the input device level before calibrating speech.")
+                if separation_db < 10:
+                    warnings.append("Speech is less than 10 dB above the measured background; threshold changes may not isolate speech reliably.")
+                if speech["device"] != noise["device"]:
+                    warnings.append("Noise and speech measurements used different devices; repeat both stages on the same microphone.")
+                if speech["device"] != self._config["input_device"]:
+                    warnings.append("The calibration device differs from Santa's configured microphone; select and save the intended device.")
+                recommendation = {"speech_to_noise_db": round(separation_db, 2),
+                                  "input_gain": round(recommended_gain, 2),
+                                  "minimum_audio_rms": round(recommended_rms, 5),
+                                  "warnings": warnings,
+                                  "apply_allowed": speech["device"] == noise["device"] and separation_db >= 10
+                                  and speech["device"] == self._config["input_device"]
+                                  and float(speech["clipping_percent"]) < 0.1
+                                  and float(speech["raw_clipping_percent"]) < 0.1
+                                  and float(noise["clipping_percent"]) < 0.1
+                                  and float(noise["raw_clipping_percent"]) < 0.1
+                                  and float(noise["mono_retention"]) >= 0.5
+                                  and float(speech["mono_retention"]) >= 0.5}
+            return {"measurement": {key: round(float(value), 6) if isinstance(value, float) else value
+                                     for key, value in result.items()},
+                    "recommendation": recommendation, "saved": False}
+
+    def apply_microphone_recommendation(self, values: dict[str, Any]) -> dict[str, Any]:
+        if set(values) != {"input_gain", "minimum_audio_rms"}:
+            raise ValueError("Only measured microphone gain and RMS recommendations may be applied")
+        if not self._calibration or "noise" not in self._calibration or "speech" not in self._calibration:
+            raise RuntimeError("Complete both silent-noise and spoken-speech calibration stages first")
+        noise, speech = self._calibration["noise"], self._calibration["speech"]
+        import math
+        separation = 20 * math.log10(max(float(speech["raw_rms"]), 1e-9) /
+                                     max(float(noise["raw_rms"]), 1e-9))
+        if (noise["device"] != speech["device"] or speech["device"] != self._config["input_device"]
+                or separation < 10 or speech["clipping_percent"] >= 0.1
+                or speech["raw_clipping_percent"] >= 0.1
+                or noise["clipping_percent"] >= 0.1
+                or noise["raw_clipping_percent"] >= 0.1
+                or noise["mono_retention"] < 0.5 or speech["mono_retention"] < 0.5):
+            raise RuntimeError("Calibration does not support applying settings; resolve its warnings and measure again")
+        raw_speech, raw_noise = float(speech["raw_rms"]), float(noise["raw_rms"])
+        expected_gain = round(min(4.0, max(0.1, 0.03 / max(raw_speech, 1e-9))), 2)
+        speech_target_rms = raw_speech * expected_gain
+        expected_rms = round(min(0.05, max(0.0001, min(speech_target_rms * 0.5,
+                                                       max(raw_noise * expected_gain * 2.5,
+                                                           speech_target_rms * 0.12)))), 5)
+        if (abs(float(values["input_gain"]) - expected_gain) > 0.005
+                or abs(float(values["minimum_audio_rms"]) - expected_rms) > 0.000005):
+            raise ValueError("Only the settings calculated from the completed calibration may be applied")
+        return self.set_config(values)
 
     def test_speaker(self, device: int | None) -> dict[str, Any]:
         with self._lock:

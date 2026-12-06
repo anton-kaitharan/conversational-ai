@@ -21,6 +21,7 @@ let seenEventIds = new Set();
 let historyIds = new Set();
 let lastHistoryTurns = 0;
 let lastStatus = {state: "STOPPED", active: false, turns: 0};
+let microphoneRecommendation = null;
 
 function toast(message) {
   const node = $("toast"); node.textContent = message; node.classList.add("show");
@@ -86,6 +87,8 @@ function updateState(status) {
   $("stop").disabled = busy || !status.active;
   $("reset").disabled = busy || !status.active;
   for (const id of settingIds) $(id).disabled = busy || status.active;
+  for (const id of ["test-mic", "test-speaker", "calibrate-noise", "calibrate-speech", "apply-calibration"])
+    $(id).disabled = busy || status.active || (id === "apply-calibration" && !microphoneRecommendation?.apply_allowed);
   setCurrentText("visitor-text", status.visitor_transcript, "The recognized utterance appears here after speech is finalized.");
   setCurrentText("santa-text", status.santa_response, "Santa’s validated response will appear here.");
   $("conversation-provider").textContent = status.provider ? `LAST TTS · ${status.provider.toUpperCase()}` : `TTS · ${(config.tts_provider || "elevenlabs").toUpperCase()}`;
@@ -113,6 +116,14 @@ function updateState(status) {
   if ((status.latency_metrics || {}).total_seconds != null) renderLatency(status.latency_metrics);
   if (status.mic_level) updateMicLevel(status.mic_level.rms, status.mic_level.peak, status.mic_level.age_seconds);
   else if (status.active) updateMicLevel(0, 0, 99);
+  const audio = status.utterance_diagnostics;
+  $("utterance-diagnostics").textContent = audio
+    ? `Finalized utterance · raw RMS ${Number(audio.raw_rms).toFixed(5)} → after gain ${Number(audio.rms_after_gain).toFixed(5)} · peak ${Number(audio.peak_after_gain).toFixed(4)} · clipping ${Number(audio.clipping_percent).toFixed(3)}% · speech ${Number(audio.speech_duration_seconds).toFixed(2)} s · audio ${Number(audio.finalized_audio_seconds).toFixed(2)} s / ${Number(audio.sample_count).toLocaleString()} samples · ${audio.source_rate} Hz/${audio.source_channels} ch → mono 16 kHz · VAD confidence ${audio.vad_confidence == null ? "—" : Number(audio.vad_confidence).toFixed(3)} · endpoint ${Number(audio.endpoint_seconds).toFixed(3)} s${audio.truncated ? " · MAX DURATION REACHED" : ""}.`
+    : "Finalized utterance diagnostics appear here during a session.";
+  const asr = status.transcription_diagnostics;
+  $("transcription-diagnostics").textContent = asr
+    ? `Faster Whisper · ${Number(asr.inference_seconds).toFixed(3)} s inference on ${Number(asr.audio_seconds).toFixed(2)} s audio · ${asr.rejection_category.replaceAll("_", " ")}${asr.language_probability == null ? "" : ` · language confidence ${Number(asr.language_probability).toFixed(3)}`}.`
+    : "Whisper timing and rejection category appear here after recognition.";
 }
 function clampPercent(value) { return Math.max(0, Math.min(100, value)); }
 function percent(value, total) { return total > 0 ? clampPercent(value / total * 100) : 0; }
@@ -360,7 +371,8 @@ async function saveConfig() {
     $("mode-pill").textContent = `${config.execution_mode} · ${config.tts_provider}`;
     $("mock-pill").classList.toggle("hidden", !config.mock_tts);
     await refreshResources();
-  } catch (error) { $("config-feedback").textContent = error.message; toast(error.message); }
+    return true;
+  } catch (error) { $("config-feedback").textContent = error.message; toast(error.message); return false; }
 }
 async function refreshStatus() {
   try {
@@ -418,7 +430,7 @@ $("test-mic").addEventListener("click", async () => {
     const device = $("input-device").value === "" ? null : Number($("input-device").value);
     const result = await post("/api/test/microphone", {device});
     updateMicLevel(result.rms, result.peak, 0);
-    $("audio-feedback").textContent = `Captured ${result.duration_seconds} s · ${Number(result.samples).toLocaleString()} samples · not saved. Confirm audible/environmental pickup yourself.`;
+    $("audio-feedback").textContent = `Captured ${result.duration_seconds} s · raw RMS ${Number(result.raw_rms).toFixed(5)} → after gain ${Number(result.rms).toFixed(5)} · peak ${Number(result.peak).toFixed(4)} · clipping ${Number(result.clipping_percent).toFixed(3)}% · per-channel RMS ${(result.channel_rms || []).map((level) => Number(level).toFixed(5)).join(" / ") || "mono"} · mono retention ${Number(result.mono_retention).toFixed(2)} · ${Number(result.samples).toLocaleString()} samples · ${result.source_rate} Hz/${result.source_channels} ch → mono float32 16 kHz, gain ${Number(result.gain).toFixed(2)}×, no normalization · not saved. Confirm audible/environmental pickup yourself.`;
   } catch (error) { $("audio-feedback").textContent = `Microphone test failed: ${error.message}`; }
 });
 $("test-speaker").addEventListener("click", async () => {
@@ -430,6 +442,58 @@ $("test-speaker").addEventListener("click", async () => {
   } catch (error) { $("audio-feedback").textContent = `Speaker test failed: ${error.message}`; }
 });
 for (const id of settingIds) $(id).addEventListener("change", saveConfig);
+
+async function runMicrophoneCalibration(stage) {
+  const selected = $("input-device").value === "" ? null : Number($("input-device").value);
+  const target = stage === "noise" ? "calibration-noise-result" : "calibration-speech-result";
+  $(target).textContent = stage === "noise"
+    ? "Measuring background · please remain silent for four seconds…"
+    : "Measuring speech · speak normally for four seconds…";
+  $("apply-calibration").disabled = true;
+  $("calibrate-noise").disabled = true;
+  $("calibrate-speech").disabled = true;
+  microphoneRecommendation = null;
+  try {
+    if (config.input_device !== selected && !(await saveConfig()))
+      throw new Error("Save the selected microphone before calibration and try again.");
+    const result = await post("/api/calibrate/microphone", {stage, device: selected});
+    const m = result.measurement;
+    const channels = (m.channel_rms || []).map((level, index) => `ch${index + 1} RMS ${Number(level).toFixed(5)}`).join(" / ");
+    $(target).textContent = `${stage === "noise" ? "Background" : "Speech"} · ${m.device_name}: raw RMS ${Number(m.raw_rms).toFixed(5)}, after gain ${Number(m.rms_after_gain).toFixed(5)}, peak ${Number(m.peak_after_gain).toFixed(4)}, clipping ${Number(m.clipping_percent).toFixed(3)}%, ${channels ? `${channels} · mono retention ${Number(m.mono_retention).toFixed(2)} · ` : ""}${Number(m.sample_count).toLocaleString()} samples · ${m.source_rate} Hz source/${m.source_channels} channel(s) → mono float32 at 16 kHz · not saved.`;
+    const recommendation = result.recommendation;
+    if (recommendation) {
+      const warnings = recommendation.warnings.length ? ` Warnings: ${recommendation.warnings.join(" ")}` : " No calibration warnings.";
+      $("calibration-recommendation").textContent = `Speech/noise separation ${recommendation.speech_to_noise_db.toFixed(1)} dB. Suggested gain ${recommendation.input_gain.toFixed(2)}× and minimum RMS ${recommendation.minimum_audio_rms.toFixed(5)}.${warnings}`;
+      if (recommendation.apply_allowed) {
+        microphoneRecommendation = recommendation;
+        $("apply-calibration").disabled = false;
+      }
+    } else {
+      $("calibration-recommendation").textContent = "Now complete the other measurement using the same microphone and position.";
+    }
+  } catch (error) { $(target).textContent = `Calibration failed: ${error.message}`; }
+  finally {
+    $("calibrate-noise").disabled = lastStatus.active;
+    $("calibrate-speech").disabled = lastStatus.active;
+    if (!microphoneRecommendation?.apply_allowed) $("apply-calibration").disabled = true;
+  }
+}
+$("calibrate-noise").addEventListener("click", () => runMicrophoneCalibration("noise"));
+$("calibrate-speech").addEventListener("click", () => runMicrophoneCalibration("speech"));
+$("apply-calibration").addEventListener("click", async () => {
+  if (!microphoneRecommendation?.apply_allowed) return;
+  const values = {input_gain: microphoneRecommendation.input_gain,
+    minimum_audio_rms: microphoneRecommendation.minimum_audio_rms};
+  if (!window.confirm(`Apply measured microphone settings? Gain ${values.input_gain.toFixed(2)}×, minimum RMS ${values.minimum_audio_rms.toFixed(5)}. Santa must be stopped; settings are not saved until you confirm.`)) return;
+  try {
+    config = await post("/api/calibrate/apply", values);
+    $("input-gain").value = String(config.input_gain);
+    $("minimum-audio-rms").value = String(config.minimum_audio_rms);
+    $("config-feedback").textContent = "Measured microphone settings applied · they take effect after Santa is restarted.";
+    $("apply-calibration").disabled = true;
+    microphoneRecommendation = null;
+  } catch (error) { $("calibration-recommendation").textContent = error.message; }
+});
 
 async function boot() {
   routeFromHash();

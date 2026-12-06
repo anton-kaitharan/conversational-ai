@@ -272,7 +272,9 @@ class FasterWhisperEngine:
             segments, info = self._model.transcribe(samples, **options)
             decoded_segments = list(segments)
             text = "".join(segment.text for segment in decoded_segments).strip()
-            rejected_reason = "empty transcript" if not text and self.config.reject_empty_transcript else None
+            rejected_reason = None
+            if not text and self.config.reject_empty_transcript:
+                rejected_reason = "no-speech rejection" if not decoded_segments else "empty transcript"
             words = [word.casefold().strip(".,!?;:'\"()[]{}") for word in text.split()]
             words = [word for word in words if word]
             if (rejected_reason is None and len(words) >= 8

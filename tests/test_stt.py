@@ -119,6 +119,31 @@ class AudioTests(unittest.TestCase):
         self.assertEqual(converted.dtype, np.float32)
         self.assertTrue(np.isfinite(converted).all())
 
+    def test_capture_diagnostics_compare_pre_gain_and_post_gain_without_normalization(self) -> None:
+        class Stream:
+            active = True
+            def __init__(self, **kwargs): self.callback = kwargs["callback"]
+            def start(self): self.callback(np.full((1024, 1), 0.1, dtype=np.float32), 1024, None, None)
+            def stop(self): self.active = False
+            def close(self): pass
+
+        sounddevice = SimpleNamespace(
+            check_input_settings=Mock(),
+            query_devices=Mock(return_value={"max_input_channels": 1, "default_samplerate": 16_000}),
+            InputStream=Stream,
+        )
+        capture = MicrophoneCapture(device=2, gain=2.0)
+        with patch.dict(sys.modules, {"sounddevice": sounddevice}):
+            capture.start()
+            processed, raw, metrics = capture.read_with_diagnostics()
+            capture.stop()
+        self.assertEqual(raw.dtype, np.float32)
+        self.assertEqual(processed.dtype, np.float32)
+        self.assertAlmostEqual(metrics["raw_rms"], 0.1, places=5)
+        self.assertAlmostEqual(metrics["rms_after_gain"], 0.2, places=5)
+        self.assertAlmostEqual(float(np.max(processed)), 0.2, places=5)
+        self.assertEqual(metrics["clipping_percent"], 0.0)
+
     def test_capture_queue_is_bounded_and_counts_dropped_blocks(self) -> None:
         capture = MicrophoneCapture(queue_blocks=1)
         capture._stream = SimpleNamespace(active=True)
@@ -183,6 +208,27 @@ class SegmenterTests(unittest.TestCase):
         self.assertAlmostEqual(result.endpoint_latency_seconds, 0.096, delta=0.01)
         self.assertFalse(result.truncated)
         self.assertEqual(self.vad.resets, 1)
+
+    def test_raw_and_gained_samples_remain_aligned_through_preroll_and_endpoint(self) -> None:
+        timestamp = 0.0
+        for active in (False, False, True, True):
+            self.assertIsNone(self.segmenter.process_frame(
+                self.frame(active), raw_frame=np.full(512, 0.1 if active else 0.01, dtype=np.float32), now=timestamp
+            ))
+            timestamp += 0.032
+        result = None
+        for _ in range(3):
+            result = self.segmenter.process_frame(
+                self.frame(False), raw_frame=np.full(512, 0.01, dtype=np.float32), now=timestamp
+            )
+            timestamp += 0.032
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertEqual(result.raw_audio.size, result.audio.size)
+        self.assertAlmostEqual(float(result.raw_audio[0]), 0.01)
+        self.assertAlmostEqual(float(result.raw_audio[2 * 512]), 0.1)
+        self.assertAlmostEqual(result.vad_confidence or 0, 0.9)
+        self.assertEqual(result.speech_frames, 2)
 
     def test_rejects_silence_and_short_noise(self) -> None:
         self.assertIsNone(self.segmenter.process_frame(self.frame(False)))
@@ -263,6 +309,14 @@ class STTEngineTests(unittest.TestCase):
         self.assertEqual(result.text, "")
         self.assertIn("below minimum", result.rejected_reason or "")
         self.assertEqual(FakeWhisper.instances, 0)
+
+    def test_no_segments_are_reported_as_no_speech_rejection(self) -> None:
+        class SilentWhisper(FakeWhisper):
+            def transcribe(self, audio, **kwargs):
+                return iter(()), SimpleNamespace(language="en", language_probability=0.1)
+        engine = FasterWhisperEngine(FasterWhisperConfig(), model_factory=SilentWhisper)
+        result = engine.transcribe(np.ones(16_000, dtype=np.float32), language="en")
+        self.assertEqual(result.rejected_reason, "no-speech rejection")
 
     def test_highly_repetitive_hallucinated_transcript_is_rejected(self) -> None:
         class RepetitiveWhisper(FakeWhisper):

@@ -121,8 +121,9 @@ def _listen_worker(output: Any, payload: dict[str, Any]) -> dict[str, Any]:
         max_utterance_ms=int(payload.get("vad_max_utterance_ms", 15_000)),
     )
     last_level_event = 0.0
+    source_sample_rate, source_channels = 16_000, 1
 
-    def consume(block: Any) -> dict[str, Any] | None:
+    def consume(block: Any, raw_block: Any | None = None) -> dict[str, Any] | None:
         nonlocal last_level_event
         now = time.monotonic()
         if now - last_level_event >= 0.2:
@@ -132,13 +133,30 @@ def _listen_worker(output: Any, payload: dict[str, Any]) -> dict[str, Any]:
             output.put({"kind": "event", "value": "audio_level", "rms": rms, "peak": peak})
             last_level_event = now
         before = segmenter.speech_start_count
-        utterances = segmenter.process(block)
+        raw_block = block if raw_block is None else raw_block
+        utterances = segmenter.process(block, raw_samples=raw_block)
         if segmenter.speech_start_count > before:
             output.put({"kind": "event", "value": "speech_detected"})
         if utterances:
             item = utterances[0]
+            raw_audio = item.audio if item.raw_audio is None else item.raw_audio
             return {
                 "audio": item.audio,
+                "audio_diagnostics": {
+                    "raw_rms": float(np.sqrt(np.mean(np.square(raw_audio, dtype=np.float64)))) if raw_audio.size else 0.0,
+                    "raw_peak": float(np.max(np.abs(raw_audio))) if raw_audio.size else 0.0,
+                    "rms_after_gain": float(np.sqrt(np.mean(np.square(item.audio, dtype=np.float64)))) if item.audio.size else 0.0,
+                    "peak_after_gain": float(np.max(np.abs(item.audio))) if item.audio.size else 0.0,
+                    "raw_clipping_percent": float(np.count_nonzero(np.abs(raw_audio) >= 0.999) * 100 / raw_audio.size) if raw_audio.size else 0.0,
+                    "clipping_percent": float(np.count_nonzero(np.abs(item.audio) >= 0.999) * 100 / item.audio.size) if item.audio.size else 0.0,
+                    "speech_duration_seconds": item.speech_frames * 512 / 16_000,
+                    "finalized_audio_seconds": item.audio.size / 16_000,
+                    "sample_count": int(item.audio.size),
+                    "vad_confidence": item.vad_confidence,
+                    "source_rate": source_sample_rate,
+                    "source_channels": source_channels,
+                    "channels_after_mix": 1,
+                },
                 "endpoint_seconds": item.endpoint_latency_seconds,
                 "truncated": item.truncated,
                 "vad_load_seconds": vad_load,
@@ -169,18 +187,19 @@ def _listen_worker(output: Any, payload: dict[str, Any]) -> dict[str, Any]:
     _emit_startup_event(output, payload, "opening_microphone")
     with MicrophoneCapture(device=payload.get("input_device"),
                            gain=float(payload.get("input_gain", 1.0))) as capture:
+        source_sample_rate, source_channels = capture.source_rate, capture.channels
         _emit_startup_event(output, payload, "receiving_first_audio_block")
         input_ready = False
         while True:
             try:
-                block = capture.read(timeout=0.25)
+                block, raw_block, _block_diagnostics = capture.read_with_diagnostics(timeout=0.25)
             except TimeoutError:
                 continue
             if not input_ready:
                 _emit_startup_event(output, payload, "first_audio_block_received")
                 _emit_startup_event(output, payload, "input_ready")
                 input_ready = True
-            result = consume(block)
+            result = consume(block, raw_block)
             if result:
                 result["dropped_blocks"] = capture.dropped_blocks
                 return result

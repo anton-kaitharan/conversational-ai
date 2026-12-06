@@ -503,6 +503,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         on_state=state_changed,
         on_transcript=lambda text: (print(f"[VISITOR]: {text}"),
                                     _emit_control_event(args.control_events, "transcript", text=text)),
+        on_transcription=lambda result: _emit_control_event(
+            args.control_events, "transcription_diagnostics",
+            inference_seconds=float(getattr(result, "processing_seconds", 0.0)),
+            audio_seconds=float(getattr(result, "audio_seconds", 0.0)),
+            language_probability=getattr(result, "language_probability", None),
+            has_text=bool(str(getattr(result, "text", "")).strip()),
+            rejection_reason=getattr(result, "rejected_reason", None),
+        ),
         on_response=lambda text: _emit_control_event(args.control_events, "response", text=text),
         on_rejection=lambda reason: (
             print(f"[AUDIO REJECTED]: {reason}"),
@@ -582,6 +590,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 utterance_number += 1
                 print(f"[ENDPOINT] silence-end={listening['endpoint_seconds']:.3f}s "
                       f"vad-load={listening['vad_load_seconds']:.2f}s")
+                _emit_control_event(
+                    args.control_events, "utterance_diagnostics",
+                    **listening.get("audio_diagnostics", {}),
+                    endpoint_seconds=float(listening["endpoint_seconds"]),
+                    truncated=bool(listening.get("truncated", False)),
+                    sample_rate=16_000,
+                    minimum_rms=float(os.environ.get("SANTA_ASR_MIN_RMS", "0.002")),
+                    gain=float(os.environ.get("SANTA_AUDIO_INPUT_GAIN", "1.0")),
+                )
                 processed = pipeline.accept_utterance(
                     str(utterance_number), listening["audio"],
                     endpoint_seconds=listening["endpoint_seconds"],

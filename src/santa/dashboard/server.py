@@ -119,6 +119,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
             elif path == "/api/test/microphone":
                 device = _device_id(body.get("device"))
                 result = self.server.control.test_microphone(device)
+            elif path == "/api/calibrate/microphone":
+                device = _device_id(body.get("device"))
+                stage = body.get("stage")
+                if stage not in {"noise", "speech"}:
+                    raise ValueError("Select the silent background or spoken speech calibration stage")
+                result = self.server.control.calibrate_microphone(stage, device)
+            elif path == "/api/calibrate/apply":
+                result = self.server.control.apply_microphone_recommendation(body)
             elif path == "/api/test/speaker":
                 device = _device_id(body.get("device"))
                 result = self.server.control.test_speaker(device)

@@ -183,6 +183,12 @@ a { color: inherit; }
 .language-note { margin-left: auto; color: var(--muted); font-size: 10px; }
 .language-note strong { margin-left: 4px; color: #e0e7dc; font-weight: 650; }
 .mic-test-result { max-width: 520px; margin-top: 20px; }
+.calibration-panel { margin-top: 19px; padding: 16px; border: 1px solid var(--line); border-radius: 9px; background: #101a14; }
+.calibration-panel h3 { margin: 0 0 6px; font-size: 14px; }
+.calibration-panel p { max-width: 760px; color: #9eb4a2; font-size: 11px; line-height: 1.55; }
+.calibration-result { margin: 7px 0; font-variant-numeric: tabular-nums; }
+.calibration-panel #apply-calibration { margin-top: 5px; }
+.calibration-panel button:disabled { opacity: .48; cursor: not-allowed; }
 .meter-caption { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 7px; }
 .meter-caption strong { color: #cbd7ca; font-size: 9px; font-weight: 600; }
 .audio-settings { margin-top: 17px; border-top: 1px solid var(--line-soft); padding-top: 13px; }

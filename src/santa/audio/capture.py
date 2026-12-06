@@ -129,6 +129,10 @@ class MicrophoneCapture:
     def source_rate(self) -> int:
         return self._source_rate
 
+    @property
+    def channels(self) -> int:
+        return self._channels
+
     def start(self) -> "MicrophoneCapture":
         if self._stream is not None:
             return self
@@ -186,6 +190,11 @@ class MicrophoneCapture:
             self.dropped_blocks += 1
 
     def read(self, timeout: float = 1.0) -> Any:
+        processed, _raw, _diagnostics = self.read_with_diagnostics(timeout)
+        return processed
+
+    def read_with_diagnostics(self, timeout: float = 1.0) -> tuple[Any, Any, dict[str, float | int]]:
+        """Return gained audio, pre-gain audio, and numeric capture diagnostics in memory."""
         if self._callback_error:
             error, self._callback_error = self._callback_error, None
             raise AudioCaptureError(f"Microphone stream reported an audio error: {error}")
@@ -197,14 +206,41 @@ class MicrophoneCapture:
             if not self._stream.active:
                 raise AudioCaptureError("Microphone stream stopped unexpectedly") from exc
             raise TimeoutError("No microphone audio arrived before the capture timeout") from exc
+        channel_rms: list[float] = []
+        mono_retention = 1.0
         if block.ndim == 2 and block.shape[1] > 1:
+            channel_rms = [float(self._numpy.sqrt(self._numpy.mean(
+                self._numpy.square(block[:, index], dtype=self._numpy.float64))))
+                for index in range(block.shape[1])]
+            channel_reference = float(self._numpy.sqrt(self._numpy.mean(
+                self._numpy.square(block, dtype=self._numpy.float64))))
             block = block.mean(axis=1, dtype=self._numpy.float32)
+            mixed_level = float(self._numpy.sqrt(self._numpy.mean(
+                self._numpy.square(block, dtype=self._numpy.float64))))
+            mono_retention = mixed_level / channel_reference if channel_reference > 1e-12 else 1.0
         else:
             block = block.reshape(-1)
-        converted = resample_mono(block, self._source_rate, self.target_rate)
+        raw = resample_mono(block, self._source_rate, self.target_rate)
+        converted = raw
         if self.gain != 1.0:
             converted = self._numpy.clip(converted * self.gain, -1.0, 1.0).astype(self._numpy.float32)
-        return converted
+        count = int(converted.size)
+        raw_rms = float(self._numpy.sqrt(self._numpy.mean(self._numpy.square(raw, dtype=self._numpy.float64)))) if count else 0.0
+        rms = float(self._numpy.sqrt(self._numpy.mean(self._numpy.square(converted, dtype=self._numpy.float64)))) if count else 0.0
+        raw_peak = float(self._numpy.max(self._numpy.abs(raw))) if count else 0.0
+        peak = float(self._numpy.max(self._numpy.abs(converted))) if count else 0.0
+        diagnostics: dict[str, float | int] = {
+            "sample_count": count,
+            "raw_rms": raw_rms,
+            "raw_peak": raw_peak,
+            "rms_after_gain": rms,
+            "peak_after_gain": peak,
+            "raw_clipping_percent": float(self._numpy.count_nonzero(self._numpy.abs(raw) >= 0.999) * 100 / count) if count else 0.0,
+            "clipping_percent": float(self._numpy.count_nonzero(self._numpy.abs(converted) >= 0.999) * 100 / count) if count else 0.0,
+            "channel_rms": channel_rms,
+            "mono_retention": mono_retention,
+        }
+        return converted, raw, diagnostics
 
     def discard_pending(self) -> int:
         """Drop queued pre-playback blocks before listening resumes."""
