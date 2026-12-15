@@ -155,6 +155,23 @@ def _open(request: urllib.request.Request, timeout: float) -> Any:
     return urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout)
 
 
+def sanitized_http_error(exc: urllib.error.HTTPError) -> str:
+    """Use only recognized codes from the bounded error body, never server text."""
+    reason = {401: "authentication rejected", 403: "permission denied", 429: "rate limit reached",
+              400: "invalid audio or request", 402: "billing restriction"}.get(exc.code, "service error")
+    if exc.code == 403:
+        try:
+            payload = json.loads(exc.read(65537))
+            code = payload.get("error", {}).get("code")
+            if code == "model_permission_blocked_org":
+                reason = "model_permission_blocked_org (organization model permission)"
+            elif code == "model_permission_blocked_project":
+                reason = "model_permission_blocked_project (project model permission)"
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+    return f"Groq HTTP {exc.code}: {reason}; no retry made"
+
+
 def multipart(wav: bytes, config: GroqSTTConfig) -> tuple[bytes, str]:
     boundary = "santa-" + secrets.token_hex(16)
     parts = []
@@ -198,9 +215,7 @@ class GroqSTT:
             with self._open(request, timeout=self.config.timeout) as response:
                 raw = response.read(1_000_001)
         except urllib.error.HTTPError as exc:
-            reason = {401: "authentication rejected", 403: "permission denied", 429: "rate limit reached",
-                      400: "invalid audio or request", 402: "billing restriction"}.get(exc.code, "service error")
-            raise GroqSTTError(f"Groq HTTP {exc.code}: {reason}; no retry made") from None
+            raise GroqSTTError(sanitized_http_error(exc)) from None
         except (TimeoutError, urllib.error.URLError, OSError, http.client.HTTPException, ValueError):
             raise GroqSTTError("Groq network or request timeout error; no retry made") from None
         elapsed = time.perf_counter() - started

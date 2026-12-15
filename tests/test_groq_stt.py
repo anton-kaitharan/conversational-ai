@@ -29,6 +29,19 @@ def client(opener, budget=None):
 
 
 class GroqSTTTests(unittest.TestCase):
+    def test_permission_codes_are_allowlisted_and_server_text_is_hidden(self):
+        for code in ("model_permission_blocked_org", "model_permission_blocked_project", "unknown-secret"):
+            payload = json.dumps({"error": {"code": code, "message": "fake-secret"}}).encode()
+            error = urllib.error.HTTPError("secret-url", 403, "fake-secret", {}, io.BytesIO(payload))
+            opener = Mock(side_effect=error)
+            with self.assertRaises(GroqSTTError) as caught:
+                client(opener).transcribe(audio())
+            message = str(caught.exception)
+            self.assertNotIn("fake-secret", message)
+            self.assertNotIn("unknown-secret", message)
+            self.assertIn(code if code.startswith("model_permission") else "permission denied", message)
+            opener.assert_called_once()
+
     def test_multipart_and_success(self):
         opener = Mock(return_value=io.BytesIO(json.dumps({"text": " Hello Olaf! "}).encode()))
         engine = GroqSTT(GroqSTTConfig("fake-secret", prompt="Olaf"), Budget(1, 1, 10), opener=opener)
