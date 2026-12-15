@@ -1,5 +1,66 @@
 # Conversational Santa
 
+## Phase 9.5 — Standalone cloud conversation
+
+The standalone runner connects the energy endpoint detector, isolated Groq
+STT, isolated Groq dialogue, isolated Fish Audio synthesis and SoundDevice
+playback. The operator reported successful live microphone STT before this
+phase. The complete conversation path has only been tested with mocks.
+
+The state sequence is IDLE → LISTENING → CAPTURING → TRANSCRIBING → THINKING
+→ SYNTHESIZING → SPEAKING → COOLDOWN → LISTENING. Stop and error states
+invalidate session generations. Reset clears the conversation history and
+requests playback stop. Audio and history remain in memory locally. Speech
+audio is sent to Groq, conversation text to Groq and validated responses to
+Fish Audio.
+
+```powershell
+uv run --no-sync python scripts/olaf_cloud.py
+uv run --no-sync python scripts/olaf_cloud.py --mock
+uv run --no-sync python scripts/test_endpointing.py --list-devices
+uv run --no-sync python scripts/test_groq_stt.py --calibrate --device 3 --duration 5
+```
+
+The first command is a dry run. The second runs two synthetic turns with fake
+providers and no audio devices. Device 3 was operator-reported for the tested
+microphone and must be checked against the current device list. List output
+devices with `uv run --no-sync python -c "import sounddevice; print(sounddevice.query_devices())"`.
+Live mode requires a separately approved allowance and every explicit budget
+argument. After approval, a three-turn example is:
+
+```powershell
+uv run --no-sync python scripts/olaf_cloud.py --live --approve-live --input-device 3 --output-device <speaker-index> --gain 1.0 --min-rms 0.0036 --max-stt-requests 3 --max-stt-seconds 45 --max-stt-billed 45 --max-llm-requests 3 --max-llm-input-bytes 9000 --max-llm-output-tokens 1536 --max-tts-requests 3 --max-tts-characters 600
+```
+
+Replace the speaker placeholder with the current device index. Press `r` to
+reset and `q` to stop on Windows. On other terminals, enter the command and
+press Enter. Ctrl+C also stops the runner. Each new run requires a new
+authorization. Failed attempts remain reserved in the per-run budget. The
+byte limit is not a monetary ceiling, and provider-side processing or billing
+may continue after cancellation.
+
+Reported timings include audio preparation, total STT and API time, estimated
+STT startup plus IPC, total LLM and provider generation, Fish first audio and
+generation, playback handoff and total turn duration. Endpoint-to-handoff
+starts when the detector finalizes audio, after its trailing silence. Output
+handoff is not measured audible onset. The runner samples combined parent and
+active-worker working sets approximately every 200 ms and reports the highest
+observed sum per turn. Sampling can miss peaks. Separate response-validation
+timing, child CPU utilization and speech-end-to-audible latency are not yet
+measured.
+
+The mocked two-turn run measured 0.078 s wall time, 0.047 s process CPU and
+18.84 MiB parent peak RAM in one sample. It created no provider child or audio
+stream. These are not real conversation latency measurements. LLM and Fish
+calls run in isolated processes with cancellation and total deadlines. Process
+creation and pipe transfer depend on OS behavior, and full cancellation,
+connection cleanup, audio device loss, physical echo and playback have not
+been verified end to end. The main runner waits for its active turn to finish
+cleanup for up to five seconds on shutdown and reports if cleanup is still
+pending. A non-daemon worker may keep the process alive until it exits.
+Do not use the prototype for an event until those checks and the live
+budgeted validation pass.
+
 ## Phase 9.4 — Local speech endpointing
 
 Phase 9.4.2 adds an optional `CancellableSTTWorker` that owns a single

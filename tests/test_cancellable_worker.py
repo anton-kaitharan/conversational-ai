@@ -104,7 +104,8 @@ class CancellableTests(unittest.TestCase):
                 self.assertIn("cancelled", result[0])
                 self.assertTrue(self.closed.wait(2))
                 self.assertIsNone(engine._process)
-                print(f"Cancellation {path}: {latency:.3f}s, loopback socket closed")
+                print(f"Cancellation {path}: {latency:.3f}s, loopback socket closed, "
+                      f"sampled parent+worker peak {engine.peak_combined_mib} MiB")
 
     def test_timeout_and_unexpected_close_cleanup(self):
         for path, timeout in (("/headers", 1), ("/close", 4)):

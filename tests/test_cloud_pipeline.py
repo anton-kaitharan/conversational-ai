@@ -1,0 +1,185 @@
+"""Offline cloud pipeline checks. All providers and audio devices are fakes."""
+
+import array
+import subprocess
+import sys
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from santa.audio.cloud_pipeline import CloudPipeline, PipelineError
+from santa.audio.cloud_session import CloudAudioSession, State
+from santa.audio.cloud_runtime import Limits, SoundDevicePlayback
+from santa.audio.cloud_isolated import IsolatedCall
+from santa.audio.session_lock import SessionLock
+
+
+def blocked_child(pipe, kind, config, text, history):
+    time.sleep(20)
+
+
+class PipelineTests(unittest.TestCase):
+    def setUp(self):
+        self.life = CloudAudioSession(quiet_seconds=0)
+        self.stt = Mock()
+        self.stt.transcribe.return_value = SimpleNamespace(text="Hello Olaf", latency_seconds=0.01)
+        self.llm = Mock()
+        self.llm.respond.return_value = SimpleNamespace(text="Hello my friend!", used_fallback=False)
+        self.tts = Mock()
+        self.tts.synthesize.return_value = SimpleNamespace(wav=b"audio", first_audio_seconds=0.01)
+        self.audio = Mock()
+        self.audio.play.side_effect = lambda *a, **k: __import__("time").monotonic()
+        self.pipeline = CloudPipeline(self.life, self.stt, self.llm, self.tts, self.audio)
+        self.utterance = SimpleNamespace(samples=array.array("f", [0.03] * 16000))
+
+    def ready(self):
+        token = self.life.start()
+        self.life.state = State.TRANSCRIBING
+        return token, self.life.cancel
+
+    def test_multiple_successful_turns(self):
+        token, cancel = self.ready()
+        result = self.pipeline.run_turn(self.utterance, token, cancel)
+        self.assertIsNotNone(result)
+        self.assertEqual(self.life.state, State.COOLDOWN)
+        self.life.feed([0.0] * 320)
+        self.life.state = State.TRANSCRIBING
+        self.assertIsNotNone(self.pipeline.run_turn(self.utterance, token, cancel))
+        self.assertEqual(self.audio.play.call_count, 2)
+        self.pipeline.stop()
+
+    def test_provider_failures_empty_and_unsafe_stop_stages(self):
+        for which in ("stt", "empty", "llm", "unsafe", "tts", "playback"):
+            with self.subTest(stage=which):
+                self.setUp()
+                token, cancel = self.ready()
+                if which == "stt": self.stt.transcribe.side_effect = TimeoutError()
+                if which == "empty": self.stt.transcribe.return_value.text = ""
+                if which == "llm": self.llm.respond.side_effect = RuntimeError()
+                if which == "unsafe": self.llm.respond.return_value.used_fallback = True
+                if which == "tts": self.tts.synthesize.side_effect = RuntimeError()
+                if which == "playback": self.audio.play.side_effect = RuntimeError()
+                with self.assertRaises(PipelineError):
+                    self.pipeline.run_turn(self.utterance, token, cancel)
+                self.assertEqual(self.life.state, State.ERROR)
+                if which in ("stt", "empty"): self.llm.respond.assert_not_called()
+                if which in ("stt", "empty", "llm", "unsafe"): self.tts.synthesize.assert_not_called()
+
+    def test_reset_at_each_provider_prevents_followup(self):
+        for stage in ("stt", "llm", "tts"):
+            with self.subTest(stage=stage):
+                self.setUp()
+                token, cancel = self.ready()
+                method = {"stt": self.stt.transcribe, "llm": self.llm.respond, "tts": self.tts.synthesize}[stage]
+                value = method.return_value
+                def reset_then_return(*args, **kwargs):
+                    self.pipeline.reset()
+                    return value
+                method.side_effect = reset_then_return
+                self.assertIsNone(self.pipeline.run_turn(self.utterance, token, cancel))
+                if stage == "stt": self.llm.respond.assert_not_called()
+                if stage == "llm": self.tts.synthesize.assert_not_called()
+                if stage == "tts": self.audio.play.assert_not_called()
+
+    def test_stop_at_each_provider_prevents_followup(self):
+        for stage in ("stt", "llm", "tts", "playback"):
+            with self.subTest(stage=stage):
+                self.setUp()
+                token, cancel = self.ready()
+                method = {"stt": self.stt.transcribe, "llm": self.llm.respond,
+                          "tts": self.tts.synthesize, "playback": self.audio.play}[stage]
+                value = time.monotonic() if stage == "playback" else method.return_value
+                def stop_then_return(*args, **kwargs):
+                    self.pipeline.stop()
+                    return value
+                method.side_effect = stop_then_return
+                self.assertIsNone(self.pipeline.run_turn(self.utterance, token, cancel))
+                self.assertEqual(self.life.state, State.IDLE)
+                self.audio.stop.assert_called_once()
+                if stage == "stt": self.llm.respond.assert_not_called()
+                if stage == "llm": self.tts.synthesize.assert_not_called()
+                if stage == "tts": self.audio.play.assert_not_called()
+
+    def test_budgets_fail_closed(self):
+        limits = Limits(stt_requests=1, stt_seconds=2, stt_billed=10,
+                        llm_requests=1, llm_input_bytes=10, llm_output_tokens=512,
+                        tts_requests=1, tts_characters=5)
+        limits.reserve_llm_values(10, 512)
+        with self.assertRaises(Exception):
+            limits.reserve_llm_values(1, 1)
+        limits.reserve_tts("hello")
+        with self.assertRaises(RuntimeError):
+            limits.reserve_tts("a")
+        self.assertEqual(limits.llm_used, [1, 10, 512])
+        self.assertEqual(limits.tts_used, [1, 5])
+
+    def test_isolated_provider_cancellation_reaps_worker(self):
+        cancel = threading.Event()
+        worker = IsolatedCall(timeout=5)
+        errors = []
+        def run():
+            try:
+                worker.run("tts", None, "", [], cancel)
+            except RuntimeError as exc:
+                errors.append(str(exc))
+        with patch("santa.audio.cloud_isolated._child", blocked_child):
+            thread = threading.Thread(target=run)
+            thread.start()
+            deadline = time.monotonic() + 3
+            while worker._previous is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertIsNotNone(worker._previous)
+            cancel.set()
+            thread.join(4)
+        self.assertFalse(thread.is_alive())
+        self.assertIsNone(worker._previous)
+        self.assertTrue(errors)
+
+    def test_mock_runner_avoids_model_imports(self):
+        root = Path(__file__).resolve().parents[1]
+        code = ("import sys,runpy; sys.argv=['olaf_cloud.py','--mock']; "
+                "m=runpy.run_path('scripts/olaf_cloud.py',run_name='not_main'); m['main'](); "
+                "assert not any(n.split('.')[0] in "
+                "{'torch','onnxruntime','faster_whisper','silero_vad','kokoro','ollama'} for n in sys.modules)")
+        subprocess.run([sys.executable, "-c", code], cwd=root, check=True, capture_output=True)
+
+    def test_live_session_lock_rejects_second_process_and_releases(self):
+        root = Path(__file__).resolve().parents[1]
+        code = ("import sys; sys.path.insert(0,'src'); "
+                "from santa.audio.session_lock import SessionLock; "
+                "lock=SessionLock(); lock.__enter__()")
+        with SessionLock():
+            process = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True)
+            self.assertNotEqual(process.returncode, 0)
+        process = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True)
+        self.assertEqual(process.returncode, 0)
+
+    def test_playback_cancellation_and_device_failure_cleanup(self):
+        import numpy as np
+        cancel = threading.Event()
+        fake_stream = MagicMock()
+        fake_stream.__enter__ = Mock(return_value=fake_stream)
+        fake_stream.__exit__ = Mock(return_value=False)
+        fake_stream.write.side_effect = lambda *_args: cancel.set()
+        sounddevice = SimpleNamespace(OutputStream=Mock(return_value=fake_stream))
+        soundfile = SimpleNamespace(read=Mock(return_value=(np.zeros((3200, 1), dtype=np.float32), 16000)))
+        player = SoundDevicePlayback(99)
+        with patch.dict(sys.modules, {"sounddevice": sounddevice, "soundfile": soundfile}):
+            with self.assertRaisesRegex(RuntimeError, "cancelled"):
+                player.play(b"fake", cancel=cancel)
+        self.assertIsNone(player._stream)
+        self.assertTrue(fake_stream.__exit__.called)
+        sounddevice.OutputStream.side_effect = OSError("device unavailable")
+        cancel.clear()
+        with patch.dict(sys.modules, {"sounddevice": sounddevice, "soundfile": soundfile}):
+            with self.assertRaises(OSError):
+                player.play(b"fake", cancel=cancel)
+        self.assertIsNone(player._stream)
+
+
+if __name__ == "__main__":
+    unittest.main()

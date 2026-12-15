@@ -1,5 +1,28 @@
 # Project plan
 
+## Phase 9.5 — Cloud conversation prototype
+
+Added the standalone cloud runner, per-run request limits, half-duplex
+coordinator, process-isolated LLM and Fish calls, session generation checks,
+and SoundDevice playback. The operator reported successful live microphone STT
+in an earlier separate check; detailed measurements were not supplied here.
+No live end-to-end request was made during implementation.
+
+Offline checks use synthetic audio and mocked providers. A two-turn sample
+measured 0.078 s wall, 0.047 s CPU and 18.84 MiB parent peak RAM, without
+provider child processes or devices. These figures do not measure cloud or
+audio performance. The first approved live test is proposed as at most three
+requests per provider, 45 seconds STT audio and billed duration, 9,000 LLM
+input bytes, 1,536 completion tokens and 600 Fish characters. The input-byte
+limit does not guarantee a monetary ceiling, and Fish account terms must be
+checked. Separate live authorization remains required.
+
+Do not consider the integrated pipeline accepted until cancellation during
+actual provider I/O, device disconnect, playback cancellation, acoustic
+echo, reset races, combined parent/worker memory, latency to audible onset
+and Raspberry Pi behavior have been verified. Existing monotonic handoff
+timings do not measure sound at the speaker. There is no dashboard redesign.
+
 ## Phase 9.4 — Speech endpointing and lifecycle
 
 Phase 9.4.2 adds an optional, single-request process-isolated Groq STT worker

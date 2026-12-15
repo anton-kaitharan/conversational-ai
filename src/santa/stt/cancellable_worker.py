@@ -13,6 +13,7 @@ from multiprocessing.connection import Connection
 from urllib.parse import urlsplit
 
 from santa.stt.groq import Budget, GroqSTT, GroqSTTConfig, GroqSTTError, Transcription, audio_seconds
+from santa.stt.process_memory import sample_combined_mib
 
 
 def _request_process(sender: Connection, config: GroqSTTConfig, wav: bytes, endpoint: str) -> None:
@@ -48,6 +49,16 @@ class CancellableSTTWorker:
         self._lock = threading.Lock()
         self._process: multiprocessing.Process | None = None
         self._ctx = multiprocessing.get_context("spawn")
+        self.peak_combined_mib: float | None = None
+
+    def cancel_active(self) -> None:
+        process = self._process
+        if process is not None:
+            try:
+                if process.pid is not None and process.is_alive():
+                    process.terminate()
+            except (OSError, ValueError, AssertionError):
+                pass
 
     def transcribe(self, wav: bytes, *, cancel: threading.Event) -> Transcription:
         if not self._lock.acquire(blocking=False):
@@ -72,7 +83,14 @@ class CancellableSTTWorker:
             child.close()
             child = None
             deadline = time.monotonic() + self.total_timeout
+            self.peak_combined_mib = None
+            next_sample = 0.0
             while True:
+                if time.monotonic() >= next_sample:
+                    memory = sample_combined_mib(process.pid)
+                    if memory is not None:
+                        self.peak_combined_mib = max(self.peak_combined_mib or 0, memory)
+                    next_sample = time.monotonic() + 0.2
                 if cancel.is_set():
                     raise GroqSTTError("Transcription cancelled")
                 if time.monotonic() >= deadline:
