@@ -72,6 +72,43 @@ class PipelineTests(unittest.TestCase):
         self.stt.transcribe.assert_called_once()
         self.audio.play.assert_called_once()
 
+    def test_streaming_starts_only_after_validated_reply_and_keeps_half_duplex(self):
+        life = self.life
+        class Stream:
+            is_streaming = True
+            def synthesize_and_play(self, text, *, cancel, on_start, current):
+                self.assert_text = text
+                self.assert_state = life.state
+                assert current()
+                assert on_start()
+                assert life.state == State.SPEAKING
+                assert life.feed([0.1] * 320) is None
+                now = time.monotonic()
+                return SimpleNamespace(handoff=now, duration_seconds=1, underruns=0,
+                                       first_audio_seconds=.1, first_playable_seconds=.2,
+                                       buffering_seconds=.1, peak_buffer_bytes=4096)
+        stream = Stream()
+        self.pipeline.tts = stream
+        token, cancel = self.ready()
+        metrics = self.pipeline.run_turn(self.utterance, token, cancel)
+        self.assertEqual(stream.assert_state, State.SYNTHESIZING)
+        self.assertEqual(stream.assert_text, "Hello my friend!")
+        self.assertEqual(metrics.stream_peak_buffer_bytes, 4096)
+        self.assertEqual(self.life.state, State.COOLDOWN)
+        self.audio.play.assert_not_called()
+
+    def test_unsafe_reply_cannot_start_stream(self):
+        class Stream:
+            is_streaming = True
+            synthesize_and_play = Mock()
+        stream = Stream()
+        self.pipeline.tts = stream
+        self.llm.respond.return_value.used_fallback = True
+        token, cancel = self.ready()
+        with self.assertRaises(PipelineError):
+            self.pipeline.run_turn(self.utterance, token, cancel)
+        stream.synthesize_and_play.assert_not_called()
+
     def test_manual_runner_with_fake_microphone_and_mock_providers(self):
         root = Path(__file__).resolve().parents[1]
         spec = importlib.util.spec_from_file_location("manual_runner", root / "scripts" / "olaf_cloud.py")

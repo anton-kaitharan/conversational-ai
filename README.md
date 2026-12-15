@@ -1,5 +1,52 @@
 # Conversational Santa
 
+## Phase 9.5.5 — Experimental Fish PCM streaming
+
+Buffered WAV playback remains the default. The experimental
+`--experimental-fish-streaming` option requests PCM from the same Fish
+`/v1/tts` endpoint and explicitly sends the approved `s3-pro-free` model.
+Fish documents that model and 16-bit mono PCM at 44.1 kHz; its SDK describes
+chunked audio streaming. Live behavior for this implementation and account
+remains unverified. The implementation assumes signed little-endian PCM,
+which must be confirmed against a live response before acceptance.
+
+The provider runs in an isolated child and uses an eight-chunk queue with
+4,096-byte reads. The parent aligns PCM frames and initially buffers 200 ms,
+then feeds a SoundDevice raw stream. Partial frames, truncated HTTP bodies,
+unexpected WAV/JSON, empty responses and configured size limits fail closed.
+Raw PCM has no container integrity metadata, so arbitrary corrupted audio cannot
+always be detected. Reset/stop requests abort the output stream and terminate
+the child. Audio already played cannot be recalled. Physical cancellation,
+underruns, buffering and Bluetooth behavior need live verification.
+
+Complete LLM output is validated before a Fish request is reserved or sent.
+The normal per-run Fish request and character limits apply, including failed
+attempts. Microphone suppression remains active during synthesis and playback;
+cooldown starts after the output stream drains. The first received audio byte,
+first playable buffer and API handoff are separate measurements, and none is
+an audible-onset measurement. In streaming mode `tts_total` includes playback
+and `tts_api` is unavailable.
+
+Run the local synthetic and loopback tests without contacting Fish:
+
+```powershell
+uv run --no-sync python -m unittest discover -s tests -p test_fish_streaming.py -v
+```
+
+One local fake-output sample with a 200 ms prebuffer measured 0.438 s to first
+audio, 0.500 s to the first playable buffer, 0.062 s buffering and 0.500 s to
+the fake handoff. The parent buffer peaked at 17,946 bytes and parent process
+RAM at 31.72 MiB. These measurements include local worker startup and are not
+live provider or audible latency. The child queue and OS buffers add memory.
+
+For a later separately approved streaming test, propose one request each to
+Groq STT and LLM and one Fish request, with at most 15 seconds audio and
+estimated billed STT time, 3,000 LLM input bytes, 512 reserved completion
+tokens and 200 Fish characters. Input bytes are not a guaranteed monetary
+ceiling. Only after explicit approval, add `--experimental-fish-streaming`
+to a live runner command with those explicit limits. The pending Phase 9.5.4
+manual test allowance has not been granted and is separate.
+
 ## Phase 9.5.4 — Manual live conversation preflight
 
 Manual capture uses the same real cloud providers as automatic mode. Press

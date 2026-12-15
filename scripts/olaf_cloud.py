@@ -81,6 +81,8 @@ def main() -> int:
     parser.add_argument("--manual", action="store_true", help="Press Space to start and finish microphone capture")
     parser.add_argument("--live", action="store_true", help="Enable remote providers after explicit approval")
     parser.add_argument("--approve-live", action="store_true", help="Confirm a separately authorized live allowance")
+    parser.add_argument("--experimental-fish-streaming", action="store_true",
+                        help="Use unverified experimental PCM streaming")
     parser.add_argument("--input-device", type=int)
     parser.add_argument("--output-device", type=int)
     parser.add_argument("--gain", type=float, default=1.0)
@@ -140,6 +142,10 @@ def main() -> int:
                                           os.environ.get("FISH_VOICE_ID", VOICE_ID),
                                           os.environ.get("FISH_MODEL_ID", MODEL_ID))
             playback = SoundDevicePlayback(args.output_device)
+            if args.experimental_fish_streaming:
+                from santa.tts.fish_streaming import StreamingFish
+                tts = StreamingFish(configured_api_key(), os.environ.get("FISH_VOICE_ID", VOICE_ID),
+                                    os.environ.get("FISH_MODEL_ID", MODEL_ID), limits, device=args.output_device)
         else:
             stt, llm, tts, playback = mock_providers()
             limits = Limits(stt_requests=100, stt_seconds=1500, stt_billed=1500,

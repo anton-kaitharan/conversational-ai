@@ -44,6 +44,9 @@ class TurnMetrics:
     llm_estimated_usd: float | None
     capture_end_to_handoff: float | None
     output_audio: dict[str, Any] | None
+    stream_first_playable_seconds: float | None
+    stream_buffering_seconds: float | None
+    stream_peak_buffer_bytes: int | None
 
 
 def encode_audio(samples: array.array) -> bytes:
@@ -118,14 +121,23 @@ class CloudPipeline:
                 self.response_observer(reply.text)
             if not self.life.advance(generation, State.THINKING, State.SYNTHESIZING):
                 return None
-            audio = self.tts.synthesize(reply.text, cancel=cancel)
-            tts_end = self.clock()
-            if not self.life.current(generation):
-                return None
-            if not self.life.advance(generation, State.SYNTHESIZING, State.SPEAKING):
-                return None
-            handoff = self.playback.play(audio.wav, cancel=cancel)
-            finished = self.clock()
+            streaming = getattr(type(self.tts), "is_streaming", False) is True
+            if streaming:
+                audio = self.tts.synthesize_and_play(
+                    reply.text, cancel=cancel,
+                    on_start=lambda: self.life.advance(generation, State.SYNTHESIZING, State.SPEAKING),
+                    current=lambda: self.life.current(generation))
+                handoff = audio.handoff
+                finished = tts_end = self.clock()
+            else:
+                audio = self.tts.synthesize(reply.text, cancel=cancel)
+                tts_end = self.clock()
+                if not self.life.current(generation):
+                    return None
+                if not self.life.advance(generation, State.SYNTHESIZING, State.SPEAKING):
+                    return None
+                handoff = self.playback.play(audio.wav, cancel=cancel)
+                finished = self.clock()
             if not self.life.current(generation):
                 return None
             self.life.playback_complete(generation)
@@ -135,20 +147,25 @@ class CloudPipeline:
                       getattr(getattr(self.tts, "_worker", None), "peak_combined_mib", None)]
             samples = [value for value in memory if type(value) in (int, float)]
             capture_end = getattr(utterance, "capture_end_monotonic", None)
-            audio_info = getattr(self.playback, "last_info", None)
+            audio_info = ({"sample_rate": 44100, "channels": 1, "sample_width_bytes": 2,
+                           "duration_seconds": audio.duration_seconds, "underruns": audio.underruns}
+                          if streaming else getattr(self.playback, "last_info", None))
             silence = self.life.endpoint.config.trailing_ms / 1000 if getattr(utterance, "reason", None) == "silence" else None
             return TurnMetrics(len(utterance.samples) / 16000, silence, prepared-start, stt_end-prepared, stt_api,
                                max(0.0, stt_end-prepared-stt_api) if stt_api is not None else None,
                                llm_end-stt_end, getattr(reply, "total_seconds", None),
                                getattr(audio, "first_audio_seconds", None),
                                tts_end-llm_end, getattr(audio, "generation_seconds", None),
-                               handoff-tts_end, handoff-start, (handoff-start+silence) if silence is not None else None,
+                               handoff-(llm_end if streaming else tts_end), handoff-start, (handoff-start+silence) if silence is not None else None,
                                finished-start, time.process_time() - cpu_start,
                                max(samples) if samples else None, getattr(transcript, "estimated_usd", None),
                                getattr(reply, "input_tokens", None), getattr(reply, "output_tokens", None),
                                getattr(reply, "reasoning_tokens", None), getattr(reply, "estimated_usd", None),
                                handoff - capture_end if isinstance(capture_end, (int, float)) else None,
-                               audio_info if isinstance(audio_info, dict) else None)
+                               audio_info if isinstance(audio_info, dict) else None,
+                               getattr(audio, "first_playable_seconds", None),
+                               getattr(audio, "buffering_seconds", None),
+                               getattr(audio, "peak_buffer_bytes", None))
         except Exception as exc:
             if self.life.current(generation):
                 self.life.fail(generation)

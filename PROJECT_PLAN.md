@@ -1,5 +1,23 @@
 # Project plan
 
+## Phase 9.5.5 — Experimental Fish PCM streaming
+
+Implemented an explicit opt-in streaming path. Buffered WAV remains the
+default. A bounded child-to-parent queue carries 16-bit mono PCM; the parent
+aligns frames, prebuffers 200 ms, reports underruns and starts cooldown only
+after output drain. The existing generation checks, cancellation, Fish request
+budget and full LLM response validation remain in force.
+
+Local HTTP and synthetic output tests cover partial frames, delayed audio,
+interruption, bounded slow output, cancellation, stale generation, budget
+exhaustion and playback completion. One 200 ms-buffer fixture measured 0.438 s
+to first audio, 0.500 s to first playable audio, 0.062 s buffering and 0.500 s
+to fake handoff; parent RAM peaked at 31.72 MiB and the parent buffer at
+17,946 bytes. Child and OS buffer memory are additional. No live Fish request
+was made. Provider PCM byte order, live streaming, physical playback and
+cancellation remain unverified, so streaming is not accepted as the default.
+The proposed separate one-turn live budget is documented in README.
+
 ## Phase 9.5.4 — Manual live conversation preflight
 
 Manual mode is wired to the existing cloud provider adapters as well as
