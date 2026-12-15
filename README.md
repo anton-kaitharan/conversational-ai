@@ -1,13 +1,57 @@
 # Conversational Santa
 
+## Phase 9.3 — Standalone Olaf dialogue
+
+The Groq LLM provider is independent of the unfinished Groq STT validation.
+The current Phase 9.2 transcription HTTP 403 remains unresolved. Successful
+live validation of both providers is required before Phase 9.5 integration.
+
+Preview the eight dialogue scenarios without contacting Groq:
+
+```powershell
+uv run --no-sync python scripts/test_groq_llm.py
+```
+
+After separate approval for up to eight requests, 12,000 input bytes and 4,096
+reserved completion tokens, run:
+
+```powershell
+uv run --no-sync python scripts/test_groq_llm.py --approve-live --max-requests 8 --max-input-bytes 12000 --max-output-tokens 4096
+```
+
+The input byte limit is not a guaranteed token or cost limit. Each call reserves
+its full output token limit before sending. The run stops on the first failure
+and needs fresh approval on every invocation. Visitor text and bounded session
+history are sent to Groq and remain in memory locally. Generated responses are
+buffered and validated before release. Response validation is heuristic, so it
+does not guarantee child safety or prompt-injection resistance. Cancellation
+and reset are checked between stream reads. A blocked read can take up to the
+configured network timeout to return. The standalone tool is not connected to
+TTS or the dashboard.
+
+The provider reports usage and estimated cost when Groq supplies token counts,
+using $0.17 per million input tokens and $0.36 per million output tokens. Check
+the current [Groq model pricing](https://console.groq.com/docs/model/openai/gpt-oss-20b)
+before a live test. The scenario budget's input token count and final cost are
+unknown until usage is reported. No live LLM requests have been made.
+
 ## Phase 9.2 — Groq speech recognition validation
+
+After the key was replaced, one approved PowerShell model-list request returned
+HTTP 200 and listed both requested models. A subsequent approved prerecorded
+STT run using the existing Python client stopped on its first request with
+HTTP 403. One 2.740-second sample was attempted, reserving an estimated 10
+billable seconds ($0.0001111), with actual billing unknown. Peak process RAM
+was 28.96 MiB. Model listing does not establish transcription permissions.
+The different HTTP clients and endpoints leave the cause unconfirmed. Live
+microphone testing remain pending.
 
 The approved prerecorded validation on 2026-12-15 stopped on its first
 request with HTTP 403. No transcript was returned. The attempted audio was
 2.740 seconds, with 10 seconds reserved as estimated billable usage and an
 estimated cost of $0.0001111. Actual provider billing is unconfirmed. Peak
 process RAM was 29.07 MiB. The cause of the permission denial is unconfirmed.
-Live microphone validation and Phase 9.3 remain pending.
+Live microphone validation remains pending.
 
 The standalone validator sends WAV audio to Groq for transcription with
 `whisper-large-v3-turbo`. The existing Santa pipeline and Fish Audio provider remain
@@ -16,7 +60,7 @@ unchanged. Groq dialogue integration is not part of this phase.
 Set `GROQ_API_KEY` in the Git-ignored local `.env` file. Never paste credentials
 into a terminal command or chat. `GROQ_STT_LANGUAGE` defaults to `en`.
 Optional `GROQ_STT_PROMPT` can supply names such as Olaf. The timeout defaults
-to 30 seconds. `GROQ_LLM_MODEL` is a configuration placeholder for a later phase.
+to 30 seconds. `GROQ_LLM_MODEL` selects the standalone dialogue model.
 
 Preview the three existing Fish WAVs without a network request.
 

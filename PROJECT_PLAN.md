@@ -1,13 +1,36 @@
 # Project plan
 
+## Phase 9.3 — Independent Groq dialogue validation
+
+Phase 9.3 proceeds independently of Phase 9.2 live STT acceptance. The
+standalone Olaf provider uses Groq streaming with bounded in-memory sessions,
+inactivity reset and complete-response validation. Mocked tests do not establish
+live character quality or API availability. Phase 9.5 cloud pipeline integration
+requires successful live validation of both Groq STT and the Groq LLM. The
+Phase 9.2 HTTP 403 remains unresolved.
+
+The proposed live LLM test contains eight requests with a maximum of 12,000
+input bytes and 4,096 reserved output tokens. Output tokens include reasoning
+tokens where billed by the provider. The byte limit is a local privacy and
+request-size bound, not a guaranteed token or monetary ceiling. Obtain separate
+approval before live requests and check current provider pricing.
+
 ## Phase 9.2 — Groq speech recognition validation
+
+With the replacement key, an approved PowerShell model-list request succeeded
+and listed both requested models. An approved Python STT run then returned
+HTTP 403 on its first 2.740-second sample. The validator reserved 10 estimated
+billable seconds ($0.0001111), while actual billing remains unknown. Peak
+process RAM was 28.96 MiB. The client and endpoint both differed, so the
+underlying cause remains unconfirmed. Prerecorded STT acceptance, microphone
+testing remains pending.
 
 An approved prerecorded run on 2026-12-15 stopped at the first request with
 HTTP 403 and no transcript. The attempted audio was 2.740 seconds. The
 validator reserved 10 estimated billable seconds ($0.0001111), while actual
 billing is unknown. Peak process RAM was 29.07 MiB. Resolve Groq project or
 model permissions and rerun with explicit approval. Live microphone testing
-remains pending, and the Phase 9.3 prerequisite has not been satisfied.
+remains pending. Phase 9.3 may proceed independently.
 
 Implement a standalone Groq transcription client and operator-triggered
 validator using `whisper-large-v3-turbo`. Normalize PCM WAVs in memory, reuse
