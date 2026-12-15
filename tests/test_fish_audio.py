@@ -7,10 +7,10 @@ import unittest
 import urllib.error
 import wave
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from santa.tts.fish_audio import FishAudioClient, FishAudioError, MODEL_ID, VOICE_ID, _audio_offset
+from santa.tts.fish_audio import FishAudioClient, FishAudioError, MODEL_ID, VOICE_ID, _audio_offset, configured_api_key
 
 
 def wav_bytes():
@@ -24,6 +24,10 @@ def wav_bytes():
 
 
 class FishAudioTests(unittest.TestCase):
+    def test_key_alias_is_supported_without_network(self):
+        with patch.dict("os.environ", {"FISH_AUDIO_API_KEY": "test-only"}, clear=True):
+            self.assertTrue(configured_api_key() == "test-only")
+
     def test_wav_request_and_measurements(self):
         opener = Mock(return_value=io.BytesIO(wav_bytes()))
         result = FishAudioClient("secret", opener=opener).synthesize("Hello!")

@@ -21,6 +21,11 @@ MODEL_ID = "s3-pro-free"
 MAX_AUDIO_BYTES = 16 * 1024 * 1024
 
 
+def configured_api_key() -> str:
+    """Accept the project name and the common Fish Audio environment alias."""
+    return os.environ.get("FISH_API_KEY", "").strip() or os.environ.get("FISH_AUDIO_API_KEY", "").strip()
+
+
 class FishAudioError(RuntimeError):
     """A sanitized failure safe to display to the operator."""
 

@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from santa.config import load_dotenv  # noqa: E402
-from santa.tts.fish_audio import (FishAudioClient, FishAudioError, MODEL_ID, VOICE_ID)  # noqa: E402
+from santa.tts.fish_audio import (FishAudioClient, FishAudioError, MODEL_ID, VOICE_ID, configured_api_key)  # noqa: E402
 
 SAMPLES = (
     "Hello there! I'm so happy to meet you!",
@@ -35,7 +35,7 @@ def main() -> int:
         return 1
     print(f"Fish Audio validation: 3 requests maximum, {sum(map(len, SAMPLES))} input characters; "
           f"{sum(len(s.encode('utf-8')) for s in SAMPLES)} UTF-8 bytes. Model: {MODEL_ID}.")
-    print(f"API key configured: {'yes' if os.environ.get('FISH_API_KEY', '').strip() else 'no'}")
+    print(f"API key configured: {'yes' if configured_api_key() else 'no'}")
     if not args.approve_live:
         print("Dry run only. No API requests made. Use --approve-live only after approving this test.")
         return 0
@@ -43,7 +43,7 @@ def main() -> int:
         print("Speaker playback requires Windows; no requests made.", file=sys.stderr)
         return 1
     try:
-        client = FishAudioClient(os.environ.get("FISH_API_KEY", ""),
+        client = FishAudioClient(configured_api_key(),
                                  voice_id=os.environ.get("FISH_VOICE_ID", VOICE_ID),
                                  model_id=os.environ.get("FISH_MODEL_ID", MODEL_ID))
         paths = [args.out_dir / f"fish_sample_{i}.wav" for i in range(1, len(SAMPLES) + 1)]

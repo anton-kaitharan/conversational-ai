@@ -2,7 +2,7 @@
 
 ## Phase 9.1 — Fish Audio voice validation
 
-The standalone validator uses the selected Fish Audio voice and the explicit `s3-pro-free` model header. It does not initialize local AI models or change the existing conversation pipeline. Set `FISH_API_KEY` in the ignored `.env` file; the voice and model defaults are in `.env.example`. Never paste the key into a command or chat.
+The standalone validator uses the selected Fish Audio voice and the explicit `s3-pro-free` model header. It does not initialize local AI models or change the existing conversation pipeline. Set `FISH_API_KEY` or `FISH_AUDIO_API_KEY` in the ignored `.env` file. The voice and model defaults are in `.env.example`. Never paste the key into a command or chat.
 
 Preview the scope without contacting Fish Audio:
 
