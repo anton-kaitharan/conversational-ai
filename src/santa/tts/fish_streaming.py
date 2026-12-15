@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import array
 import multiprocessing
 import queue
 import sys
@@ -14,6 +15,7 @@ from typing import Callable
 from urllib.parse import urlsplit
 
 from santa.tts.fish_audio import ENDPOINT, MODEL_ID, VOICE_ID, FishAudioClient, _open
+from santa.stt.process_memory import sample_combined_mib
 
 RATE = 44100
 FRAME_BYTES = 2
@@ -41,10 +43,10 @@ def _fetch(events, key: str, voice: str, text: str, endpoint: str) -> None:
                 total += len(chunk)
                 if total > MAX_BYTES:
                     raise ValueError("Audio limit exceeded")
-                events.put(("audio", chunk))
+                events.put(("audio", (time.monotonic(), chunk)))
             if getattr(response, "length", None) not in (None, 0):
                 raise ValueError("Incomplete response")
-        events.put(("done", b""))
+        events.put(("done", time.monotonic()))
     except BaseException:
         try:
             events.put(("error", b""), timeout=0.2)
@@ -62,6 +64,11 @@ class StreamResult:
     duration_seconds: float
     underruns: int
     peak_buffer_bytes: int
+    download_complete_seconds: float
+    handoff_before_download_complete: bool
+    sampled_peak_queue_chunks: int | None
+    peak_amplitude: float
+    clipping_percent: float
 
 
 class StreamingFish:
@@ -111,6 +118,10 @@ class StreamingFish:
         data = bytearray()
         carry = b""
         total = peak = underruns = 0
+        sample_peak = clipped = sample_count = 0
+        queue_peak = None
+        downloaded = None
+        next_memory_sample = 0.0
         prefix = b""
         try:
             if self._previous is not None:
@@ -126,8 +137,14 @@ class StreamingFish:
             process.daemon = True
             self._previous = self._process = process
             process.start()
+            self.peak_combined_mib = None
             done = False
             while True:
+                if time.monotonic() >= next_memory_sample:
+                    memory = sample_combined_mib(process.pid)
+                    if memory is not None:
+                        self.peak_combined_mib = max(self.peak_combined_mib or 0, memory)
+                    next_memory_sample = time.monotonic() + 0.2
                 if cancel.is_set() or not current():
                     raise RuntimeError("Streaming request cancelled")
                 if time.monotonic() - started > self._timeout:
@@ -138,25 +155,38 @@ class StreamingFish:
                     if not process.is_alive():
                         raise RuntimeError("Streaming worker stopped unexpectedly")
                     continue
+                try:
+                    occupancy = min(8, events.qsize() + 1)
+                    queue_peak = max(queue_peak or 0, occupancy)
+                except (NotImplementedError, OSError):
+                    pass
                 if kind == "error":
                     raise RuntimeError("Streaming request failed")
                 if kind == "done":
                     done = True
+                    downloaded = chunk
                     if carry:
                         raise RuntimeError("Incomplete PCM frame")
                 elif kind == "audio":
+                    received_at, chunk = chunk
                     if len(prefix) < 4:
                         prefix = (prefix + chunk)[:4]
                         if prefix == b"RIFF":
                             raise RuntimeError("Unexpected WAV instead of PCM")
                     if first is None:
-                        first = time.monotonic()
+                        first = received_at
                     total += len(chunk)
                     if total > MAX_BYTES:
                         raise RuntimeError("Audio limit exceeded")
                     merged = carry + chunk
                     aligned = len(merged) - len(merged) % FRAME_BYTES
                     data.extend(merged[:aligned])
+                    pcm = array.array("h")
+                    pcm.frombytes(merged[:aligned])
+                    if pcm:
+                        sample_peak = max(sample_peak, max(abs(value) for value in pcm))
+                        clipped += sum(abs(value) >= 32735 for value in pcm)
+                        sample_count += len(pcm)
                     carry = merged[aligned:]
                     peak = max(peak, len(data))
                 else:
@@ -186,7 +216,9 @@ class StreamingFish:
                     stream.stop()  # Drain before cooldown.
                     completed = time.monotonic()
                     return StreamResult(handoff, first - started, playable - started, playable - first,
-                                        completed - started, total / (RATE * FRAME_BYTES), underruns, peak)
+                                        completed - started, total / (RATE * FRAME_BYTES), underruns, peak,
+                                        downloaded - started, handoff < downloaded, queue_peak,
+                                        sample_peak / 32768, clipped * 100 / sample_count)
         finally:
             with self._stream_lock:
                 self._stream = None

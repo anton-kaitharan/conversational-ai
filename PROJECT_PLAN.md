@@ -2,11 +2,22 @@
 
 ## Phase 9.5.5 — Experimental Fish PCM streaming
 
-Phase 9.5.5.1 preflight found the experimental flag present and re-ran seven
-streaming tests successfully. On this laptop, Airdopes MME input 3 and Realtek
-MME output 6 were enumerated. No live API request was made. Phase 9.5.4
-manual buffered acceptance has not yet been performed and must be completed
-and reviewed before the separately approved streaming test.
+Phase 9.5.5.1 completed one separately approved live streaming turn on
+2026-12-16 using Airdopes MME input 3 and Realtek MME output 6. The transcript
+matched, the response passed validation, and the operator confirmed clear,
+uninterrupted playback. Handoff occurred at 1.625 s after Fish streaming
+started, before download completion at 6.968 s; capture-end-to-handoff was
+3.953 s. No output clipping or underruns were reported. The operator accepted
+the previous buffered run functionally; its strict proper-name transcription
+criterion remains unmet. See README for timings, budget and limitations.
+
+The run used one request per provider, 10.816 seconds captured audio, 11
+estimated billed STT seconds, 705 LLM input bytes, 512 reserved tokens and 87
+Fish characters. The reported 74.32 MiB peak omitted the streaming child due
+to a telemetry defect; this has been corrected for future runs, but the live
+combined peak is unknown. The application exited cleanly and both devices
+reopened. One test does not establish sustained streaming reliability or live
+cancellation; WAV remains the default and further live requests need approval.
 
 Implemented an explicit opt-in streaming path. Buffered WAV remains the
 default. A bounded child-to-parent queue carries 16-bit mono PCM; the parent
@@ -19,12 +30,14 @@ interruption, bounded slow output, cancellation, stale generation, budget
 exhaustion and playback completion. One 200 ms-buffer fixture measured 0.438 s
 to first audio, 0.500 s to first playable audio, 0.062 s buffering and 0.500 s
 to fake handoff; parent RAM peaked at 31.72 MiB and the parent buffer at
-17,946 bytes. Child and OS buffer memory are additional. No live Fish request
-was made. Provider PCM byte order, live streaming, physical playback and
-cancellation remain unverified, so streaming is not accepted as the default.
-The proposed separate one-turn live budget is documented in README.
+17,946 bytes. Child and OS buffer memory are additional. These offline results
+are distinct from the subsequent live measurement above.
 
 ## Phase 9.5.4 — Manual live conversation preflight
+
+The operator accepted the buffered test functionally for a streaming
+experiment after review. The strict all-transcriptions criterion remains
+unmet because the first transcription misrecognized Olaf's name.
 
 The approved operator-assisted buffered test completed three requests per
 provider on 2026-12-16. The first STT result used “Alav” instead of “Olaf”;

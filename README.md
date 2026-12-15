@@ -2,18 +2,44 @@
 
 ## Phase 9.5.5 — Experimental Fish PCM streaming
 
-The Phase 9.5.5.1 offline preflight passed seven streaming tests and found
-Airdopes MME input 3 and Realtek MME output 6 in the current device list.
-Manual buffered acceptance from Phase 9.5.4 is still pending and must be
-completed and reviewed before a separately authorized streaming request.
+On 2026-12-16, the separately authorized one-turn streaming test used Airdopes
+MME input 3 and Realtek MME output 6. The transcript matched the synthetic
+prompt and the validated reply was coherent. The operator confirmed complete,
+clear, uninterrupted playback. Streaming transport and playback passed this
+single test; broader reliability and live cancellation remain unverified.
+
+The 10.816-second capture had no dropped frames or input clipping. STT worker
+startup/IPC took 0.335 s and its API request 0.822 s; LLM generation took
+0.953 s. Fish first byte arrived at 1.078 s, the first playable buffer at
+1.093 s, and audio handoff at 1.625 s after streaming began. The final download
+event occurred at 6.968 s and playback-inclusive TTS completed at 7.547 s.
+Handoff preceded download completion, though bounded-queue backpressure affects
+download timing. Capture-end-to-handoff was 3.953 s; this is neither automatic
+speech-end latency nor audible onset. Output was 5.898 s of 44.1 kHz mono PCM,
+with zero reported underruns or clipping and peak amplitude 0.684. The sampled
+queue reached eight chunks; the parent buffer peaked at 17,762 bytes.
+
+One STT, one LLM and one Fish request consumed the entire approved allowance.
+STT used 10.816 seconds of audio and an estimated 11 billed seconds; LLM used
+705 input bytes, 214 input tokens and 41 output tokens (including seven
+reasoning tokens), with 512 completion tokens reserved. Fish used 87 characters.
+Estimated STT and LLM costs were $0.00012222 and $0.00005114; Fish charges and
+actual billing were not measured. Input byte limits are not monetary ceilings.
+The reported 74.32 MiB sampled combined peak covered STT/LLM stages, but a
+telemetry omission excluded the streaming worker. The missing peak cannot be
+reconstructed; instrumentation now includes it for future tests.
+
+The prior buffered first turn took 5.485 s from manual capture end to handoff
+with 90 Fish characters, versus 3.953 s and 87 characters in this streaming
+turn. Different turns and network conditions prevent a general speed claim.
+Both devices reopened after clean shutdown; no related workers remained.
 
 Buffered WAV playback remains the default. The experimental
 `--experimental-fish-streaming` option requests PCM from the same Fish
 `/v1/tts` endpoint and explicitly sends the approved `s3-pro-free` model.
 Fish documents that model and 16-bit mono PCM at 44.1 kHz; its SDK describes
-chunked audio streaming. Live behavior for this implementation and account
-remains unverified. The implementation assumes signed little-endian PCM,
-which must be confirmed against a live response before acceptance.
+chunked audio streaming. The assumed signed little-endian PCM produced clear
+playback in this single live test; other conditions remain unverified.
 
 The provider runs in an isolated child and uses an eight-chunk queue with
 4,096-byte reads. The parent aligns PCM frames and initially buffers 200 ms,
@@ -22,7 +48,7 @@ unexpected WAV/JSON, empty responses and configured size limits fail closed.
 Raw PCM has no container integrity metadata, so arbitrary corrupted audio cannot
 always be detected. Reset/stop requests abort the output stream and terminate
 the child. Audio already played cannot be recalled. Physical cancellation,
-underruns, buffering and Bluetooth behavior need live verification.
+live cancellation and Bluetooth behavior need further verification.
 
 Complete LLM output is validated before a Fish request is reserved or sent.
 The normal per-run Fish request and character limits apply, including failed
@@ -44,15 +70,15 @@ the fake handoff. The parent buffer peaked at 17,946 bytes and parent process
 RAM at 31.72 MiB. These measurements include local worker startup and are not
 live provider or audible latency. The child queue and OS buffers add memory.
 
-For a later separately approved streaming test, propose one request each to
-Groq STT and LLM and one Fish request, with at most 15 seconds audio and
-estimated billed STT time, 3,000 LLM input bytes, 512 reserved completion
-tokens and 200 Fish characters. Input bytes are not a guaranteed monetary
-ceiling. Only after explicit approval, add `--experimental-fish-streaming`
-to a live runner command with those explicit limits. The pending Phase 9.5.4
-manual test allowance has not been granted and is separate.
+Further live requests require a separate explicit allowance. Buffered WAV
+remains the default; a single successful turn is not broad streaming acceptance.
 
 ## Phase 9.5.4 — Manual live conversation preflight
+
+The operator reviewed the buffered test and accepted it functionally for
+proceeding to a single streaming experiment. The original strict acceptance
+result remains unmet because the first transcription misrecognized Olaf's
+name. That limitation is not a claim that all three transcriptions passed.
 
 The separately approved buffered manual test ran on 2026-12-16 using Airdopes
 MME input 3 and Realtek MME output 6. The operator confirmed all three replies

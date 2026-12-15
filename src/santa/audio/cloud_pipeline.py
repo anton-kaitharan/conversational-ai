@@ -47,6 +47,9 @@ class TurnMetrics:
     stream_first_playable_seconds: float | None
     stream_buffering_seconds: float | None
     stream_peak_buffer_bytes: int | None
+    stream_download_complete_seconds: float | None
+    stream_handoff_before_download_complete: bool | None
+    stream_peak_queue_chunks: int | None
 
 
 def encode_audio(samples: array.array) -> bytes:
@@ -144,11 +147,14 @@ class CloudPipeline:
             stt_api = getattr(transcript, "latency_seconds", None)
             memory = [getattr(self.stt, "peak_combined_mib", None),
                       getattr(getattr(self.llm, "_worker", None), "peak_combined_mib", None),
-                      getattr(getattr(self.tts, "_worker", None), "peak_combined_mib", None)]
+                      getattr(getattr(self.tts, "_worker", None), "peak_combined_mib", None),
+                      getattr(self.tts, "peak_combined_mib", None)]
             samples = [value for value in memory if type(value) in (int, float)]
             capture_end = getattr(utterance, "capture_end_monotonic", None)
             audio_info = ({"sample_rate": 44100, "channels": 1, "sample_width_bytes": 2,
-                           "duration_seconds": audio.duration_seconds, "underruns": audio.underruns}
+                           "duration_seconds": audio.duration_seconds, "underruns": audio.underruns,
+                           "peak": getattr(audio, "peak_amplitude", None),
+                           "clipping_percent": getattr(audio, "clipping_percent", None)}
                           if streaming else getattr(self.playback, "last_info", None))
             silence = self.life.endpoint.config.trailing_ms / 1000 if getattr(utterance, "reason", None) == "silence" else None
             return TurnMetrics(len(utterance.samples) / 16000, silence, prepared-start, stt_end-prepared, stt_api,
@@ -165,7 +171,10 @@ class CloudPipeline:
                                audio_info if isinstance(audio_info, dict) else None,
                                getattr(audio, "first_playable_seconds", None),
                                getattr(audio, "buffering_seconds", None),
-                               getattr(audio, "peak_buffer_bytes", None))
+                               getattr(audio, "peak_buffer_bytes", None),
+                               getattr(audio, "download_complete_seconds", None),
+                               getattr(audio, "handoff_before_download_complete", None),
+                               getattr(audio, "sampled_peak_queue_chunks", None))
         except Exception as exc:
             if self.life.current(generation):
                 self.life.fail(generation)

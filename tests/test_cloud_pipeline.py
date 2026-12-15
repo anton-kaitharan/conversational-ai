@@ -76,6 +76,7 @@ class PipelineTests(unittest.TestCase):
         life = self.life
         class Stream:
             is_streaming = True
+            peak_combined_mib = 123.0
             def synthesize_and_play(self, text, *, cancel, on_start, current):
                 self.assert_text = text
                 self.assert_state = life.state
@@ -94,6 +95,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(stream.assert_state, State.SYNTHESIZING)
         self.assertEqual(stream.assert_text, "Hello my friend!")
         self.assertEqual(metrics.stream_peak_buffer_bytes, 4096)
+        self.assertEqual(metrics.sampled_combined_peak_mib, 123.0)
         self.assertEqual(self.life.state, State.COOLDOWN)
         self.audio.play.assert_not_called()
 
