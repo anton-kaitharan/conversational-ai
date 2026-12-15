@@ -1,5 +1,22 @@
 # Project plan
 
+## Phase 9.2 — Groq speech recognition validation
+
+Implement a standalone Groq transcription client and operator-triggered
+validator using `whisper-large-v3-turbo`. Normalize PCM WAVs in memory, reuse
+the existing microphone capture and calibration calculations, and require
+explicit per-run request, audio and billable-duration limits before uploading.
+Failed requests count against the run budget and are never retried. The
+historical Santa pipeline and Fish Audio implementation remain available.
+
+Automated verification uses mocked HTTP. The three cached Fish WAVs contain
+6.920 seconds of audio, with an estimated 30 billable seconds and $0.0003333
+at the published $0.04/hour rate. No live Groq requests or microphone recordings
+were made during implementation. Live transcription accuracy, latency and
+physical microphone pickup require operator approval and participation.
+See [README.md](README.md) for commands and privacy guidance. LLM integration,
+dashboard changes and migration of the conversation pipeline remain deferred.
+
 ## Phase 9.1 — Fish Audio voice validation
 
 Validate Fish Audio independently before changing the conversational architecture. The standalone script uses the selected reference voice with `s3-pro-free`, sends no requests by default, and requires explicit approval for up to three fixed samples (107 characters). It saves WAVs locally, optionally plays them on Windows, reports latency and peak process working set, and stops on any error without retry or paid fallback. No local model, voice cloning, hardware control or new dependency is involved.

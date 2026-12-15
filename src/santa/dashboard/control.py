@@ -854,12 +854,8 @@ class SantaControl:
                 noise, speech = self._calibration["noise"], self._calibration["speech"]
                 raw_speech = float(speech["raw_rms"])
                 raw_noise = float(noise["raw_rms"])
-                separation_db = 20 * math.log10(max(raw_speech, 1e-9) / max(raw_noise, 1e-9))
-                recommended_gain = min(4.0, max(0.1, 0.03 / max(raw_speech, 1e-9)))
-                speech_target_rms = raw_speech * recommended_gain
-                recommended_rms = min(0.05, max(0.0001, min(speech_target_rms * 0.5,
-                                                            max(raw_noise * recommended_gain * 2.5,
-                                                                speech_target_rms * 0.12))))
+                from santa.audio.calibration import calibration_levels
+                separation_db, recommended_gain, recommended_rms = calibration_levels(raw_noise, raw_speech)
                 warnings = []
                 if raw_speech < 0.003:
                     warnings.append("Speech level is very weak; move closer or check the selected microphone and Windows input level.")

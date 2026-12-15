@@ -1,5 +1,65 @@
 # Conversational Santa
 
+## Phase 9.2 — Groq speech recognition validation
+
+The standalone validator sends WAV audio to Groq for transcription with
+`whisper-large-v3-turbo`. The existing Santa pipeline and Fish Audio provider remain
+unchanged. Groq dialogue integration is not part of this phase.
+
+Set `GROQ_API_KEY` in the Git-ignored local `.env` file. Never paste credentials
+into a terminal command or chat. `GROQ_STT_LANGUAGE` defaults to `en`.
+Optional `GROQ_STT_PROMPT` can supply names such as Olaf. The timeout defaults
+to 30 seconds. `GROQ_LLM_MODEL` is a configuration placeholder for a later phase.
+
+Preview the three existing Fish WAVs without a network request.
+
+```powershell
+uv run --no-sync python scripts/test_groq_stt.py --fish-samples
+```
+
+After explicitly approving **3 uploads, up to 8 seconds of audio and 30 billable
+seconds**, run the following. The actual cached samples total 6.920 seconds.
+The estimated cost is about $0.0003333 USD at the documented rate.
+
+```powershell
+uv run --no-sync python scripts/test_groq_stt.py --fish-samples --approve-live --max-requests 3 --max-audio-seconds 8 --max-billable-seconds 30
+```
+
+To select and calibrate a microphone locally, run the commands below. Replace
+the example device index with one from the device list. Calibration does not
+upload audio or change settings.
+
+```powershell
+uv run --no-sync python scripts/test_groq_stt.py --list-devices
+uv run --no-sync python scripts/test_groq_stt.py --calibrate --device 2 --duration 5
+```
+
+For three manually triggered five-second recordings, first preview the scope
+with `--mic --device 2 --duration 5`. After separate approval of **3 uploads,
+15 seconds of audio and 30 billable seconds**, run
+
+```powershell
+uv run --no-sync python scripts/test_groq_stt.py --mic --device 2 --duration 5 --gain 1.0 --approve-live --max-requests 3 --max-audio-seconds 15 --max-billable-seconds 30
+```
+
+Speak the prompted phrase after pressing Enter for each recording. Microphone
+audio stays in memory locally and is transmitted to Groq when approved.
+Transcripts appear in the terminal and are not saved by the script. Do not
+record visitors without appropriate permission. For other PCM16 mono or stereo
+WAVs, repeat `--wav path/to/file.wav` and provide matching explicit limits.
+The validator normalizes uploads to 16 kHz mono, stops on the first error and
+never retries. Limits apply to each invocation, so a new run needs new approval.
+The existing audio dependencies are needed only for microphone capture and
+enumeration. The file validator uses the Python standard library. On Raspberry
+Pi OS, use an existing Python 3.11 environment and the same script arguments.
+
+Groq documents a 10-second minimum billed length per request and a
+$0.04/hour rate for this model. Estimates round duration up to whole seconds
+and exclude any account-specific charges. Check the current
+[Groq speech documentation](https://console.groq.com/docs/speech-to-text) and
+[model pricing](https://console.groq.com/docs/models) before approving uploads.
+No subscription or billing settings are changed.
+
 ## Phase 9.1 — Fish Audio voice validation
 
 The standalone validator uses the selected Fish Audio voice and the explicit `s3-pro-free` model header. It does not initialize local AI models or change the existing conversation pipeline. Set `FISH_API_KEY` or `FISH_AUDIO_API_KEY` in the ignored `.env` file. The voice and model defaults are in `.env.example`. Never paste the key into a command or chat.
