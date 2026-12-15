@@ -2,6 +2,42 @@
 
 ## Phase 9.4 — Local speech endpointing
 
+Phase 9.4.2 adds an optional `CancellableSTTWorker` that owns a single
+spawned process per request. A cancellation event terminates the isolated
+process, closing its sockets at the OS level. The parent reserves the request
+budget first and will not start another worker while an earlier one is active
+or still being cleaned up. A total wall-clock deadline bounds the request
+worker. The original synchronous provider remains available.
+
+On Windows, local loopback tests observed cancellation in 0.016 seconds while
+waiting for response headers and 0.031 seconds while reading a response body.
+The test server observed the socket close and the child process exit. Tests
+also covered timeouts, unexpected closure, repeated requests, stop/reset
+generation invalidation and mocked device cleanup. These measurements do not
+establish behavior for DNS lookup, TCP connection establishment, TLS
+handshake, a real Groq request or Raspberry Pi. Process startup and the
+platform's process-termination facilities remain subject to OS behavior.
+If a child cannot be reaped, later requests are refused instead of accumulating
+workers.
+
+The parent owns the session and cancellation token. The single-use child owns
+its STT connection. `CloudResources` invokes caller-supplied capture and
+playback stop callbacks. The future pipeline owner must still close actual
+microphone streams, stop playback, cancel LLM and TTS work, join its own
+threads, check session generations before every provider and coordinate
+restart. These responsibilities and active cancellation on target hardware
+must be verified during integration. Cancelling locally cannot guarantee that
+the provider stops processing or billing.
+
+The installed environment contains `requests` and `httpx`, but these
+are not declared dependencies of this feature. Blocking requests and threads
+cannot be safely forcibly stopped. An async HTTP transport could offer
+cooperative task cancellation, but DNS and platform behavior would still need
+verification and adopting it would require dependency approval. The isolated
+process keeps the existing verified HTTP client and TLS verification. Its
+socket timeout and overall process deadline are configured separately; it
+does not currently expose distinct connect and read timeout settings.
+
 The standalone energy detector uses 20 ms frames, a 300 ms pre-roll, 250 ms
 minimum detected speech, 600 ms trailing silence and a 15-second maximum
 utterance. A half-duplex lifecycle primitive uses an 800 ms playback cooldown,

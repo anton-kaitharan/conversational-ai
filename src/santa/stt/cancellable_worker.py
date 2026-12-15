@@ -1,0 +1,111 @@
+"""Bounded process-isolated STT requests with active cancellation.
+
+The worker owns only one request and no application resources. Terminating it
+closes its sockets at the OS level; it cannot undo provider processing.
+"""
+
+from __future__ import annotations
+
+import multiprocessing
+import threading
+import time
+from multiprocessing.connection import Connection
+from urllib.parse import urlsplit
+
+from santa.stt.groq import Budget, GroqSTT, GroqSTTConfig, GroqSTTError, Transcription, audio_seconds
+
+
+def _request_process(sender: Connection, config: GroqSTTConfig, wav: bytes, endpoint: str) -> None:
+    try:
+        import santa.stt.groq as provider
+        provider.ENDPOINT = endpoint
+        duration = audio_seconds(wav)
+        result = GroqSTT(config, Budget(1, duration + 0.001, 60)).transcribe(wav)
+        sender.send(("ok", result))
+    except BaseException:
+        # Never serialize exception messages that could contain credentials.
+        try:
+            sender.send(("error", None))
+        except (OSError, EOFError):
+            pass
+    finally:
+        sender.close()
+
+
+class CancellableSTTWorker:
+    """One owned child at a time, including during cancellation and cleanup."""
+
+    def __init__(self, config: GroqSTTConfig, budget: Budget, *,
+                 total_timeout: float = 45.0, endpoint: str = "https://api.groq.com/openai/v1/audio/transcriptions") -> None:
+        config.validate()
+        parsed = urlsplit(endpoint)
+        if endpoint != "https://api.groq.com/openai/v1/audio/transcriptions" and not (
+                parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "::1", "localhost")):
+            raise ValueError("Only Groq HTTPS and local test endpoints are permitted")
+        if not 1 <= total_timeout <= 180:
+            raise ValueError("Total timeout must be between 1 and 180 seconds")
+        self.config, self.budget, self.total_timeout, self.endpoint = config, budget, total_timeout, endpoint
+        self._lock = threading.Lock()
+        self._process: multiprocessing.Process | None = None
+        self._ctx = multiprocessing.get_context("spawn")
+
+    def transcribe(self, wav: bytes, *, cancel: threading.Event) -> Transcription:
+        if not self._lock.acquire(blocking=False):
+            raise GroqSTTError("An STT worker is already active or cleaning up")
+        parent = child = None
+        process = None
+        try:
+            if self._process is not None:
+                if self._process.is_alive():
+                    raise GroqSTTError("Previous STT worker has not exited")
+                self._process.close()
+                self._process = None
+            if cancel.is_set():
+                raise GroqSTTError("Transcription cancelled")
+            duration = audio_seconds(wav)
+            self.budget.reserve(duration)
+            parent, child = self._ctx.Pipe(duplex=False)
+            process = self._ctx.Process(target=_request_process, args=(child, self.config, wav, self.endpoint),
+                                        name="cloud-stt-request")
+            self._process = process
+            process.start()
+            child.close()
+            child = None
+            deadline = time.monotonic() + self.total_timeout
+            while True:
+                if cancel.is_set():
+                    raise GroqSTTError("Transcription cancelled")
+                if time.monotonic() >= deadline:
+                    raise GroqSTTError("STT worker exceeded total timeout")
+                if parent.poll(0.02):
+                    try:
+                        kind, payload = parent.recv()
+                    except (EOFError, OSError):
+                        raise GroqSTTError("STT worker exited without a result") from None
+                    if cancel.is_set():
+                        raise GroqSTTError("Transcription cancelled")
+                    if kind != "ok" or not isinstance(payload, Transcription):
+                        raise GroqSTTError("STT request failed in isolated worker")
+                    return payload
+                if not process.is_alive():
+                    raise GroqSTTError("STT worker exited without a result")
+        except (OSError, EOFError):
+            raise GroqSTTError("Unable to start or communicate with STT worker") from None
+        finally:
+            if child is not None:
+                child.close()
+            if parent is not None:
+                parent.close()
+            if process is not None and process.pid is not None:
+                if process.is_alive():
+                    process.terminate()
+                process.join(timeout=1)
+                if process.is_alive():
+                    process.kill()
+                    process.join(timeout=1)
+                if not process.is_alive():
+                    process.close()
+                    self._process = None
+            elif process is not None:
+                self._process = None
+            self._lock.release()

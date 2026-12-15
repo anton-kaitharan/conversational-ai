@@ -2,6 +2,22 @@
 
 ## Phase 9.4 — Speech endpointing and lifecycle
 
+Phase 9.4.2 adds an optional, single-request process-isolated Groq STT worker
+and explicit capture/playback cleanup callbacks. On Windows loopback, worker
+cancellation while waiting for headers took 0.016 s, and cancellation during
+a blocked body read took 0.031 s. The server observed the connection close.
+Seven process-worker tests and the existing endpoint and provider tests pass.
+The worker enforces a total deadline and rejects overlapping requests. The
+original synchronous provider remains available.
+
+Real DNS, TCP connection establishment, TLS handshake, Groq and Raspberry Pi
+cancellation are not verified. The future pipeline must wire the worker and
+device ownership, stop its LLM/TTS work, enforce generation checks and test
+cleanup on actual target hardware. Full lifecycle acceptance remains pending,
+and provider-side processing or billing may continue after local cancellation.
+Socket timeout and overall deadline are distinct; independent connect and read
+timeouts are not exposed. No live API request was made.
+
 Implemented a bounded 16 kHz energy endpoint detector, initial adaptive noise
 floor, start/end hysteresis, pre-roll, trailing silence, duration limits and
 a half-duplex lifecycle primitive. Synthetic tests cover noise spikes,
