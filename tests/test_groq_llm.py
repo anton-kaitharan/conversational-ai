@@ -2,6 +2,7 @@
 
 import io
 import importlib.util
+import http.server
 import json
 import sys
 import threading
@@ -47,6 +48,55 @@ class GroqLLMTests(unittest.TestCase):
         self.assertEqual((result.input_tokens, result.output_tokens, result.reasoning_tokens), (100, 20, 5))
         self.assertIsNotNone(result.first_token_seconds)
         self.assertIsNotNone(result.first_sentence_seconds)
+
+    def test_actual_loopback_request_headers_and_payload(self):
+        received = {}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                received["path"] = self.path
+                received["method"] = self.command
+                received["version"] = self.request_version
+                received["headers"] = self.headers
+                received["body"] = self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(stream().getvalue())
+
+            def log_message(self, *_args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        worker = threading.Thread(target=server.handle_request, daemon=True)
+        worker.start()
+        try:
+            with patch("santa.dialogue.groq.URL", f"http://127.0.0.1:{server.server_port}/openai/v1/chat/completions"):
+                result = Session(Config("test-only")).respond("Hello Olaf")
+            worker.join(timeout=5)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(result.text, "Hello, friend! Snowy days make me smile.")
+            self.assertEqual(received["path"], "/openai/v1/chat/completions")
+            self.assertEqual(received["method"], "POST")
+            self.assertEqual(received["version"], "HTTP/1.1")
+            headers = received["headers"]
+            self.assertEqual(headers["User-Agent"], "ConversationalOlaf/1.0")
+            self.assertEqual(headers["Authorization"], "Bearer test-only")
+            self.assertEqual(headers["Content-Type"], "application/json")
+            self.assertIsNone(headers.get("Accept"))
+            self.assertEqual(int(headers["Content-Length"]), len(received["body"]))
+            self.assertIsNone(headers.get("Transfer-Encoding"))
+            body = json.loads(received["body"])
+            self.assertEqual(body["model"], "openai/gpt-oss-20b")
+            self.assertEqual(body["reasoning_effort"], "low")
+            self.assertEqual(body["max_completion_tokens"], 512)
+            self.assertEqual(body["temperature"], 0.6)
+            self.assertTrue(body["stream"])
+            self.assertEqual(body["stream_options"], {"include_usage": True})
+            self.assertFalse(body["include_reasoning"])
+            self.assertNotIn("tools", body)
+        finally:
+            server.server_close()
 
     def test_memory_bound_reset_and_isolation(self):
         for text in ("Blue", "Remember?", "Again?"):
@@ -127,6 +177,25 @@ class GroqLLMTests(unittest.TestCase):
         self.assertEqual(calls[7].args[0], "My favourite colour is blue.")
         self.assertEqual(calls[8].args[0], "What is my favourite colour?")
         self.assertEqual(calls[9][0], "reset")
+
+    def test_greeting_only_accepts_single_request_limit(self):
+        path = Path(__file__).resolve().parents[1] / "scripts" / "test_groq_llm.py"
+        spec = importlib.util.spec_from_file_location("llm_validation_first", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        fake = Mock()
+        fake.respond.return_value = Mock(text="Hello", first_token_seconds=0.1,
+                                         first_sentence_seconds=0.2, total_seconds=0.3,
+                                         input_tokens=10, output_tokens=10, reasoning_tokens=1,
+                                         estimated_usd=0.0, used_fallback=False)
+        args = ["test_groq_llm.py", "--first-only", "--approve-live", "--max-requests", "1",
+                "--max-input-bytes", "1000", "--max-output-tokens", "512"]
+        with patch.object(sys, "argv", args), patch.object(module, "load_dotenv"), \
+             patch.object(module.Config, "from_environment", return_value=Config("fake")), \
+             patch.object(module, "Session", return_value=fake), \
+             patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(module.main(), 0)
+        fake.respond.assert_called_once_with("Hello Olaf, how are you?")
 
 
 if __name__ == "__main__":

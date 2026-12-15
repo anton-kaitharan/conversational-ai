@@ -2,6 +2,17 @@
 
 ## Phase 9.3 — Independent Groq dialogue validation
 
+Phase 9.3.2 aligns the LLM User-Agent with the successfully exercised STT
+client and verifies the outgoing LLM request using a loopback HTTP server. No
+new live request was made. The 403 cause remains unconfirmed. The previous run
+attempted one of eight authorized requests and reserved 550 input bytes and
+512 completion tokens. Seven requests, 11,450 bytes and 3,584 tokens remain
+arithmetically, but a new explicit approval is required to resume. The
+recommended first retest is one request capped at 1,000 input bytes and 512
+completion tokens. The providers retain separate standard-library transport
+helpers to avoid disturbing the working STT behavior. Live LLM validation is
+still pending, as are live microphone and active STT cancellation.
+
 The approved eight-scenario live test on 2026-12-16 stopped at the first
 request with HTTP 403. One attempt reserved 550 input bytes and 512 completion
 tokens, and peak process RAM was 28.65 MiB. The provider returned no usage or

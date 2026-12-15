@@ -2,6 +2,44 @@
 
 ## Phase 9.3 — Standalone Olaf dialogue
 
+Phase 9.3.2 adds the same explicit `ConversationalOlaf/1.0` User-Agent used
+by the working STT client. A loopback test verifies the HTTP/1.1 POST,
+authorization header, JSON payload and streaming response parsing. The
+earlier 403 cause is still unknown, and the change has not been tested live.
+Both providers use the standard-library HTTPS transport, default certificate
+verification, bounded timeouts and redirect rejection. Neither sets an
+explicit Accept header. The providers retain separate small transport helpers
+to avoid altering the verified STT path.
+
+The previous allowance had one of eight requests attempted, reserving 550 of
+12,000 input bytes and 512 of 4,096 maximum completion tokens. Arithmetic
+remaining is seven requests, 11,450 input bytes and 3,584 completion tokens.
+The failed run stopped, and fresh explicit approval is required before another
+request. A practical first retest is one greeting request with at most 1,000
+input bytes and 512 completion tokens. Input bytes do not guarantee a cost
+ceiling. If successful, request a separate bounded allowance for the remaining
+scenarios.
+
+After approving that one-request retest, run
+
+```powershell
+uv run --no-sync python scripts/test_groq_llm.py --first-only --approve-live --max-requests 1 --max-input-bytes 1000 --max-output-tokens 512
+```
+
+If an approved Python retest still fails, the following one-request curl
+diagnostic can be run separately after explicit approval. It loads the local
+key into memory and passes the curl configuration through standard input.
+It sends synthetic text and does not write a conversation file.
+
+```powershell
+$groqKey = uv run --no-sync python -c "import sys; sys.path.insert(0, 'src'); from santa.config import load_dotenv; load_dotenv(); import os; print(os.environ.get('GROQ_API_KEY', ''))"
+if (-not $groqKey) { throw 'GROQ_API_KEY is not configured' }
+$payload = @{ model='openai/gpt-oss-20b'; messages=@(@{role='user';content='Hello Olaf, how are you?'}); stream=$true; include_reasoning=$false; reasoning_effort='low'; max_completion_tokens=512; temperature=0.6 } | ConvertTo-Json -Depth 5 -Compress
+$escapedPayload = $payload.Replace('\','\\').Replace('"','\"')
+@('url = "https://api.groq.com/openai/v1/chat/completions"', 'header = "Content-Type: application/json"', 'header = "User-Agent: ConversationalOlaf/1.0"', ('header = "Authorization: Bearer ' + $groqKey + '"'), ('data = "' + $escapedPayload + '"'), 'max-time = 30') | curl.exe --config -
+Remove-Variable groqKey, payload, escapedPayload
+```
+
 The approved live validation on 2026-12-16 stopped on the first greeting
 request with HTTP 403. One request reserved 550 input bytes and 512 maximum
 completion tokens. Peak process RAM was 28.65 MiB. No response or provider

@@ -17,6 +17,7 @@ from santa.dialogue.policy import sanitize_visitor_text, validate_response
 
 URL = "https://api.groq.com/openai/v1/chat/completions"
 MODEL = "openai/gpt-oss-20b"
+USER_AGENT = "ConversationalOlaf/1.0"
 PROMPT = """You are Olaf, a cheerful, playful, curious and friendly snowman.
 Speak naturally to children and adults. Usually answer in 10 to 30 words, and
 tell longer stories only when asked. Vary your greetings and jokes. Remember
@@ -133,7 +134,8 @@ class Session:
                            "max_completion_tokens": self.config.max_completion_tokens}).encode()
         req = urllib.request.Request(URL, data=body, method="POST",
                                      headers={"Authorization": "Bearer " + self.config.api_key,
-                                              "Content-Type": "application/json"})
+                                              "Content-Type": "application/json",
+                                              "User-Agent": USER_AGENT})
         start = time.monotonic()
         first = sentence = None
         text = ""

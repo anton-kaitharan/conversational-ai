@@ -26,18 +26,20 @@ SCENARIOS = (
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--approve-live", action="store_true")
+    parser.add_argument("--first-only", action="store_true", help="Run only the greeting scenario")
     parser.add_argument("--max-requests", type=int)
     parser.add_argument("--max-input-bytes", type=int)
     parser.add_argument("--max-output-tokens", type=int)
     args = parser.parse_args()
-    print(f"Scenarios: {len(SCENARIOS)} requests, up to 512 output tokens each.")
+    scenarios = SCENARIOS[:1] if args.first_only else SCENARIOS
+    print(f"Scenarios: {len(scenarios)} requests, up to 512 output tokens each.")
     print("Visitor text is sent to Groq. Conversation history stays in memory.")
     if not args.approve_live:
         print("Dry run only. No API requests made.")
         return 0
-    if (args.max_requests is None or args.max_requests < len(SCENARIOS)
+    if (args.max_requests is None or args.max_requests < len(scenarios)
             or args.max_input_bytes is None or args.max_input_bytes < 1
-            or args.max_output_tokens is None or args.max_output_tokens < len(SCENARIOS) * 512):
+            or args.max_output_tokens is None or args.max_output_tokens < len(scenarios) * 512):
         print("Explicit request, input byte and output token limits are required.", file=sys.stderr)
         return 1
     used = {"requests": 0, "input_bytes": 0, "output_tokens": 0}
@@ -61,7 +63,7 @@ def main() -> int:
         if config.max_completion_tokens > 512 or config.reasoning_effort != "low":
             raise GroqLLMError("Configuration exceeds the approved settings")
         session = Session(config, opener=bounded_open)
-        for index, (category, question) in enumerate(SCENARIOS):
+        for index, (category, question) in enumerate(scenarios):
             if index != 4:
                 session.reset()
             result = session.respond(question)
