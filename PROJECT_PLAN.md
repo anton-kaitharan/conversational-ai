@@ -17,6 +17,20 @@ approval before live requests and check current provider pricing.
 
 ## Phase 9.2 — Groq speech recognition validation
 
+Phase 9.2.2 records the operator-reported successful curl transcription of the
+first sample. Local inspection shows that urllib and curl use different
+User-Agent strings while both use HTTP/1.1, multipart form data and explicit
+Content-Length in the loopback comparison. The exact successful curl request,
+network route, TLS behavior and denial cause remain unverified. The Python
+client now sends an explicit application User-Agent. This compatibility change
+does not establish a fix until a separately approved live validation succeeds.
+Existing timeout, no-retry and per-run budget behavior remain. The STT client
+does not offer active cancellation of an in-flight request.
+
+The proposed fresh validation allowance is three requests, at most eight audio
+seconds and 30 estimated billable seconds ($0.0003333). Phase 9.3 is independent,
+and Phase 9.5 requires successful live STT and LLM validation.
+
 With the replacement key, an approved PowerShell model-list request succeeded
 and listed both requested models. An approved Python STT run then returned
 HTTP 403 on its first 2.740-second sample. The validator reserved 10 estimated

@@ -2,16 +2,20 @@
 
 import io
 import importlib.util
+import http.server
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import urllib.error
 import wave
 from pathlib import Path
 from unittest.mock import Mock, patch
+from email import policy
+from email.parser import BytesParser
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -50,6 +54,7 @@ class GroqSTTTests(unittest.TestCase):
         self.assertEqual(request.full_url, "https://api.groq.com/openai/v1/audio/transcriptions")
         self.assertEqual(request.get_method(), "POST")
         self.assertEqual(request.get_header("Authorization"), "Bearer fake-secret")
+        self.assertEqual(request.get_header("User-agent"), "ConversationalOlaf/1.0")
         self.assertIn("multipart/form-data; boundary=", request.get_header("Content-type"))
         for fragment in (b'name="file"; filename="audio.wav"', b"audio/wav", b"whisper-large-v3-turbo",
                          b'name="language"', b"name=\"prompt\"", b"Olaf", b"\r\n\r\njson\r\n"):
@@ -59,6 +64,54 @@ class GroqSTTTests(unittest.TestCase):
         self.assertEqual(result.billable_seconds, 10)
         self.assertGreaterEqual(result.latency_seconds, 0)
         opener.assert_called_once()
+
+    def test_request_wire_format_locally(self):
+        captured = {}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                captured["version"] = self.request_version
+                captured["headers"] = self.headers
+                captured["body"] = self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"text":"Hello"}')
+
+            def log_message(self, *_args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.handle_request, daemon=True)
+        thread.start()
+        try:
+            with patch("santa.stt.groq.ENDPOINT", f"http://127.0.0.1:{server.server_port}/"):
+                result = GroqSTT(GroqSTTConfig("fake-secret", prompt="Olaf"),
+                                 Budget(1, 1, 10)).transcribe(audio())
+            thread.join(timeout=5)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(result.text, "Hello")
+            self.assertEqual(captured["version"], "HTTP/1.1")
+            headers = captured["headers"]
+            self.assertEqual(headers["Authorization"], "Bearer fake-secret")
+            self.assertEqual(headers["User-Agent"], "ConversationalOlaf/1.0")
+            self.assertEqual(int(headers["Content-Length"]), len(captured["body"]))
+            self.assertIsNone(headers.get("Transfer-Encoding"))
+            message = BytesParser(policy=policy.default).parsebytes(
+                b"Content-Type: " + headers["Content-Type"].encode() + b"\r\nMIME-Version: 1.0\r\n\r\n"
+                + captured["body"])
+            self.assertTrue(message.is_multipart())
+            parts = {part.get_param("name", header="content-disposition"): part
+                     for part in message.iter_parts()}
+            self.assertEqual(set(parts), {"model", "language", "prompt", "response_format", "file"})
+            self.assertEqual(parts["model"].get_payload(decode=True), b"whisper-large-v3-turbo")
+            self.assertEqual(parts["language"].get_payload(decode=True), b"en")
+            self.assertEqual(parts["prompt"].get_payload(decode=True), b"Olaf")
+            self.assertEqual(parts["response_format"].get_payload(decode=True), b"json")
+            self.assertEqual(parts["file"].get_filename(), "audio.wav")
+            self.assertEqual(parts["file"].get_content_type(), "audio/wav")
+            self.assertEqual(parts["file"].get_payload(decode=True), audio())
+        finally:
+            server.server_close()
 
     def test_errors_are_sanitized_and_never_retried(self):
         for error in (urllib.error.HTTPError("fake-secret", 401, "fake-secret", {}, None),

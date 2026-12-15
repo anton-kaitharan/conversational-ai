@@ -37,6 +37,25 @@ unknown until usage is reported. No live LLM requests have been made.
 
 ## Phase 9.2 — Groq speech recognition validation
 
+Phase 9.2.2 investigated the operator-reported successful curl transcription
+and the Python client's earlier HTTP 403. A local loopback comparison showed
+HTTP/1.1, multipart encoding and Content-Length for both clients. Their
+User-Agent headers differed. The exact successful curl command and a
+diagnostic provider response were unavailable, so the cause is unconfirmed.
+The Python STT client now identifies itself as `ConversationalOlaf/1.0`
+instead of using urllib's default User-Agent. This is a compatibility change,
+and has not yet been tested against Groq. No TLS or proxy settings were
+changed. The existing client has a bounded timeout but no active cancellation
+API for a request already in progress.
+
+The next proposed prerecorded validation needs separate approval for up to
+three requests, eight seconds of audio and 30 estimated billable seconds.
+The cached samples total 6.920 seconds and the estimated cost is $0.0003333.
+The previous allowance has been consumed. Use the approved command below only
+after a new allowance is granted. The standalone curl result confirms one
+operator-reported transcription, while the Python client and full set of
+samples still require live verification.
+
 After the key was replaced, one approved PowerShell model-list request returned
 HTTP 200 and listed both requested models. A subsequent approved prerecorded
 STT run using the existing Python client stopped on its first request with

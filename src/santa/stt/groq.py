@@ -22,6 +22,7 @@ from typing import Any, Callable
 from santa.audio.wav_pcm import SAMPLE_RATE as RATE, wav_from_pcm
 
 ENDPOINT = "https://api.groq.com/openai/v1/audio/transcriptions"
+USER_AGENT = "ConversationalOlaf/1.0"
 MODEL = "whisper-large-v3-turbo"
 USD_PER_HOUR = 0.04
 MAX_SECONDS = 60
@@ -208,6 +209,7 @@ class GroqSTT:
         body, content_type = multipart(wav, self.config)
         request = urllib.request.Request(ENDPOINT, data=body, method="POST", headers={
             "Authorization": f"Bearer {self.config.api_key}", "Content-Type": content_type,
+            "User-Agent": USER_AGENT,
         })
         self.budget.reserve(seconds)  # Failed attempts remain counted for this run.
         started = time.perf_counter()
