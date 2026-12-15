@@ -1,5 +1,21 @@
 # Project plan
 
+## Phase 9.5.4 — Manual live conversation preflight
+
+Manual mode is wired to the existing cloud provider adapters as well as
+mock providers. Synthetic tests cover press-to-capture, queued tail preservation,
+drop rejection, cooldown and cancellation. The runner reports manual audio
+levels, terminal-only sanitized fixed-test text, capture-end timing and
+generated WAV/playback diagnostics. The 15-second capture limit now rejects
+rather than uploads a potentially truncated utterance.
+
+The current laptop enumerated Airdopes MME input 3 and Realtek MME output 6.
+Both requested stream formats were supported and opened simultaneously.
+Actual sentence boundary completeness, coherent replies, memory and audible
+quality remain unverified in manual live mode. No cloud request was made.
+The proposed three-request allowance and operator command are documented in
+README. Explicit operator approval is required before executing it.
+
 ## Phase 9.5.3 — Local conversation reliability diagnostics
 
 Added quiet-period rearming, playback-reset synchronization, synchronized

@@ -49,6 +49,9 @@ class Utterance:
     noise_rms: float = 0.0
     start_threshold: float = 0.0
     end_threshold: float = 0.0
+    raw_rms: float | None = None
+    dropped_frames: int = 0
+    capture_end_monotonic: float | None = None
 
 
 class EnergyEndpoint:

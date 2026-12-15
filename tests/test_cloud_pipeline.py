@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import unittest
+import wave
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
@@ -61,9 +62,13 @@ class PipelineTests(unittest.TestCase):
     def test_manual_capture_with_mock_providers(self):
         token = self.life.start()
         self.life.begin_manual()
-        utterance = self.life.finish_manual(array.array("f", [0.03] * 8000))
+        utterance = self.life.finish_manual(array.array("f", [0.03] * 8000),
+                                            raw_samples=array.array("f", [0.02] * 8000),
+                                            capture_end=time.monotonic() - 1)
         result = self.pipeline.run_turn(utterance, token, self.life.cancel)
         self.assertIsNotNone(result)
+        self.assertGreaterEqual(result.capture_end_to_handoff, 1)
+        self.assertIsNone(result.estimated_speech_end_to_handoff)
         self.stt.transcribe.assert_called_once()
         self.audio.play.assert_called_once()
 
@@ -74,23 +79,100 @@ class PipelineTests(unittest.TestCase):
         spec.loader.exec_module(module)
         class FakeMic:
             dropped_blocks = 0
+            dropped_frames = 0
             source_rate = 16000
             channels = 1
             def __init__(self, **_kwargs): pass
             def __enter__(self): return self
             def __exit__(self, *_args): pass
             def discard_pending(self): return 0
-            def read(self, timeout):
+            def read_with_diagnostics(self, timeout):
                 time.sleep(0.001)
-                return array.array("f", [0.04] * 1024)
+                block = array.array("f", [0.04] * 1024)
+                return block, block, {}
+            def pending_blocks(self): return 0
         keys = itertools.chain([" ", None, None, None, None, " "], itertools.repeat(None))
         args = ["olaf_cloud.py", "--mock", "--manual", "--max-turns", "1"]
         out = io.StringIO()
         with patch.object(sys, "argv", args), patch.object(module, "key_command", side_effect=lambda: next(keys)), \
              patch("santa.audio.capture.MicrophoneCapture", FakeMic), patch("sys.stdout", out):
             self.assertEqual(module.main(), 0)
-        self.assertIn("Manual capture started", out.getvalue())
+        self.assertIn("Manual capture ready", out.getvalue())
         self.assertIn("Mock reply", out.getvalue())
+
+    def test_manual_runner_drains_queued_tail_before_upload(self):
+        root = Path(__file__).resolve().parents[1]
+        spec = importlib.util.spec_from_file_location("manual_runner_tail", root / "scripts" / "olaf_cloud.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        class FakeMic:
+            dropped_frames = dropped_blocks = 0
+            source_rate, channels = 16000, 1
+            def __init__(self, **_kwargs): pass
+            def __enter__(self): return self
+            def __exit__(self, *_args): pass
+            def discard_pending(self): return 0
+            def pending_blocks(self): return 1
+            def read_with_diagnostics(self, timeout):
+                time.sleep(0.001)
+                samples = array.array("f", [0.09 if timeout == 0 else 0.04] * 1024)
+                return samples, samples, {}
+        recorded = []
+        def transcribe(data, *, cancel):
+            with wave.open(io.BytesIO(data), "rb") as wav:
+                recorded.append(wav.readframes(wav.getnframes()))
+            return SimpleNamespace(text="Hello Olaf", latency_seconds=0)
+        providers = list(module.mock_providers())
+        providers[0] = SimpleNamespace(transcribe=transcribe)
+        keys = itertools.chain([" ", None, None, None, None, " "], itertools.repeat(None))
+        args = ["olaf_cloud.py", "--mock", "--manual", "--max-turns", "1"]
+        with patch.object(sys, "argv", args), patch.object(module, "key_command", side_effect=lambda: next(keys)), \
+             patch.object(module, "mock_providers", return_value=providers), \
+             patch("santa.audio.capture.MicrophoneCapture", FakeMic), patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(module.main(), 0)
+        self.assertEqual(len(recorded), 1)
+        self.assertGreater(int.from_bytes(recorded[0][-2:], "little", signed=True), 2500)
+
+    def test_manual_live_path_uses_provider_adapters_only_after_capture(self):
+        root = Path(__file__).resolve().parents[1]
+        spec = importlib.util.spec_from_file_location("manual_runner_live_fake", root / "scripts" / "olaf_cloud.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        class FakeMic:
+            dropped_frames = dropped_blocks = 0
+            source_rate, channels = 16000, 1
+            def __init__(self, **_kwargs): pass
+            def __enter__(self): return self
+            def __exit__(self, *_args): pass
+            def discard_pending(self): return 0
+            def pending_blocks(self): return 0
+            def read_with_diagnostics(self, timeout):
+                time.sleep(.001)
+                block = array.array("f", [0.04] * 1024)
+                return block, block, {}
+        stt = Mock()
+        stt.transcribe.return_value = SimpleNamespace(text="Hello Olaf", latency_seconds=0)
+        llm = Mock()
+        llm.respond.return_value = SimpleNamespace(text="Hello!", used_fallback=False)
+        tts = Mock()
+        tts.synthesize.return_value = SimpleNamespace(wav=b"fake", first_audio_seconds=0)
+        player = Mock()
+        player.play.side_effect = lambda *a, **k: time.monotonic()
+        args = ["olaf_cloud.py", "--live", "--approve-live", "--manual", "--max-turns", "1",
+                "--max-stt-requests", "1", "--max-stt-seconds", "15", "--max-stt-billed", "15",
+                "--max-llm-requests", "1", "--max-llm-input-bytes", "1000",
+                "--max-llm-output-tokens", "512", "--max-tts-requests", "1", "--max-tts-characters", "100"]
+        keys = itertools.chain([" ", None, None, None, None, " "], itertools.repeat(None))
+        with patch.object(sys, "argv", args), patch.object(module, "key_command", side_effect=lambda: next(keys)), \
+             patch("santa.audio.capture.MicrophoneCapture", FakeMic), \
+             patch("santa.audio.cloud_runtime.make_providers", return_value=(stt, llm, tts)) as create, \
+             patch("santa.audio.cloud_runtime.SoundDevicePlayback", return_value=player), \
+             patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(module.main(), 0)
+        create.assert_called_once()
+        stt.transcribe.assert_called_once()
+        llm.respond.assert_called_once()
+        tts.synthesize.assert_called_once()
 
     def test_cooldown_waits_for_playback_completion(self):
         token, cancel = self.ready()
@@ -255,7 +337,8 @@ class PipelineTests(unittest.TestCase):
         fake_stream.__exit__ = Mock(return_value=False)
         fake_stream.write.side_effect = lambda *_args: cancel.set()
         sounddevice = SimpleNamespace(OutputStream=Mock(return_value=fake_stream))
-        soundfile = SimpleNamespace(read=Mock(return_value=(np.zeros((3200, 1), dtype=np.float32), 16000)))
+        soundfile = SimpleNamespace(read=Mock(return_value=(np.zeros((3200, 1), dtype=np.float32), 16000)),
+                                    info=Mock(return_value=SimpleNamespace(subtype="PCM_16")))
         player = SoundDevicePlayback(99)
         with patch.dict(sys.modules, {"sounddevice": sounddevice, "soundfile": soundfile}):
             with self.assertRaisesRegex(RuntimeError, "cancelled"):
@@ -275,7 +358,8 @@ class PipelineTests(unittest.TestCase):
         stream.__enter__.return_value = stream
         stream.write.side_effect = [True, False]
         sd = SimpleNamespace(OutputStream=Mock(return_value=stream))
-        sf = SimpleNamespace(read=Mock(return_value=(np.zeros((1600, 1), dtype=np.float32), 16000)))
+        sf = SimpleNamespace(read=Mock(return_value=(np.zeros((1600, 1), dtype=np.float32), 16000)),
+                             info=Mock(return_value=SimpleNamespace(subtype="PCM_16")))
         player = SoundDevicePlayback(1)
         with patch.dict(sys.modules, {"sounddevice": sd, "soundfile": sf}):
             player.play(b"fake", cancel=threading.Event())

@@ -152,9 +152,18 @@ class EndpointTests(unittest.TestCase):
         self.assertIsNone(session.finish_manual(array("f", [0.0001] * 8000)))
         self.assertEqual(session.state, State.LISTENING)
         session.begin_manual()
-        result = session.finish_manual(array("f", [0.04] * 8000))
+        result = session.finish_manual(array("f", [0.04] * 8000),
+                                       raw_samples=array("f", [0.02] * 8000),
+                                       capture_end=123.0)
         self.assertEqual(result.reason, "manual")
+        self.assertAlmostEqual(result.rms, 0.04, places=5)
+        self.assertAlmostEqual(result.raw_rms, 0.02, places=5)
+        self.assertEqual(result.capture_end_monotonic, 123.0)
         self.assertEqual(session.state, State.TRANSCRIBING)
+        session.reset()
+        session.begin_manual()
+        self.assertIsNone(session.finish_manual(array("f", [0.04] * 8000), dropped_frames=1024))
+        self.assertEqual(session.state, State.LISTENING)
 
     def test_cooperative_stt_cancellation_discards_result(self):
         cancel = threading.Event()

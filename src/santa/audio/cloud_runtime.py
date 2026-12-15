@@ -74,6 +74,7 @@ class SoundDevicePlayback:
         self._lock = threading.Lock()
         self._stream = None
         self.underruns = 0
+        self.last_info = None
 
     def stop(self) -> None:
         with self._lock:
@@ -89,8 +90,15 @@ class SoundDevicePlayback:
         import sounddevice as sd
         import soundfile as sf
         data, rate = sf.read(io.BytesIO(wav), dtype="float32", always_2d=True)
+        info = sf.info(io.BytesIO(wav))
         if not len(data):
             raise ValueError("Empty output audio")
+        self.last_info = {"sample_rate": rate, "channels": int(data.shape[1]), "subtype": info.subtype,
+                          "sample_width_bytes": {"PCM_16": 2, "PCM_24": 3, "PCM_32": 4}.get(info.subtype),
+                          "duration_seconds": len(data) / rate,
+                          "peak": float(np.max(np.abs(data))),
+                          "clipping_percent": float(np.count_nonzero(np.abs(data) >= 0.999) * 100 / data.size),
+                          "underruns": 0}
         with sd.OutputStream(device=self.device, samplerate=rate, channels=data.shape[1], dtype="float32") as stream:
             self.underruns = 0
             with self._lock:
@@ -102,6 +110,7 @@ class SoundDevicePlayback:
                         raise RuntimeError("Playback cancelled")
                     if stream.write(np.ascontiguousarray(data[offset:offset + int(rate * 0.05)])):
                         self.underruns += 1
+                        self.last_info["underruns"] = self.underruns
                     if first is None:
                         first = time.monotonic()
                 return first if first is not None else time.monotonic()

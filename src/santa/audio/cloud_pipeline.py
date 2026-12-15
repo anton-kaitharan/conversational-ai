@@ -42,6 +42,8 @@ class TurnMetrics:
     llm_output_tokens: int | None
     llm_reasoning_tokens: int | None
     llm_estimated_usd: float | None
+    capture_end_to_handoff: float | None
+    output_audio: dict[str, Any] | None
 
 
 def encode_audio(samples: array.array) -> bytes:
@@ -59,10 +61,12 @@ class CloudPipeline:
 
     def __init__(self, lifecycle: CloudAudioSession, stt: Any, llm: Any, tts: Any,
                  playback: Any, *, clock: Callable[[], float] = time.monotonic,
-                 transcript_observer: Callable[[str], None] | None = None) -> None:
+                 transcript_observer: Callable[[str], None] | None = None,
+                 response_observer: Callable[[str], None] | None = None) -> None:
         self.life, self.stt, self.llm, self.tts, self.playback = lifecycle, stt, llm, tts, playback
         self.clock = clock
         self.transcript_observer = transcript_observer
+        self.response_observer = response_observer
         self._turn = threading.Lock()
 
     def stop(self) -> None:
@@ -110,6 +114,8 @@ class CloudPipeline:
                 return None
             if reply.used_fallback:
                 raise PipelineError("Response validation rejected the generated reply")
+            if self.response_observer is not None:
+                self.response_observer(reply.text)
             if not self.life.advance(generation, State.THINKING, State.SYNTHESIZING):
                 return None
             audio = self.tts.synthesize(reply.text, cancel=cancel)
@@ -128,6 +134,8 @@ class CloudPipeline:
                       getattr(getattr(self.llm, "_worker", None), "peak_combined_mib", None),
                       getattr(getattr(self.tts, "_worker", None), "peak_combined_mib", None)]
             samples = [value for value in memory if type(value) in (int, float)]
+            capture_end = getattr(utterance, "capture_end_monotonic", None)
+            audio_info = getattr(self.playback, "last_info", None)
             silence = self.life.endpoint.config.trailing_ms / 1000 if getattr(utterance, "reason", None) == "silence" else None
             return TurnMetrics(len(utterance.samples) / 16000, silence, prepared-start, stt_end-prepared, stt_api,
                                max(0.0, stt_end-prepared-stt_api) if stt_api is not None else None,
@@ -138,7 +146,9 @@ class CloudPipeline:
                                finished-start, time.process_time() - cpu_start,
                                max(samples) if samples else None, getattr(transcript, "estimated_usd", None),
                                getattr(reply, "input_tokens", None), getattr(reply, "output_tokens", None),
-                               getattr(reply, "reasoning_tokens", None), getattr(reply, "estimated_usd", None))
+                               getattr(reply, "reasoning_tokens", None), getattr(reply, "estimated_usd", None),
+                               handoff - capture_end if isinstance(capture_end, (int, float)) else None,
+                               audio_info if isinstance(audio_info, dict) else None)
         except Exception as exc:
             if self.life.current(generation):
                 self.life.fail(generation)

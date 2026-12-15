@@ -1,5 +1,50 @@
 # Conversational Santa
 
+## Phase 9.5.4 — Manual live conversation preflight
+
+Manual capture uses the same real cloud providers as automatic mode. Press
+Space to start, wait for “Manual capture ready”, speak, pause briefly after
+the sentence, then press Space to finish. The runner drains the bounded
+snapshot of queued audio at the finish key. Captures with dropped frames or
+that reach the 15-second limit are rejected instead of uploaded. Queue-boundary
+handling is tested with synthetic audio; physical microphone and driver
+buffering still require operator validation.
+
+The optional `--show-synthetic-turns` flag displays sanitized transcript and
+accepted response text for the explicitly requested fixed test prompts. This
+is terminal-only output and must not be used for private visitor sessions.
+The application does not write visitor audio or transcripts to files.
+
+For local checks without cloud calls:
+
+```powershell
+uv run --no-sync python scripts/olaf_cloud.py --mock
+uv run --no-sync python scripts/olaf_cloud.py --mock --manual --input-device 3
+uv run --no-sync python scripts/test_endpointing.py --list-devices
+```
+
+The device list on 2026-12-16 identified Airdopes MME input 3 and Realtek
+MME output 6. Input 16 kHz mono and output 44.1 kHz mono were supported, and
+both streams opened together. Verify indices again before each test. Provider
+configuration and free Fish voice selection passed local checks without
+disclosing keys. No live request was made for this phase.
+
+After explicit approval for three STT requests, 45 audio seconds and 45
+estimated billable seconds; three LLM requests, 9,000 input bytes and 1,536
+reserved completion tokens; and three Fish requests totaling 600 characters,
+run:
+
+```powershell
+uv run --no-sync python -u scripts/olaf_cloud.py --live --approve-live --manual --verify-synthetic-prompts --show-synthetic-turns --input-device 3 --output-device 6 --gain 1.0 --max-turns 3 --max-stt-requests 3 --max-stt-seconds 45 --max-stt-billed 45 --max-llm-requests 3 --max-llm-input-bytes 9000 --max-llm-output-tokens 1536 --max-tts-requests 3 --max-tts-characters 600
+```
+
+Wait for the full reply and “Listening again” before the next capture. Press q
+to stop or r to reset. The terminal reports raw and gained RMS, peak,
+clipping, dropped frames, provider timings, sampled memory, output WAV
+properties and request reservations. Capture-end-to-handoff starts at the
+finish key, not at speech end. Handoff does not measure audible onset.
+Input-byte limits do not guarantee a monetary ceiling.
+
 ## Phase 9.5.3 — Local audio reliability diagnostics
 
 No cloud requests were made in this phase. Airdopes MME input 3 and output 5,

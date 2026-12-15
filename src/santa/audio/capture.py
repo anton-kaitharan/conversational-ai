@@ -125,6 +125,7 @@ class MicrophoneCapture:
         self._stopped = threading.Event()
         self._callback_error: str | None = None
         self.dropped_blocks = 0
+        self.dropped_frames = 0
 
     @property
     def source_rate(self) -> int:
@@ -187,12 +188,14 @@ class MicrophoneCapture:
             self._callback_error = str(status)
         if not self._queue_guard.acquire(blocking=False):
             self.dropped_blocks += 1
+            self.dropped_frames += _frames
             return
         try:
             try:
                 self._queue.put_nowait(indata.copy())
             except queue.Full:
                 self.dropped_blocks += 1
+                self.dropped_frames += _frames
         finally:
             self._queue_guard.release()
 
@@ -259,6 +262,10 @@ class MicrophoneCapture:
                     dropped += 1
                 except queue.Empty:
                     return dropped
+
+    def pending_blocks(self) -> int:
+        """Bounded snapshot for finishing an operator-controlled capture."""
+        return self._queue.qsize()
 
     def blocks(self, timeout: float = 1.0) -> Iterator[Any]:
         while self._stream is not None and self._stream.active:

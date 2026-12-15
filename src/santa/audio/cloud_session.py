@@ -98,13 +98,20 @@ class CloudAudioSession:
             self.endpoint.reset()
             self.state = State.CAPTURING
 
-    def finish_manual(self, samples: array) -> Utterance | None:
+    def finish_manual(self, samples: array, *, raw_samples: array | None = None,
+                      dropped_frames: int = 0, capture_end: float | None = None) -> Utterance | None:
         with self._lock:
             if self.state != State.CAPTURING:
                 raise RuntimeError("Manual capture is not active")
             maximum = self.endpoint.config.max_utterance_ms * self.endpoint.config.sample_rate // 1000
             if len(samples) > maximum or any(not math.isfinite(x) for x in samples):
                 raise ValueError("Invalid manual capture")
+            if raw_samples is not None and (len(raw_samples) != len(samples) or any(not math.isfinite(x) for x in raw_samples)):
+                raise ValueError("Invalid raw capture")
+            if dropped_frames:
+                self.state = State.LISTENING
+                self._discard()
+                return None
             rms = math.sqrt(sum(x*x for x in samples) / len(samples)) if samples else 0
             if len(samples) * 1000 < self.endpoint.config.min_speech_ms * self.endpoint.config.sample_rate or rms < self.endpoint.config.min_rms:
                 self.state = State.LISTENING
@@ -115,7 +122,9 @@ class CloudAudioSession:
                              len(samples)*1000//self.endpoint.config.sample_rate, "manual",
                              rms, max(abs(x) for x in samples),
                              sum(abs(x) >= .999 for x in samples)*100/len(samples),
-                             self.endpoint.noise_rms, self.endpoint.config.min_rms, 0)
+                             self.endpoint.noise_rms, self.endpoint.config.min_rms, 0,
+                             math.sqrt(sum(x*x for x in raw_samples)/len(raw_samples)) if raw_samples else None,
+                             dropped_frames, capture_end)
 
     def feed(self, frame: Iterable[float]) -> Utterance | None:
         with self._lock:

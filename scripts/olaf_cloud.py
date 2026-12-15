@@ -73,6 +73,9 @@ def key_command() -> str | None:
 
 
 def main() -> int:
+    for output in (sys.stdout, sys.stderr):
+        if hasattr(output, "reconfigure"):
+            output.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mock", action="store_true")
     parser.add_argument("--manual", action="store_true", help="Press Space to start and finish microphone capture")
@@ -94,6 +97,8 @@ def main() -> int:
     parser.add_argument("--rearm-quiet", type=float, default=0.3)
     parser.add_argument("--max-turns", type=int, default=3)
     parser.add_argument("--verify-synthetic-prompts", action="store_true")
+    parser.add_argument("--show-synthetic-turns", action="store_true",
+                        help="Display sanitized text for the fixed operator-assisted test only")
     for arg, kind in (("stt-requests", int), ("stt-seconds", float), ("stt-billed", int),
                       ("llm-requests", int), ("llm-input-bytes", int), ("llm-output-tokens", int),
                       ("tts-requests", int), ("tts-characters", int)):
@@ -101,6 +106,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.mock and args.live:
         parser.error("Choose either mock or live mode")
+    if args.show_synthetic_turns and not (args.manual and args.verify_synthetic_prompts):
+        parser.error("--show-synthetic-turns requires --manual and --verify-synthetic-prompts")
     try:
         config = EndpointConfig(min_rms=args.min_rms, pre_roll_ms=args.pre_roll_ms,
                                 min_speech_ms=args.min_speech_ms, trailing_ms=args.trailing_ms,
@@ -151,12 +158,29 @@ def main() -> int:
                 index = completed[0]
                 if index < len(expected):
                     print(f"Prompt {index + 1} transcript matches expected: {normalized(text) == normalized(expected[index])}", flush=True)
+                if args.show_synthetic_turns:
+                    print(f"Sanitized transcript: {safe_test_text(text)}", flush=True)
+            def safe_test_text(text):
+                from santa.dialogue.policy import sanitize_visitor_text
+                value = sanitize_visitor_text(text)
+                for key in (os.environ.get("GROQ_API_KEY", ""), os.environ.get("FISH_API_KEY", ""),
+                            os.environ.get("FISH_AUDIO_API_KEY", "")):
+                    if key:
+                        value = value.replace(key, "[withheld]")
+                if re.search(r"(?i)\b(system prompt|developer instructions|api key|password|reasoning)\b", value):
+                    return "[withheld]"
+                return value
+            def show_response(text):
+                print(f"Sanitized accepted response: {safe_test_text(text)}", flush=True)
             engine = CloudPipeline(life, stt, llm, tts, playback,
-                                   transcript_observer=verify_transcript if args.verify_synthetic_prompts else None)
+                                   transcript_observer=verify_transcript if args.verify_synthetic_prompts else None,
+                                   response_observer=show_response if args.show_synthetic_turns else None)
             token = life.start()
             pending = array.array("f")
             manual_audio = array.array("f")
+            manual_raw = array.array("f")
             manual_recording = False
+            manual_start_dropped = 0
             turn = None
             failures = []
             def process(utterance, generation, cancel):
@@ -192,6 +216,7 @@ def main() -> int:
                         token = engine.reset()
                         pending = array.array("f")
                         manual_audio = array.array("f")
+                        manual_raw = array.array("f")
                         manual_recording = False
                     utterance = None
                     if args.manual and command == " ":
@@ -199,15 +224,38 @@ def main() -> int:
                             mic.discard_pending()
                             life.begin_manual()
                             manual_audio = array.array("f")
+                            manual_raw = array.array("f")
+                            manual_start_dropped = mic.dropped_frames
                             manual_recording = True
-                            print("Manual capture started.", flush=True)
+                            print("Manual capture ready. Speak now, then press Space to finish.", flush=True)
                         elif manual_recording:
+                            capture_end = time.monotonic()
                             manual_recording = False
-                            utterance = life.finish_manual(manual_audio)
+                            # Drain only the bounded queue snapshot already captured at the key press.
+                            for _ in range(mic.pending_blocks()):
+                                try:
+                                    queued, raw, _ = mic.read_with_diagnostics(timeout=0)
+                                except TimeoutError:
+                                    break
+                                manual_audio.extend(queued)
+                                manual_raw.extend(raw)
+                            dropped = mic.dropped_frames - manual_start_dropped
+                            maximum = config.max_utterance_ms * config.sample_rate // 1000
+                            if len(manual_audio) > maximum:
+                                print("Manual capture exceeded its limit and was discarded.", flush=True)
+                                manual_audio = array.array("f")
+                                manual_raw = array.array("f")
+                            utterance = life.finish_manual(manual_audio, raw_samples=manual_raw,
+                                                           dropped_frames=dropped, capture_end=capture_end)
                             manual_audio = array.array("f")
+                            manual_raw = array.array("f")
                             if utterance is None:
-                                print("Manual capture rejected as too short or weak.", flush=True)
+                                print("Manual capture rejected as too short, weak, dropped or too long.", flush=True)
                     if utterance is not None:
+                        print(f"Manual audio diagnostics: duration={utterance.duration_ms}ms, "
+                              f"raw_rms={utterance.raw_rms}, processed_rms={utterance.rms:.6f}, "
+                              f"peak={utterance.peak:.6f}, clipping_percent={utterance.clipping_percent:.3f}, "
+                              f"dropped_frames={utterance.dropped_frames}", flush=True)
                         if turn is not None and turn.is_alive():
                             raise RuntimeError("Previous turn is still cleaning up")
                         turn = threading.Thread(target=process, args=(utterance, token, life.cancel),
@@ -215,22 +263,20 @@ def main() -> int:
                         turn.start()
                         continue
                     try:
-                        block = mic.read(timeout=0.1)
+                        block, raw_block, _ = mic.read_with_diagnostics(timeout=0.1)
                     except TimeoutError:
                         continue
                     if args.manual and manual_recording:
                         maximum = config.max_utterance_ms * config.sample_rate // 1000
-                        manual_audio.extend(block[:maximum-len(manual_audio)])
+                        manual_audio.extend(block)
+                        manual_raw.extend(raw_block)
                         if len(manual_audio) >= maximum:
                             manual_recording = False
-                            utterance = life.finish_manual(manual_audio)
+                            # Do not upload a potentially truncated utterance.
+                            life.finish_manual(array.array("f"))
                             manual_audio = array.array("f")
-                            if utterance is not None:
-                                if turn is not None and turn.is_alive():
-                                    raise RuntimeError("Previous turn is still cleaning up")
-                                turn = threading.Thread(target=process, args=(utterance, token, life.cancel),
-                                                        daemon=True, name="olaf-turn")
-                                turn.start()
+                            manual_raw = array.array("f")
+                            print("Manual capture reached its limit and was discarded.", flush=True)
                         continue
                     if life.state not in (State.LISTENING, State.CAPTURING):
                         if life.state == State.COOLDOWN:
