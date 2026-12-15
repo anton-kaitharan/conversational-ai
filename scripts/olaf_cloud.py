@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import array
+import math
 import os
 import re
 import sys
@@ -247,6 +248,12 @@ def main() -> int:
                                 manual_raw.extend(raw)
                             dropped = mic.dropped_frames - manual_start_dropped
                             maximum = config.max_utterance_ms * config.sample_rate // 1000
+                            processed_rms = math.sqrt(sum(x*x for x in manual_audio) / len(manual_audio)) if manual_audio else 0.0
+                            raw_rms = math.sqrt(sum(x*x for x in manual_raw) / len(manual_raw)) if manual_raw else 0.0
+                            peak = max((abs(x) for x in manual_audio), default=0.0)
+                            print(f"Manual capture summary: samples={len(manual_audio)}, "
+                                  f"raw_rms={raw_rms:.6f}, processed_rms={processed_rms:.6f}, "
+                                  f"peak={peak:.6f}, dropped_frames={dropped}", flush=True)
                             if len(manual_audio) > maximum:
                                 print("Manual capture exceeded its limit and was discarded.", flush=True)
                                 manual_audio = array.array("f")

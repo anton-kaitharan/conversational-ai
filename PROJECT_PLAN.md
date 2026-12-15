@@ -26,6 +26,23 @@ The proposed separate one-turn live budget is documented in README.
 
 ## Phase 9.5.4 — Manual live conversation preflight
 
+The approved operator-assisted buffered test completed three requests per
+provider on 2026-12-16. The first STT result used “Alav” instead of “Olaf”;
+the other two prompts matched. The operator confirmed all three Realtek
+replies were clear and natural and that Olaf recalled blue. No fallback or
+unintended provider request was reported, and shutdown completed. Audio
+devices reopened after shutdown. The full transcription acceptance criterion
+therefore remains unmet. Buffered results require review before any streaming
+live test.
+
+Captured durations were 11.008, 10.496 and 9.728 seconds. Capture-end-to-
+handoff times were 5.485, 5.890 and 3.563 seconds. Input clipping was small
+but nonzero; generated WAV clipping and playback underruns were zero. Three
+STT requests used 31.232 seconds and 33 estimated billable seconds. LLM
+reserved 2,506 input bytes and 1,536 output tokens; Fish used 242 characters.
+Estimated STT and LLM costs were $0.00036667 and $0.00017766, respectively.
+Actual billing is unknown. Detailed per-turn measurements are in README.
+
 Manual mode is wired to the existing cloud provider adapters as well as
 mock providers. Synthetic tests cover press-to-capture, queued tail preservation,
 drop rejection, cooldown and cancellation. The runner reports manual audio

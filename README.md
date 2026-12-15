@@ -54,6 +54,41 @@ manual test allowance has not been granted and is separate.
 
 ## Phase 9.5.4 — Manual live conversation preflight
 
+The separately approved buffered manual test ran on 2026-12-16 using Airdopes
+MME input 3 and Realtek MME output 6. The operator confirmed all three replies
+were clear and natural and that the final reply recalled blue. The first
+transcription misrecognized Olaf's name, so the all-three-transcriptions
+criterion failed. The second and third matched, allowing favourite/favorite and
+colour/color spelling variants. Olaf's accepted replies were coherent and no
+safety fallback or unintended provider request was observed.
+
+| Turn | Capture | Input RMS / peak / clipping | STT startup+IPC / API | LLM total | Fish first audio / total | Capture end to handoff | Turn total | Sampled parent+worker RAM |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 11.008 s | 0.064052 / 1.000000 / 0.003% | 0.415 / 0.773 s | 0.843 s | 0.514 / 2.844 s | 5.485 s | 11.360 s | 74.00 MiB |
+| 2 | 10.496 s | 0.098549 / 1.000000 / 0.003% | 0.323 / 0.770 s | 0.813 s | 0.470 / 3.406 s | 5.890 s | 14.984 s | 75.66 MiB |
+| 3 | 9.728 s | 0.061192 / 0.999969 / 0.001% | 0.341 / 0.643 s | 0.750 s | 0.469 / 1.281 s | 3.563 s | 5.781 s | 75.39 MiB |
+
+Gain was 1.0, so raw and processed RMS were equal. No frames were reported
+dropped. Generated WAVs were 44.1 kHz mono PCM16 with durations 5.805,
+9.009 and 2.136 seconds, peaks 0.6801, 0.6684 and 0.6333, zero reported
+clipping and zero playback underruns. The application exited successfully,
+no Olaf runner or spawned Python worker was observed, and both devices
+reopened. Capture-end timing starts at the finish key, not speech end, and
+handoff is not audible onset. Input clipping was small but nonzero.
+
+Three requests per provider were consumed, covering 31.232 seconds of STT
+audio and 33 estimated billed seconds, 2,506 LLM input bytes and 1,536
+reserved completion tokens, plus 242 Fish characters. Estimated STT cost
+was $0.00036667 and estimated LLM cost $0.00017766. Actual billing and Fish
+credits are unknown. A too-long capture and a weak capture were rejected
+before any provider request. The successful local mock check preceding the
+test used no cloud requests. The approved allowance is exhausted.
+
+Manual capture and buffered Realtek playback worked in this limited test, but
+complete transcription acceptance failed on the character name. Automatic
+endpointing and the earlier unintended activation remain unresolved. Streaming
+live validation remains blocked until the buffered results are reviewed.
+
 Manual capture uses the same real cloud providers as automatic mode. Press
 Space to start, wait for “Manual capture ready”, speak, pause briefly after
 the sentence, then press Space to finish. The runner drains the bounded
