@@ -1,5 +1,11 @@
 # Project plan
 
+## Phase 9.1 — Fish Audio voice validation
+
+Validate Fish Audio independently before changing the conversational architecture. The standalone script uses the selected reference voice with `s3-pro-free`, sends no requests by default, and requires explicit approval for up to three fixed samples (107 characters). It saves WAVs locally, optionally plays them on Windows, reports latency and peak process working set, and stops on any error without retry or paid fallback. No local model, voice cloning, hardware control or new dependency is involved.
+
+Acceptance remains pending until the operator approves live calls and the returned audio is checked. Mocked tests cover request format, error redaction, billing/authentication failures and rejection of other models. Voice availability, real latency, RAM and physical playback cannot be established by mocks.
+
 ## Phase 6 — Conversational Santa experience and audio optimization (implementation complete; operator validation pending)
 
 **Release scope:** conversational Windows laptop application using Silero VAD, Faster Whisper Base, local Qwen2.5 3B through Ollama, exclusive ElevenLabs TTS, and optional Kokoro. No physical movement or motor control is part of the release roadmap.

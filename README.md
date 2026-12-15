@@ -1,5 +1,25 @@
 # Conversational Santa
 
+## Phase 9.1 — Fish Audio voice validation
+
+The standalone validator uses the selected Fish Audio voice and the explicit `s3-pro-free` model header. It does not initialize local AI models or change the existing conversation pipeline. Set `FISH_API_KEY` in the ignored `.env` file; the voice and model defaults are in `.env.example`. Never paste the key into a command or chat.
+
+Preview the scope without contacting Fish Audio:
+
+```powershell
+uv run --no-sync python scripts/test_fish_audio.py
+```
+
+After explicitly approving **up to 3 requests / 107 input characters**, run:
+
+```powershell
+uv run --no-sync python scripts/test_fish_audio.py --approve-live --play
+```
+
+Omit `--play` to save WAVs without speaker playback. Files go to `.cache/fish-audio-validation`; existing files are never overwritten. A failure stops the run without retry or paid model fallback. The script measures first WAV audio data received, total generation time, WAV duration, process peak working set on Windows, and playback call duration. Confirm audible playback and voice identity by listening. Voice availability, account eligibility and latency remain unverified until a live request succeeds. Each new invocation needs fresh approval.
+
+API reference: [Fish Audio TTS](https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech) and [quick start](https://github.com/fishaudio/docs/blob/main/developer-guide/getting-started/quickstart.mdx). Fish documents `s3-pro-free` as a free testing tier with fair-use limits and no latency or uptime guarantee.
+
 Offline-first conversational Santa application for a Windows laptop with an external microphone and speaker. It detects visitor speech, transcribes locally, generates contextual responses with local Qwen, and speaks through ElevenLabs or optional offline Kokoro. This release is focused on conversation and audio operation.
 
 ## Current stage
