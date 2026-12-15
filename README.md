@@ -2,6 +2,11 @@
 
 ## Phase 9.5.5 — Experimental Fish PCM streaming
 
+The Phase 9.5.5.1 offline preflight passed seven streaming tests and found
+Airdopes MME input 3 and Realtek MME output 6 in the current device list.
+Manual buffered acceptance from Phase 9.5.4 is still pending and must be
+completed and reviewed before a separately authorized streaming request.
+
 Buffered WAV playback remains the default. The experimental
 `--experimental-fish-streaming` option requests PCM from the same Fish
 `/v1/tts` endpoint and explicitly sends the approved `s3-pro-free` model.

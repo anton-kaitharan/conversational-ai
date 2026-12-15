@@ -2,6 +2,12 @@
 
 ## Phase 9.5.5 — Experimental Fish PCM streaming
 
+Phase 9.5.5.1 preflight found the experimental flag present and re-ran seven
+streaming tests successfully. On this laptop, Airdopes MME input 3 and Realtek
+MME output 6 were enumerated. No live API request was made. Phase 9.5.4
+manual buffered acceptance has not yet been performed and must be completed
+and reviewed before the separately approved streaming test.
+
 Implemented an explicit opt-in streaming path. Buffered WAV remains the
 default. A bounded child-to-parent queue carries 16-bit mono PCM; the parent
 aligns frames, prebuffers 200 ms, reports underruns and starts cooldown only
