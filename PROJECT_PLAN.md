@@ -2,6 +2,15 @@
 
 ## Phase 9.3 — Independent Groq dialogue validation
 
+An approved single-greeting LLM retest on 2026-12-16 completed at the HTTP
+client level but returned the local safety fallback. The original generated
+text and exact HTTP status were not retained. First token and first sentence
+were observed at 0.641 s, total time was 0.672 s, and provider usage was
+182 input, 44 completion and 7 reasoning tokens. Estimated cost was
+$0.00004678, and peak process RAM was 28.70 MiB. One request reserved 550
+input bytes and 512 completion tokens. LLM acceptance remains incomplete.
+The earlier HTTP 403 cause remains unconfirmed.
+
 Phase 9.3.2 aligns the LLM User-Agent with the successfully exercised STT
 client and verifies the outgoing LLM request using a loopback HTTP server. No
 new live request was made. The 403 cause remains unconfirmed. The previous run

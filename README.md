@@ -2,6 +2,17 @@
 
 ## Phase 9.3 — Standalone Olaf dialogue
 
+The approved single-greeting LLM retest on 2026-12-16 completed successfully
+at the HTTP client level, but the response validator returned its safety
+fallback. The original model text and exact HTTP status were not retained.
+First content token and first detected sentence were both observed at 0.641 s,
+and total generation took 0.672 s. Provider usage was 182 input, 44 completion
+and 7 reported reasoning tokens. The estimated cost was $0.00004678, with
+28.70 MiB peak process RAM. One request, 550 input bytes and 512 reserved
+completion tokens were consumed. The greeting personality and full LLM
+acceptance remain unverified. Success does not prove the earlier 403 was
+caused by the User-Agent.
+
 Phase 9.3.2 adds the same explicit `ConversationalOlaf/1.0` User-Agent used
 by the working STT client. A loopback test verifies the HTTP/1.1 POST,
 authorization header, JSON payload and streaming response parsing. The
