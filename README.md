@@ -1,5 +1,40 @@
 # Conversational Santa
 
+## Phase 9.5.6 — Automatic streaming preflight
+
+On 2026-12-16 the requested Airdopes 121v2 microphone was not available as an
+MME input. MME device 3 was the Microsoft Sound Mapper output, and Realtek
+speakers were MME output 4. The local baseline test failed before opening an
+input stream; no speech, noise or clipping was measured. The operator could
+not reconnect the Airdopes at that time. Do not reuse old device indices or
+switch microphones silently. Calibration, profile comparison, cached-speaker
+echo checks and automatic live acceptance remain blocked on reconnection and
+operator participation. No cloud requests were made for this phase.
+
+Offline checks passed 19 cloud pipeline, 14 endpoint and seven Fish streaming
+tests. Code inspection confirms an opt-in 200 ms PCM prebuffer, eight-chunk
+queue, streaming-worker memory sampling, session-generation checks and output
+drain before cooldown. These checks do not demonstrate physical echo handling,
+live cancellation or recognition reliability. Buffered WAV stays the default.
+
+After reconnecting, re-enumerate devices using `uv run --no-sync python
+scripts/test_endpointing.py --list-devices` and the SoundDevice output list;
+identify the Airdopes MME input and Realtek MME output by name. With the actual
+input index substituted for `<input>`, perform operator-guided local checks:
+
+```powershell
+uv run --no-sync python scripts/test_groq_stt.py --calibrate --device <input> --duration 5
+uv run --no-sync python scripts/test_endpointing.py --mic --device <input> --profile baseline --duration 30
+uv run --no-sync python scripts/test_endpointing.py --mic --device <input> --profile conservative --duration 30
+```
+
+Keep room conditions, speaking distance and phrases consistent when comparing
+profiles, include silence and natural pauses, and perform the cached-audio echo
+check before selecting settings. No live API allowance has been approved for
+this phase. Ask separately for the proposed 3 STT / 45 captured and billed
+seconds, 3 LLM / 9,000 input bytes / 1,536 reserved tokens, and 3 Fish / 600
+characters only after preflight succeeds. Input bytes are not a monetary cap.
+
 ## Phase 9.5.5 — Experimental Fish PCM streaming
 
 On 2026-12-16, the separately authorized one-turn streaming test used Airdopes

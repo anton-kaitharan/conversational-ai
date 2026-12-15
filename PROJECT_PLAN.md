@@ -1,5 +1,17 @@
 # Project plan
 
+## Phase 9.5.6 — Automatic streaming conversation acceptance
+
+Blocked on 2026-12-16: the previously used Airdopes 121v2 MME input was absent;
+MME device 3 was an output, and Realtek speakers were output 4. The operator
+could not reconnect the headset. The microphone check failed before capture,
+so calibration, clipping diagnosis, endpoint profile selection, echo testing
+and hands-free acceptance remain unverified. No live requests were made and no
+new live allowance was approved. The offline pipeline, endpoint and Fish
+streaming suites passed 40 tests. Reconnect and re-enumerate devices, complete
+the guided local preflight, and only then seek separate live-budget approval.
+Do not start Phase 9.6 or change buffered WAV as the default on this evidence.
+
 ## Phase 9.5.5 — Experimental Fish PCM streaming
 
 Phase 9.5.5.1 completed one separately approved live streaming turn on
