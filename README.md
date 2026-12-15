@@ -1,5 +1,69 @@
 # Conversational Santa
 
+## Phase 9.5.3 — Local audio reliability diagnostics
+
+No cloud requests were made in this phase. Airdopes MME input 3 and output 5,
+and Realtek MME output 6, were identified on this laptop; verify current
+indices before use. The operator said both cached sample replays sounded
+clear. The sample was mono PCM16 at 44.1 kHz, 2.740 s, with peak 0.6113,
+zero clipped samples and zero reported playback underruns on both devices.
+The SoundDevice path decodes to float32 and requests the original WAV rate.
+Windows or device drivers may still perform conversion. This does not explain
+the unclear live response reported in Phase 9.5.2.
+
+During an operator-confirmed 30-second baseline check, both phrases were spoken
+but no utterance was finalized. In a subsequent conservative-profile check,
+two utterances were detected, with 680/920 ms speech, 0.7601/0.7488 peaks,
+zero clipping and no dropped blocks. A later baseline check detected one
+utterance while the operator reported saying both phrases. Input conditions
+varied across runs. The cause of the earlier mismatches and unintended
+activation remains unconfirmed; background noise, Bluetooth transitions and
+playback echo require further controlled verification.
+
+The baseline remains the default. The experimental conservative profile uses
+0.005 RMS, 500 ms pre-roll, 400 ms minimum speech and 800 ms trailing silence.
+Its corresponding suggested cooldown is 1.5 s. In synthetic fixtures the
+baseline accepted a 320 ms weak and normal phrase while the conservative
+profile rejected both. The baseline split a 600 ms pause into two utterances;
+the conservative profile preserved it as one. This is a tradeoff, not a
+production recommendation.
+
+After playback and cooldown, the runner now requires 300 ms of consecutive
+quiet by default before rearming. Use `--rearm-quiet` to configure it.
+Reset during playback waits for the playback operation to exit before timing
+cooldown. The capture callback and queue discard are synchronized; any callback
+dropped during discard is counted. Driver-level buffering and physical acoustic
+echo are not proven eliminated.
+
+Local commands, with indices checked against the current device list:
+
+```powershell
+uv run --no-sync python scripts/test_endpointing.py --list-devices
+uv run --no-sync python scripts/test_endpointing.py --mic --device 3 --profile baseline --duration 30
+uv run --no-sync python scripts/test_endpointing.py --mic --device 3 --profile conservative --duration 30
+uv run --no-sync python scripts/compare_endpoint_profiles.py
+uv run --no-sync python scripts/olaf_cloud.py --mock --manual --input-device 3
+uv run --no-sync python scripts/test_cached_playback.py --list-devices
+uv run --no-sync python scripts/test_cached_playback.py --device 5
+uv run --no-sync python scripts/test_cached_playback.py --device 6
+uv run --no-sync python scripts/test_cached_playback.py --device <speaker-index>
+Start-Process ".cache/fish-audio-validation/fish_sample_1.wav"
+```
+
+In manual mode press Space to start and finish capture, or q to stop. The
+mocked version uses a local microphone but does not transcribe or synthesize.
+The same `--manual` option can be used with live settings only after a new
+separate approval and explicit budgets. The previous live budget is exhausted.
+
+Fish documents chunked TTS and raw PCM streaming in its
+[text-to-speech guide](https://docs.fish.audio/features/text-to-speech). The
+current client receives chunks but buffers the full WAV before playback.
+Incremental decoding, buffering, underrun handling and cancellation with
+`s3-pro-free` remain unverified with the provider. No streaming change or
+prewarmed STT worker was introduced. The prior process isolation supports
+cancellation, while a reusable worker would need new lifecycle verification.
+Prompt/history reductions have not been benchmarked.
+
 ## Phase 9.5 — Standalone cloud conversation
 
 ### First operator-assisted test

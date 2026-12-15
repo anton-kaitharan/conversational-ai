@@ -1,5 +1,35 @@
 # Project plan
 
+## Phase 9.5.3 — Local conversation reliability diagnostics
+
+Added quiet-period rearming, playback-reset synchronization, synchronized
+callback queue clearing, privacy-safe numerical utterance diagnostics, a
+manual press-to-capture mode, cached WAV playback diagnostics and profile
+comparisons. No cloud API requests were made.
+
+The operator confirmed both Airdopes and Realtek cached sample playback
+sounded clear. PCM16 sample 1 was 44.1 kHz mono, peak 0.6113, zero clipping,
+with no reported underruns on either device. A baseline microphone run
+finalized zero utterances while the operator reported two phrases; a
+conservative run finalized two and a later baseline run finalized one of two
+reported phrases. The differing signal conditions prevent a causal claim or
+justification for permanently changing RMS thresholds.
+
+Synthetic fixtures show baseline accepts 320 ms weak/normal phrases that the
+400 ms conservative minimum rejects, while the conservative trailing-silence
+setting preserves a 600 ms pause that baseline splits. The fixture comparison
+used 0.094 CPU seconds and 17.48 MiB peak process RAM. The conservative live
+local capture used 0.734 CPU seconds over 30.753 wall seconds with 36.27 MiB
+peak RAM. No speech was transcribed or saved.
+
+Fish streaming, persistent STT workers and prompt/history changes are not
+implemented or live-verified. Complete live recognition, acoustic echo,
+Bluetooth transitions and the source of the earlier false activation remain
+open. A future end-to-end retest needs separate authorization; a proposed cap
+is three requests per provider, 45 seconds of STT audio and estimated billed
+duration, 9,000 LLM input bytes, 1,536 completion tokens and 600 Fish
+characters. The input-byte bound is not a guaranteed monetary ceiling.
+
 ## Phase 9.5 — Cloud conversation prototype
 
 Phase 9.5.2 used Airdopes 121v2 MME input 3 and output 5 in an approved

@@ -145,4 +145,5 @@ class CloudPipeline:
                 raise PipelineError("Cloud conversation stage failed") from exc
             return None
         finally:
+            self.life.playback_stopped()
             self._turn.release()

@@ -20,7 +20,7 @@ from santa.audio.endpoint import EndpointConfig
 from santa.stt.process_memory import peak_working_set_mib
 
 
-def mock_run(config: EndpointConfig) -> int:
+def mock_providers():
     class STT:
         def transcribe(self, _wav, *, cancel):
             return SimpleNamespace(text="Hello Olaf", latency_seconds=0.0)
@@ -34,8 +34,12 @@ def mock_run(config: EndpointConfig) -> int:
     class Playback:
         def play(self, _wav, *, cancel): return time.monotonic()
         def stop(self): pass
-    life = CloudAudioSession(config=config, quiet_seconds=0)
-    engine = CloudPipeline(life, STT(), LLM(), TTS(), Playback())
+    return STT(), LLM(), TTS(), Playback()
+
+
+def mock_run(config: EndpointConfig) -> int:
+    life = CloudAudioSession(config=config, quiet_seconds=0, rearm_quiet_seconds=0)
+    engine = CloudPipeline(life, *mock_providers())
     token = life.start()
     start, cpu = time.monotonic(), time.process_time()
     for index in range(2):
@@ -64,13 +68,14 @@ def key_command() -> str | None:
     else:
         import select
         if select.select([sys.stdin], [], [], 0)[0]:
-            return sys.stdin.readline().strip().lower()
+            return sys.stdin.readline().rstrip("\r\n").lower() or " "
     return None
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mock", action="store_true")
+    parser.add_argument("--manual", action="store_true", help="Press Space to start and finish microphone capture")
     parser.add_argument("--live", action="store_true", help="Enable remote providers after explicit approval")
     parser.add_argument("--approve-live", action="store_true", help="Confirm a separately authorized live allowance")
     parser.add_argument("--input-device", type=int)
@@ -86,6 +91,7 @@ def main() -> int:
     parser.add_argument("--trailing-ms", type=int, default=600)
     parser.add_argument("--max-utterance-ms", type=int, default=15000)
     parser.add_argument("--cooldown", type=float, default=0.8)
+    parser.add_argument("--rearm-quiet", type=float, default=0.3)
     parser.add_argument("--max-turns", type=int, default=3)
     parser.add_argument("--verify-synthetic-prompts", action="store_true")
     for arg, kind in (("stt-requests", int), ("stt-seconds", float), ("stt-billed", int),
@@ -101,33 +107,40 @@ def main() -> int:
                                 max_utterance_ms=args.max_utterance_ms, start_ratio=args.start_ratio,
                                 end_ratio=args.end_ratio, start_frames=args.start_frames,
                                 noise_alpha=args.noise_alpha)
-        if args.mock:
+        if args.mock and not args.manual:
             return mock_run(config)
-        if not args.live:
+        if not args.live and not args.mock:
             print("Dry run. No models, audio devices or providers started. Use --mock for local verification.")
             return 0
-        if not args.approve_live:
+        if args.live and not args.approve_live:
             parser.error("Live mode requires separately authorized --approve-live")
         if not 1 <= args.max_turns <= 100:
             parser.error("--max-turns must be between 1 and 100")
         names = ("stt_requests", "stt_seconds", "stt_billed", "llm_requests", "llm_input_bytes",
                  "llm_output_tokens", "tts_requests", "tts_characters")
         values = {name: getattr(args, "max_" + name) for name in names}
-        if any(value is None for value in values.values()):
+        if args.live and any(value is None for value in values.values()):
             parser.error("Live mode requires all eight explicit --max-* provider limits")
         from santa.config import load_dotenv
         from santa.audio.capture import MicrophoneCapture
         from santa.audio.cloud_runtime import Limits, SoundDevicePlayback, make_providers
         from santa.audio.session_lock import SessionLock
         from santa.tts.fish_audio import MODEL_ID, VOICE_ID, configured_api_key
-        load_dotenv(ROOT / ".env")
-        limits = Limits(**values)
-        stt, llm, tts = make_providers(limits, configured_api_key(),
-                                      os.environ.get("FISH_VOICE_ID", VOICE_ID),
-                                      os.environ.get("FISH_MODEL_ID", MODEL_ID))
-        playback = SoundDevicePlayback(args.output_device)
+        if args.live:
+            load_dotenv(ROOT / ".env")
+            limits = Limits(**values)
+            stt, llm, tts = make_providers(limits, configured_api_key(),
+                                          os.environ.get("FISH_VOICE_ID", VOICE_ID),
+                                          os.environ.get("FISH_MODEL_ID", MODEL_ID))
+            playback = SoundDevicePlayback(args.output_device)
+        else:
+            stt, llm, tts, playback = mock_providers()
+            limits = Limits(stt_requests=100, stt_seconds=1500, stt_billed=1500,
+                            llm_requests=100, llm_input_bytes=1000000, llm_output_tokens=51200,
+                            tts_requests=100, tts_characters=100000)
         with SessionLock(), MicrophoneCapture(device=args.input_device, gain=args.gain) as mic:
-            life = CloudAudioSession(config=config, quiet_seconds=args.cooldown, discard_audio=mic.discard_pending)
+            life = CloudAudioSession(config=config, quiet_seconds=args.cooldown,
+                                     rearm_quiet_seconds=args.rearm_quiet, discard_audio=mic.discard_pending)
             completed = [0]
             expected = ("Hello Olaf, how are you?", "My favourite colour is blue.",
                         "What is my favourite colour?")
@@ -142,6 +155,8 @@ def main() -> int:
                                    transcript_observer=verify_transcript if args.verify_synthetic_prompts else None)
             token = life.start()
             pending = array.array("f")
+            manual_audio = array.array("f")
+            manual_recording = False
             turn = None
             failures = []
             def process(utterance, generation, cancel):
@@ -149,6 +164,8 @@ def main() -> int:
                     result = engine.run_turn(utterance, generation, cancel)
                     if result:
                         print(f"Turn timing: {result}", flush=True)
+                        if args.mock:
+                            print("Mock reply: Hello, my friend! (no transcription or speech synthesis)", flush=True)
                         completed[0] += 1
                         print(f"Completed turns {completed[0]}; STT requests {limits.stt.requests}; "
                               f"STT audio {limits.stt.audio_used:.3f}s; STT billed {limits.stt.billable_used}s; "
@@ -157,7 +174,12 @@ def main() -> int:
                               f"Fish characters {limits.tts_used[1]}", flush=True)
                 except Exception:
                     failures.append("Conversation stage failed. Check provider access and budgets.")
-            print("Listening. Press r to reset, q to stop. Audio and text are sent to cloud providers.")
+            print(f"Microphone ready: source {mic.source_rate} Hz, {mic.channels} channel(s); "
+                  f"processing mono at {config.sample_rate} Hz.")
+            print("Listening. Press r to reset, q to stop. " +
+                  ("Press Space to begin and end capture. " if args.manual else "") +
+                  ("Mock providers active; no cloud requests." if args.mock else
+                   "Audio and text are sent to cloud providers."))
             try:
                 while not failures:
                     if completed[0] >= args.max_turns:
@@ -169,17 +191,63 @@ def main() -> int:
                     if command == "r":
                         token = engine.reset()
                         pending = array.array("f")
+                        manual_audio = array.array("f")
+                        manual_recording = False
+                    utterance = None
+                    if args.manual and command == " ":
+                        if not manual_recording and life.state == State.LISTENING:
+                            mic.discard_pending()
+                            life.begin_manual()
+                            manual_audio = array.array("f")
+                            manual_recording = True
+                            print("Manual capture started.", flush=True)
+                        elif manual_recording:
+                            manual_recording = False
+                            utterance = life.finish_manual(manual_audio)
+                            manual_audio = array.array("f")
+                            if utterance is None:
+                                print("Manual capture rejected as too short or weak.", flush=True)
+                    if utterance is not None:
+                        if turn is not None and turn.is_alive():
+                            raise RuntimeError("Previous turn is still cleaning up")
+                        turn = threading.Thread(target=process, args=(utterance, token, life.cancel),
+                                                daemon=True, name="olaf-turn")
+                        turn.start()
+                        continue
                     try:
                         block = mic.read(timeout=0.1)
                     except TimeoutError:
                         continue
+                    if args.manual and manual_recording:
+                        maximum = config.max_utterance_ms * config.sample_rate // 1000
+                        manual_audio.extend(block[:maximum-len(manual_audio)])
+                        if len(manual_audio) >= maximum:
+                            manual_recording = False
+                            utterance = life.finish_manual(manual_audio)
+                            manual_audio = array.array("f")
+                            if utterance is not None:
+                                if turn is not None and turn.is_alive():
+                                    raise RuntimeError("Previous turn is still cleaning up")
+                                turn = threading.Thread(target=process, args=(utterance, token, life.cancel),
+                                                        daemon=True, name="olaf-turn")
+                                turn.start()
+                        continue
                     if life.state not in (State.LISTENING, State.CAPTURING):
-                        pending = array.array("f")
-                        # A fresh frame triggers cooldown transition and is discarded.
                         if life.state == State.COOLDOWN:
-                            life.feed(block[:life.endpoint.frame_samples])
-                            if life.state == State.LISTENING:
-                                print("Listening again.", flush=True)
+                            size = life.endpoint.frame_samples
+                            pending.extend(block)
+                            while len(pending) >= size:
+                                frame = pending[:size]
+                                del pending[:size]
+                                life.feed(frame)
+                                if life.state == State.LISTENING:
+                                    pending = array.array("f")
+                                    print("Listening again.", flush=True)
+                                    break
+                        else:
+                            pending = array.array("f")
+                        continue
+                    if args.manual:
                         continue
                     pending.extend(block)
                     while len(pending) >= life.endpoint.frame_samples:
@@ -187,6 +255,15 @@ def main() -> int:
                         del pending[:life.endpoint.frame_samples]
                         utterance = life.feed(frame)
                         if utterance is not None:
+                            since_playback = (time.monotonic() - life.last_playback_complete
+                                              if life.last_playback_complete is not None else None)
+                            print(f"Audio diagnostics: frames={len(utterance.samples)//320}, "
+                                  f"dropped_blocks={mic.dropped_blocks}, speech_ms={utterance.speech_ms}, "
+                                  f"duration_ms={utterance.duration_ms}, rms={utterance.rms:.6f}, "
+                                  f"peak={utterance.peak:.4f}, clipping_percent={utterance.clipping_percent:.3f}, "
+                                  f"noise_rms={utterance.noise_rms:.6f}, start={utterance.start_threshold:.6f}, "
+                                  f"end={utterance.end_threshold:.6f}, endpoint={utterance.reason}, "
+                                  f"seconds_since_playback={since_playback}", flush=True)
                             pending = array.array("f")
                             if turn is not None and turn.is_alive():
                                 raise RuntimeError("Previous turn is still cleaning up")

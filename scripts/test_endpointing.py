@@ -25,7 +25,8 @@ def main() -> int:
     mode.add_argument("--list-devices", action="store_true")
     parser.add_argument("--device", type=int)
     parser.add_argument("--gain", type=float, default=1.0)
-    parser.add_argument("--min-rms", type=float, default=0.003)
+    parser.add_argument("--min-rms", type=float)
+    parser.add_argument("--profile", choices=("baseline", "conservative"), default="baseline")
     parser.add_argument("--duration", type=float, default=20)
     args = parser.parse_args()
     start_wall, start_cpu = time.perf_counter(), time.process_time()
@@ -37,7 +38,14 @@ def main() -> int:
             return 0
         if not math.isfinite(args.duration) or not 1 <= args.duration <= 300:
             raise ValueError("Duration must be between 1 and 300 seconds")
-        config = EndpointConfig(min_rms=args.min_rms)
+        if args.profile == "conservative":
+            config = EndpointConfig(min_rms=args.min_rms if args.min_rms is not None else 0.005,
+                                    pre_roll_ms=500, min_speech_ms=400, trailing_ms=800)
+        else:
+            config = EndpointConfig(min_rms=args.min_rms if args.min_rms is not None else 0.0036)
+        print(f"Profile {args.profile}, minimum RMS {config.min_rms:.4f}, "
+              f"pre-roll {config.pre_roll_ms} ms, speech minimum {config.min_speech_ms} ms, "
+              f"trailing {config.trailing_ms} ms.")
         detector = EnergyEndpoint(config)
         n = detector.frame_samples
         results = []
@@ -46,12 +54,23 @@ def main() -> int:
             with MicrophoneCapture(device=args.device, target_rate=16000, gain=args.gain) as mic:
                 pending = array.array("f")
                 deadline = time.monotonic() + args.duration
+                next_level = time.monotonic() + 1
+                max_rms = max_peak = 0.0
+                print(f"Microphone ready: source {mic.source_rate} Hz, {mic.channels} channel(s), "
+                      f"mono processing at {config.sample_rate} Hz, gain {args.gain}.")
                 print("Listening locally. Speak normally; no audio is uploaded or saved.")
                 while time.monotonic() < deadline:
                     try:
                         block, _raw, diagnostics = mic.read_with_diagnostics(timeout=0.5)
                     except TimeoutError:
                         continue
+                    max_rms = max(max_rms, float(diagnostics["rms_after_gain"]))
+                    max_peak = max(max_peak, float(diagnostics["peak_after_gain"]))
+                    if time.monotonic() >= next_level:
+                        print(f"Input level: max block RMS {max_rms:.6f}, peak {max_peak:.4f}, "
+                              f"dropped blocks {mic.dropped_blocks}", flush=True)
+                        next_level = time.monotonic() + 1
+                        max_rms = max_peak = 0.0
                     pending.extend(block)
                     while len(pending) >= n:
                         frame = pending[:n]
@@ -59,7 +78,10 @@ def main() -> int:
                         result = detector.feed(frame)
                         if result:
                             print(f"Detected speech {result.speech_ms} ms, audio {result.duration_ms} ms, "
-                                  f"endpoint {result.reason}, recent RMS {diagnostics['rms_after_gain']:.5f}")
+                                  f"endpoint {result.reason}, RMS {result.rms:.5f}, peak {result.peak:.4f}, "
+                                  f"clipping {result.clipping_percent:.3f}%, dropped blocks {mic.dropped_blocks}, "
+                                  f"noise {result.noise_rms:.6f}, start threshold {result.start_threshold:.6f}, "
+                                  f"end threshold {result.end_threshold:.6f}", flush=True)
                             results.append((result.speech_ms, result.duration_ms, result.reason))
         elif args.wav:
             from santa.stt.groq import read_wav

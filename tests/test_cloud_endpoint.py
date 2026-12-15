@@ -45,6 +45,18 @@ class EndpointTests(unittest.TestCase):
         self.feed(0.04, 15)
         self.assertEqual(len(self.feed(0, 30)), 1)
 
+    def test_preroll_and_final_word_preserve_order(self):
+        self.feed(0.001, 4)
+        self.feed(0.04, 15)
+        self.feed(0.02, 7)
+        result = self.feed(0.0, 30)[0]
+        self.assertAlmostEqual(result.samples[0], 0.001, places=6)
+        frames = [result.samples[i * self.n] for i in range(len(result.samples) // self.n)]
+        first = next(i for i, value in enumerate(frames) if value > 0.03)
+        final = next(i for i, value in enumerate(frames) if 0.015 < value < 0.025)
+        self.assertLess(first, final)
+        self.assertEqual(sum(0.015 < value < 0.025 for value in frames), 7)
+
     def test_short_noise_and_maximum_are_bounded(self):
         self.feed(0.5, 4)
         self.assertFalse(self.feed(0, 30))
@@ -78,8 +90,11 @@ class EndpointTests(unittest.TestCase):
         self.assertIsNone(session.feed([0.08] * self.n))
         token = session.reset()
         self.assertEqual(session.state, State.COOLDOWN)
+        session.playback_stopped()
         clock[0] += 0.8
         self.assertIsNone(session.feed([0.08] * self.n))
+        for _ in range(15):
+            session.feed([0.0] * self.n)
         self.assertEqual(session.state, State.LISTENING)
         self.assertFalse(session.endpoint.active)
         new = session.reset()
@@ -107,6 +122,39 @@ class EndpointTests(unittest.TestCase):
         self.assertTrue(session.playback_complete(token))
         self.assertEqual(session.state, State.COOLDOWN)
         self.assertIsNone(session.feed([0.5] * self.n))
+
+    def test_quiet_rearm_rejects_loud_frames_and_reset_waits_for_playback(self):
+        now = [0.0]
+        session = CloudAudioSession(clock=lambda: now[0], quiet_seconds=0.8, rearm_quiet_seconds=0.3)
+        session.start()
+        session.state = State.SPEAKING
+        session.reset()
+        now[0] = 5.0
+        for _ in range(30):
+            session.feed([0.0] * self.n)
+        self.assertEqual(session.state, State.COOLDOWN)
+        session.playback_stopped()
+        now[0] += 0.8
+        for _ in range(14):
+            session.feed([0.0] * self.n)
+        session.feed([0.1] * self.n)
+        for _ in range(14):
+            session.feed([0.0] * self.n)
+        self.assertEqual(session.state, State.COOLDOWN)
+        session.feed([0.0] * self.n)
+        self.assertEqual(session.state, State.LISTENING)
+
+    def test_manual_capture_rejects_weak_and_accepts_speech(self):
+        from array import array
+        session = CloudAudioSession()
+        session.start()
+        session.begin_manual()
+        self.assertIsNone(session.finish_manual(array("f", [0.0001] * 8000)))
+        self.assertEqual(session.state, State.LISTENING)
+        session.begin_manual()
+        result = session.finish_manual(array("f", [0.04] * 8000))
+        self.assertEqual(result.reason, "manual")
+        self.assertEqual(session.state, State.TRANSCRIBING)
 
     def test_cooperative_stt_cancellation_discards_result(self):
         cancel = threading.Event()
@@ -168,6 +216,30 @@ class EndpointTests(unittest.TestCase):
         session.reset()
         session.respond("Hello")
         self.assertNotIn("UniqueSessionMarker93487", json.dumps(requests[-1]))
+
+    def test_discard_synchronizes_with_callback_and_counts_contention(self):
+        from santa.audio.capture import MicrophoneCapture
+        mic = MicrophoneCapture()
+        entered, release = threading.Event(), threading.Event()
+        class Block:
+            def copy(self):
+                entered.set()
+                release.wait(2)
+                return "old-frame"
+        producer = threading.Thread(target=mic._callback, args=(Block(), 320, None, None))
+        producer.start()
+        self.assertTrue(entered.wait(1))
+        discarded = []
+        drainer = threading.Thread(target=lambda: discarded.append(mic.discard_pending()))
+        drainer.start()
+        release.set()
+        producer.join(2)
+        drainer.join(2)
+        self.assertEqual(discarded, [1])
+        self.assertTrue(mic._queue.empty())
+        with mic._queue_guard:
+            mic._callback(Block(), 320, None, None)
+        self.assertEqual(mic.dropped_blocks, 1)
 
 
 if __name__ == "__main__":

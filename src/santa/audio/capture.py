@@ -117,6 +117,7 @@ class MicrophoneCapture:
         self.block_size = block_size
         self.gain = gain
         self._queue: queue.Queue[Any] = queue.Queue(maxsize=queue_blocks)
+        self._queue_guard = threading.Lock()
         self._stream: Any = None
         self._numpy: Any = None
         self._source_rate = 0
@@ -184,10 +185,16 @@ class MicrophoneCapture:
     def _callback(self, indata: Any, _frames: int, _time_info: Any, status: Any) -> None:
         if status:
             self._callback_error = str(status)
-        try:
-            self._queue.put_nowait(indata.copy())
-        except queue.Full:
+        if not self._queue_guard.acquire(blocking=False):
             self.dropped_blocks += 1
+            return
+        try:
+            try:
+                self._queue.put_nowait(indata.copy())
+            except queue.Full:
+                self.dropped_blocks += 1
+        finally:
+            self._queue_guard.release()
 
     def read(self, timeout: float = 1.0) -> Any:
         processed, _raw, _diagnostics = self.read_with_diagnostics(timeout)
@@ -245,12 +252,13 @@ class MicrophoneCapture:
     def discard_pending(self) -> int:
         """Drop queued pre-playback blocks before listening resumes."""
         dropped = 0
-        while True:
-            try:
-                self._queue.get_nowait()
-                dropped += 1
-            except queue.Empty:
-                return dropped
+        with self._queue_guard:
+            while True:
+                try:
+                    self._queue.get_nowait()
+                    dropped += 1
+                except queue.Empty:
+                    return dropped
 
     def blocks(self, timeout: float = 1.0) -> Iterator[Any]:
         while self._stream is not None and self._stream.active:

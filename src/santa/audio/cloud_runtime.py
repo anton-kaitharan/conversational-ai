@@ -73,6 +73,7 @@ class SoundDevicePlayback:
         self.device = device
         self._lock = threading.Lock()
         self._stream = None
+        self.underruns = 0
 
     def stop(self) -> None:
         with self._lock:
@@ -91,6 +92,7 @@ class SoundDevicePlayback:
         if not len(data):
             raise ValueError("Empty output audio")
         with sd.OutputStream(device=self.device, samplerate=rate, channels=data.shape[1], dtype="float32") as stream:
+            self.underruns = 0
             with self._lock:
                 self._stream = stream
             try:
@@ -98,7 +100,8 @@ class SoundDevicePlayback:
                 for offset in range(0, len(data), max(1, int(rate * 0.05))):
                     if cancel.is_set():
                         raise RuntimeError("Playback cancelled")
-                    stream.write(np.ascontiguousarray(data[offset:offset + int(rate * 0.05)]))
+                    if stream.write(np.ascontiguousarray(data[offset:offset + int(rate * 0.05)])):
+                        self.underruns += 1
                     if first is None:
                         first = time.monotonic()
                 return first if first is not None else time.monotonic()

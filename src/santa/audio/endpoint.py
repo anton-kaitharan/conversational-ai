@@ -43,6 +43,12 @@ class Utterance:
     speech_ms: int
     duration_ms: int
     reason: str
+    rms: float = 0.0
+    peak: float = 0.0
+    clipping_percent: float = 0.0
+    noise_rms: float = 0.0
+    start_threshold: float = 0.0
+    end_threshold: float = 0.0
 
 
 class EnergyEndpoint:
@@ -99,4 +105,8 @@ class EnergyEndpoint:
         samples = array("f")
         for chunk in frames:
             samples.extend(chunk)
-        return Utterance(samples, speech, len(frames) * self.config.frame_ms, "maximum" if limit else "silence")
+        rms = math.sqrt(sum(value * value for value in samples) / len(samples))
+        peak = max(abs(value) for value in samples)
+        clipped = sum(abs(value) >= 0.999 for value in samples) * 100 / len(samples)
+        return Utterance(samples, speech, len(frames) * self.config.frame_ms, "maximum" if limit else "silence",
+                         rms, peak, clipped, self.noise_rms, start, end)

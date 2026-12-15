@@ -1,6 +1,9 @@
 """Offline cloud pipeline checks. All providers and audio devices are fakes."""
 
 import array
+import importlib.util
+import io
+import itertools
 import subprocess
 import sys
 import threading
@@ -54,6 +57,79 @@ class PipelineTests(unittest.TestCase):
         self.assertIsNotNone(self.pipeline.run_turn(self.utterance, token, cancel))
         self.assertEqual(self.audio.play.call_count, 2)
         self.pipeline.stop()
+
+    def test_manual_capture_with_mock_providers(self):
+        token = self.life.start()
+        self.life.begin_manual()
+        utterance = self.life.finish_manual(array.array("f", [0.03] * 8000))
+        result = self.pipeline.run_turn(utterance, token, self.life.cancel)
+        self.assertIsNotNone(result)
+        self.stt.transcribe.assert_called_once()
+        self.audio.play.assert_called_once()
+
+    def test_manual_runner_with_fake_microphone_and_mock_providers(self):
+        root = Path(__file__).resolve().parents[1]
+        spec = importlib.util.spec_from_file_location("manual_runner", root / "scripts" / "olaf_cloud.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        class FakeMic:
+            dropped_blocks = 0
+            source_rate = 16000
+            channels = 1
+            def __init__(self, **_kwargs): pass
+            def __enter__(self): return self
+            def __exit__(self, *_args): pass
+            def discard_pending(self): return 0
+            def read(self, timeout):
+                time.sleep(0.001)
+                return array.array("f", [0.04] * 1024)
+        keys = itertools.chain([" ", None, None, None, None, " "], itertools.repeat(None))
+        args = ["olaf_cloud.py", "--mock", "--manual", "--max-turns", "1"]
+        out = io.StringIO()
+        with patch.object(sys, "argv", args), patch.object(module, "key_command", side_effect=lambda: next(keys)), \
+             patch("santa.audio.capture.MicrophoneCapture", FakeMic), patch("sys.stdout", out):
+            self.assertEqual(module.main(), 0)
+        self.assertIn("Manual capture started", out.getvalue())
+        self.assertIn("Mock reply", out.getvalue())
+
+    def test_cooldown_waits_for_playback_completion(self):
+        token, cancel = self.ready()
+        started, release = threading.Event(), threading.Event()
+        def blocked_play(_wav, *, cancel):
+            started.set()
+            release.wait(2)
+            return time.monotonic()
+        self.audio.play.side_effect = blocked_play
+        thread = threading.Thread(target=self.pipeline.run_turn, args=(self.utterance, token, cancel))
+        thread.start()
+        self.assertTrue(started.wait(2))
+        self.assertEqual(self.life.state, State.SPEAKING)
+        self.assertIsNone(self.life.feed([0.1] * 320))
+        release.set()
+        thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(self.life.state, State.COOLDOWN)
+
+    def test_reset_during_playback_cannot_rearm_until_playback_exits(self):
+        token, cancel = self.ready()
+        started, release = threading.Event(), threading.Event()
+        def blocked_play(_wav, *, cancel):
+            started.set()
+            release.wait(2)
+            return time.monotonic()
+        self.audio.play.side_effect = blocked_play
+        thread = threading.Thread(target=self.pipeline.run_turn, args=(self.utterance, token, cancel))
+        thread.start()
+        self.assertTrue(started.wait(2))
+        self.pipeline.reset()
+        self.life._until = 0
+        for _ in range(30):
+            self.life.feed([0.0] * 320)
+        self.assertEqual(self.life.state, State.COOLDOWN)
+        release.set()
+        thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(self.life.state, State.COOLDOWN)
 
     def test_provider_failures_empty_and_unsafe_stop_stages(self):
         for which in ("stt", "empty", "llm", "unsafe", "tts", "playback"):
@@ -191,6 +267,19 @@ class PipelineTests(unittest.TestCase):
         with patch.dict(sys.modules, {"sounddevice": sounddevice, "soundfile": soundfile}):
             with self.assertRaises(OSError):
                 player.play(b"fake", cancel=cancel)
+        self.assertIsNone(player._stream)
+
+    def test_playback_reports_underrun_and_cleans_stream(self):
+        import numpy as np
+        stream = MagicMock()
+        stream.__enter__.return_value = stream
+        stream.write.side_effect = [True, False]
+        sd = SimpleNamespace(OutputStream=Mock(return_value=stream))
+        sf = SimpleNamespace(read=Mock(return_value=(np.zeros((1600, 1), dtype=np.float32), 16000)))
+        player = SoundDevicePlayback(1)
+        with patch.dict(sys.modules, {"sounddevice": sd, "soundfile": sf}):
+            player.play(b"fake", cancel=threading.Event())
+        self.assertEqual(player.underruns, 1)
         self.assertIsNone(player._stream)
 
 
