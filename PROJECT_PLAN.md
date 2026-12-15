@@ -1,5 +1,26 @@
 # Project plan
 
+## Phase 9.4 — Speech endpointing and lifecycle
+
+Implemented a bounded 16 kHz energy endpoint detector, initial adaptive noise
+floor, start/end hysteresis, pre-roll, trailing silence, duration limits and
+a half-duplex lifecycle primitive. Synthetic tests cover noise spikes,
+consecutive utterances, pre-roll, cooldown, session invalidation and bounded
+buffers. All three cached Fish audio samples produced one local segment each.
+One controlled spike produced no finalized false utterance. Endpoint delay was
+600 ms in frame-based synthetic conditions, not a live acoustic measurement.
+An equivalent 200-second synthetic silence benchmark used 1.000 CPU second
+(0.5% of one core at real-time) with 15.96 MiB peak RAM.
+
+Groq STT checks a cancellation event before sending and between reads.
+Tests confirm stale results are discarded after a mocked blocked read returns.
+The existing transport cannot reliably interrupt an active blocked read, so
+active interruption remains an unresolved Phase 9.5 integration requirement.
+Cancellation does not prevent provider processing or billing. The lifecycle
+does not itself own playback, microphone streams or network workers. Physical
+microphone pickup, echo and device failures require operator validation.
+No cloud API requests or local AI models were used in this phase.
+
 ## Phase 9.3 — Independent Groq dialogue validation
 
 Phase 9.3.5 implements speech normalization with safety checks before and after

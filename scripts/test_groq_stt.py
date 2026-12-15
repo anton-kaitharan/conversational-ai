@@ -44,6 +44,8 @@ def microphone(seconds: float, device: int | None, gain: float):
     print(f"Raw RMS {result.raw_rms:.6f}; gained RMS {result.rms:.6f}; "
           f"peak {result.peak:.4f}; clipping {result.clipping_percent:.2f}%; "
           f"input {result.source_rate} Hz / {result.channels} channel(s)")
+    if result.channel_rms:
+        print(f"Channel RMS {result.channel_rms}; mono retention {result.mono_retention:.3f}")
     return result
 
 
@@ -66,6 +68,16 @@ def main() -> int:
             speech = microphone(args.duration, args.device, args.gain)
             separation, gain, threshold = calibration_levels(noise.raw_rms, speech.raw_rms)
             print(f"Speech/noise separation {separation:.1f} dB.")
+            if speech.raw_rms < 0.003:
+                print("Speech is weak. Check the selected microphone and its input level.")
+            if noise.raw_rms > 0.005:
+                print("Background noise is high. Reduce nearby noise before raising gain.")
+            if noise.clipping_percent or speech.clipping_percent:
+                print("Clipping detected. Lower input level or gain.")
+            if min(noise.mono_retention, speech.mono_retention) < 0.5:
+                print("Mono mixing attenuates this input. Check microphone channel routing.")
+            if len(speech.channel_rms) > 1 and min(speech.channel_rms) < max(speech.channel_rms) * 0.1:
+                print("Input channels are imbalanced. Check receiver routing.")
             if separation >= 10 and not noise.clipping_percent and not speech.clipping_percent:
                 print(f"Suggested gain {gain:.2f}; local VAD RMS threshold {threshold:.5f}.")
             else:

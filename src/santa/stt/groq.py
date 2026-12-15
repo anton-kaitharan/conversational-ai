@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -204,18 +205,34 @@ class GroqSTT:
         config.validate()
         self.config, self.budget, self._open = config, budget, opener
 
-    def transcribe(self, wav: bytes) -> Transcription:
+    def transcribe(self, wav: bytes, *, cancel: threading.Event | None = None) -> Transcription:
+        if cancel is not None and cancel.is_set():
+            raise GroqSTTError("Transcription cancelled")
         seconds = audio_seconds(wav)
         body, content_type = multipart(wav, self.config)
         request = urllib.request.Request(ENDPOINT, data=body, method="POST", headers={
             "Authorization": f"Bearer {self.config.api_key}", "Content-Type": content_type,
             "User-Agent": USER_AGENT,
         })
+        if cancel is not None and cancel.is_set():
+            raise GroqSTTError("Transcription cancelled")
         self.budget.reserve(seconds)  # Failed attempts remain counted for this run.
         started = time.perf_counter()
         try:
             with self._open(request, timeout=self.config.timeout) as response:
-                raw = response.read(1_000_001)
+                chunks = []
+                size = 0
+                while size <= 1_000_000:
+                    if cancel is not None and cancel.is_set():
+                        raise GroqSTTError("Transcription cancelled")
+                    chunk = response.read(min(65536, 1_000_001 - size))
+                    if cancel is not None and cancel.is_set():
+                        raise GroqSTTError("Transcription cancelled")
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    size += len(chunk)
+                raw = b"".join(chunks)
         except urllib.error.HTTPError as exc:
             raise GroqSTTError(sanitized_http_error(exc)) from None
         except (TimeoutError, urllib.error.URLError, OSError, http.client.HTTPException, ValueError):
@@ -230,4 +247,6 @@ class GroqSTT:
         except (ValueError, KeyError, TypeError, UnicodeError):
             raise GroqSTTError("Groq returned an empty or invalid transcript; no retry made") from None
         billed = billed_seconds(seconds)
+        if cancel is not None and cancel.is_set():
+            raise GroqSTTError("Transcription cancelled")
         return Transcription(text.strip(), elapsed, seconds, billed, estimated_cost(billed))

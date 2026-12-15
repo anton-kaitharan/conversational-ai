@@ -1,5 +1,53 @@
 # Conversational Santa
 
+## Phase 9.4 — Local speech endpointing
+
+The standalone energy detector uses 20 ms frames, a 300 ms pre-roll, 250 ms
+minimum detected speech, 600 ms trailing silence and a 15-second maximum
+utterance. A half-duplex lifecycle primitive uses an 800 ms playback cooldown,
+invalidates stale work on reset or stop and discards queued input before
+listening. These are initial settings, not production-validated thresholds.
+The lifecycle requires its caller to stop actual playback and close audio
+streams. It is not wired to the live cloud conversation pipeline.
+
+Use the following commands without cloud requests or saved recordings:
+
+```powershell
+uv run --no-sync python scripts/test_endpointing.py --list-devices
+uv run --no-sync python scripts/test_groq_stt.py --calibrate --device 2 --duration 5
+uv run --no-sync python scripts/test_endpointing.py
+uv run --no-sync python scripts/test_endpointing.py --wav .cache/fish-audio-validation/fish_sample_1.wav
+uv run --no-sync python scripts/test_endpointing.py --mic --device 2 --gain 1.0 --min-rms 0.003 --duration 30
+```
+
+Use a device index from the device list. Calibration records noise and speech
+in memory only, displays gain and channel diagnostics, and changes no settings.
+No physical microphone pickup, echo suppression or device-disconnect recovery
+was verified in this phase.
+
+The Groq STT client checks cancellation before sending and between response
+reads. A blocked network read cannot be reliably interrupted by this transport,
+and returns only after the read finishes or times out. Session generations
+prevent stale results from advancing to later stages when used by the caller.
+Active transport interruption and actual playback cancellation remain
+integration requirements. Cancellation does not prevent provider processing
+or billing.
+
+In local synthetic tests the detector rejected a two-frame spike and finalized
+one speech segment after 600 ms of silence. This is controlled test behavior,
+not a measured real-world false-activation rate. Each of the three cached Fish
+WAVs produced one segment. A separate 200-second equivalent synthetic silence
+benchmark used 1.000 s of CPU time, roughly 0.5% of one core at real-time,
+with 15.96 MiB peak process RAM. The standalone synthetic process peaked at
+18.81 MiB. The 15-second float sample buffer holds at most 960,000 sample
+bytes plus Python object overhead and a bounded pre-roll.
+
+A proposed operator-assisted Groq microphone test is three requests of five
+seconds each, with at most 15 seconds of audio and 30 estimated billable
+seconds, approximately $0.0003333 at the previously documented rate. It
+requires separate authorization and actual operator participation. No remote
+requests were made in Phase 9.4.
+
 ## Phase 9.3 — Standalone Olaf dialogue
 
 Phase 9.3.5 normalizes decorative emoji and curly quotes for speech after

@@ -18,6 +18,8 @@ class CaptureResult:
     clipping_percent: float
     source_rate: int
     channels: int
+    channel_rms: tuple[float, ...]
+    mono_retention: float
 
 
 def record_microphone(seconds: float, device: int | None, gain: float) -> CaptureResult:
@@ -31,6 +33,8 @@ def record_microphone(seconds: float, device: int | None, gain: float) -> Captur
     chunks = []
     raw_energy = energy = 0.0
     peak = clipped = count = 0
+    channel_energy: list[float] = []
+    retention_sum = 0.0
     deadline = time.monotonic() + seconds + 8
     with MicrophoneCapture(device=device, target_rate=RATE, gain=gain) as capture:
         source_rate, channels = capture.source_rate, capture.channels
@@ -38,7 +42,7 @@ def record_microphone(seconds: float, device: int | None, gain: float) -> Captur
             if time.monotonic() >= deadline:
                 raise TimeoutError("Microphone recording timed out")
             try:
-                processed, raw, _ = capture.read_with_diagnostics(timeout=0.5)
+                processed, raw, diagnostics = capture.read_with_diagnostics(timeout=0.5)
             except TimeoutError:
                 continue
             take = min(target - count, len(processed))
@@ -49,9 +53,17 @@ def record_microphone(seconds: float, device: int | None, gain: float) -> Captur
             energy += float(np.sum(np.square(processed, dtype=np.float64)))
             peak = max(peak, float(np.max(np.abs(processed))))
             clipped += int(np.count_nonzero(np.abs(processed) >= 0.999))
+            channel_levels = diagnostics.get("channel_rms", [])
+            if isinstance(channel_levels, list):
+                while len(channel_energy) < len(channel_levels):
+                    channel_energy.append(0.0)
+                for index, level in enumerate(channel_levels):
+                    channel_energy[index] += float(level) ** 2 * take
+            retention_sum += float(diagnostics.get("mono_retention", 1.0)) * take
             chunks.append(processed)
             count += take
     samples = np.concatenate(chunks)
     pcm = np.clip(np.rint(samples * 32768), -32768, 32767).astype("<i2").tobytes()
     return CaptureResult(wav_from_pcm(pcm), math.sqrt(raw_energy / count),
-                         math.sqrt(energy / count), peak, clipped * 100 / count, source_rate, channels)
+                         math.sqrt(energy / count), peak, clipped * 100 / count, source_rate, channels,
+                         tuple(math.sqrt(value / count) for value in channel_energy), retention_sum / count)
