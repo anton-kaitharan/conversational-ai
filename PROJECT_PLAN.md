@@ -7,7 +7,7 @@ standalone Olaf provider uses Groq streaming with bounded in-memory sessions,
 inactivity reset and complete-response validation. Mocked tests do not establish
 live character quality or API availability. Phase 9.5 cloud pipeline integration
 requires successful live validation of both Groq STT and the Groq LLM. The
-Phase 9.2 HTTP 403 remains unresolved.
+cause of the earlier Phase 9.2 HTTP 403 remains unknown.
 
 The proposed live LLM test contains eight requests with a maximum of 12,000
 input bytes and 4,096 reserved output tokens. Output tokens include reasoning
@@ -16,6 +16,18 @@ request-size bound, not a guaranteed token or monetary ceiling. Obtain separate
 approval before live requests and check current provider pricing.
 
 ## Phase 9.2 — Groq speech recognition validation
+
+Prerecorded Python STT validation completed on 2026-12-16 with three HTTP
+200 responses. Literal word error rates ignoring case and punctuation were
+0%, 0% and 16.67%; the sole word difference was American “favorite” versus
+expected British “favourite”. API latencies were 0.646, 0.358 and 0.629
+seconds. Peak RAM was 33.15 MiB. Three attempts used 6.920 seconds of audio
+and reserved 30 estimated billable seconds ($0.0003333). Actual billing is
+unknown. Live microphone verification remains pending.
+
+The previous Python HTTP 403 cause was not established by this successful
+run. The STT client's missing active in-flight cancellation must be addressed
+before Phase 9.5 integration. Phase 9.5 also requires live LLM validation.
 
 Phase 9.2.2 records the operator-reported successful curl transcription of the
 first sample. Local inspection shows that urllib and curl use different

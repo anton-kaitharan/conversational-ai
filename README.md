@@ -3,8 +3,9 @@
 ## Phase 9.3 — Standalone Olaf dialogue
 
 The Groq LLM provider is independent of the unfinished Groq STT validation.
-The current Phase 9.2 transcription HTTP 403 remains unresolved. Successful
-live validation of both providers is required before Phase 9.5 integration.
+The earlier Phase 9.2 HTTP 403 cause remains unknown, although the subsequent
+prerecorded validation succeeded. Successful live validation of both providers
+is required before Phase 9.5 integration.
 
 Preview the eight dialogue scenarios without contacting Groq:
 
@@ -36,6 +37,24 @@ before a live test. The scenario budget's input token count and final cost are
 unknown until usage is reported. No live LLM requests have been made.
 
 ## Phase 9.2 — Groq speech recognition validation
+
+On 2026-12-16 the approved Python prerecorded validation completed all three
+samples with HTTP 200. Expected and actual text matched for sample 1 apart from
+punctuation, and matched for sample 2. For sample 3 the expected spelling
+“favourite” was transcribed as “favorite”. Literal word error rates ignoring
+case and punctuation were 0%, 0%, and 16.67%, respectively. API latencies
+were 0.646, 0.358, and 0.629 seconds. Peak process RAM was 33.15 MiB.
+The run consumed three attempts and 6.920 seconds of audio, with 30 estimated
+billable seconds and estimated cost $0.0003333. Actual billing is unconfirmed.
+Prerecorded Python STT validation is complete. Operator-assisted live
+microphone validation remains pending. This success does not establish which
+change or external condition resolved the earlier 403.
+
+Active cancellation of an in-flight STT request is unavailable and must be
+addressed before Phase 9.5 integration. Successful live LLM validation also
+remains required. A proposed separate LLM test allowance is eight requests,
+12,000 input bytes and 4,096 maximum completion tokens, subject to explicit
+approval and current pricing. Input bytes are not a guaranteed cost ceiling.
 
 Phase 9.2.2 investigated the operator-reported successful curl transcription
 and the Python client's earlier HTTP 403. A local loopback comparison showed
