@@ -2,6 +2,26 @@
 
 ## Phase 9.5 — Cloud conversation prototype
 
+Phase 9.5.2 used Airdopes 121v2 MME input 3 and output 5 in an approved
+three-turn test. Three requests per provider were consumed. The first two
+operator-spoken prompts did not exactly match expected transcripts, and the
+third turn activated before the operator spoke. All replies were audible,
+although at least one sounded unclear or unnatural. Memory recall and the
+cause of the unintended activation remain unverified. No raw visitor text was
+stored. The runner exited successfully and both audio endpoints reopened.
+
+Estimated speech-end-to-handoff times were 5.241, 4.506 and 4.397 seconds,
+above the four-second target. STT API times were 0.514, 0.514 and 0.624
+seconds. LLM total times were 1.109, 0.953 and 0.953 seconds. Fish first-byte
+times were 1.027, 0.448 and 0.485 seconds. Sampled parent-plus-worker peaks
+were 72.70, 73.14 and 73.29 MiB. Actual audible onset was not measured.
+Estimated STT and LLM costs were $0.00033333 and $0.00016081, respectively.
+Actual billing and Fish credits remain unconfirmed. See README for per-turn
+details. Live acceptance remains incomplete and Phase 9.6 is not authorized.
+
+The prior operator STT-only check had an incomplete first sample and two
+correct samples, with 563, 617 and 784 ms latency and 46.05 MiB peak RAM.
+
 Added the standalone cloud runner, per-run request limits, half-duplex
 coordinator, process-isolated LLM and Fish calls, session generation checks,
 and SoundDevice playback. The operator reported successful live microphone STT

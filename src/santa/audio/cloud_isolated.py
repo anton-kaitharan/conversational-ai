@@ -63,6 +63,7 @@ class IsolatedCall:
                 raise RuntimeError("Request cancelled")
             parent, child = self._ctx.Pipe(duplex=False)
             process = self._ctx.Process(target=_child, args=(child, kind, config, text, history))
+            process.daemon = True
             self._previous = process
             process.start()
             child.close()

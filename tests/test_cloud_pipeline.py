@@ -34,7 +34,7 @@ class PipelineTests(unittest.TestCase):
         self.audio = Mock()
         self.audio.play.side_effect = lambda *a, **k: __import__("time").monotonic()
         self.pipeline = CloudPipeline(self.life, self.stt, self.llm, self.tts, self.audio)
-        self.utterance = SimpleNamespace(samples=array.array("f", [0.03] * 16000))
+        self.utterance = SimpleNamespace(samples=array.array("f", [0.03] * 16000), reason="silence")
 
     def ready(self):
         token = self.life.start()
@@ -45,6 +45,9 @@ class PipelineTests(unittest.TestCase):
         token, cancel = self.ready()
         result = self.pipeline.run_turn(self.utterance, token, cancel)
         self.assertIsNotNone(result)
+        self.assertEqual(result.captured_audio_seconds, 1.0)
+        self.assertEqual(result.endpoint_silence_seconds, 0.6)
+        self.assertIsNotNone(result.estimated_speech_end_to_handoff)
         self.assertEqual(self.life.state, State.COOLDOWN)
         self.life.feed([0.0] * 320)
         self.life.state = State.TRANSCRIBING
@@ -146,6 +149,16 @@ class PipelineTests(unittest.TestCase):
                 "assert not any(n.split('.')[0] in "
                 "{'torch','onnxruntime','faster_whisper','silero_vad','kokoro','ollama'} for n in sys.modules)")
         subprocess.run([sys.executable, "-c", code], cwd=root, check=True, capture_output=True)
+
+    def test_daemon_turn_and_daemon_child_do_not_hold_shutdown_open(self):
+        code = ("import multiprocessing as m, threading, time; "
+                "p=m.get_context('spawn').Process(target=time.sleep,args=(60,)); "
+                "p.daemon=True; p.start(); "
+                "t=threading.Thread(target=time.sleep,args=(60,),daemon=True); t.start()")
+        start = time.monotonic()
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=8)
+        self.assertEqual(result.returncode, 0)
+        self.assertLess(time.monotonic() - start, 8)
 
     def test_live_session_lock_rejects_second_process_and_releases(self):
         root = Path(__file__).resolve().parents[1]

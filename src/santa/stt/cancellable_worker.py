@@ -78,6 +78,7 @@ class CancellableSTTWorker:
             parent, child = self._ctx.Pipe(duplex=False)
             process = self._ctx.Process(target=_request_process, args=(child, self.config, wav, self.endpoint),
                                         name="cloud-stt-request")
+            process.daemon = True
             self._process = process
             process.start()
             child.close()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import array
 import os
+import re
 import sys
 import threading
 import time
@@ -85,6 +86,8 @@ def main() -> int:
     parser.add_argument("--trailing-ms", type=int, default=600)
     parser.add_argument("--max-utterance-ms", type=int, default=15000)
     parser.add_argument("--cooldown", type=float, default=0.8)
+    parser.add_argument("--max-turns", type=int, default=3)
+    parser.add_argument("--verify-synthetic-prompts", action="store_true")
     for arg, kind in (("stt-requests", int), ("stt-seconds", float), ("stt-billed", int),
                       ("llm-requests", int), ("llm-input-bytes", int), ("llm-output-tokens", int),
                       ("tts-requests", int), ("tts-characters", int)):
@@ -105,6 +108,8 @@ def main() -> int:
             return 0
         if not args.approve_live:
             parser.error("Live mode requires separately authorized --approve-live")
+        if not 1 <= args.max_turns <= 100:
+            parser.error("--max-turns must be between 1 and 100")
         names = ("stt_requests", "stt_seconds", "stt_billed", "llm_requests", "llm_input_bytes",
                  "llm_output_tokens", "tts_requests", "tts_characters")
         values = {name: getattr(args, "max_" + name) for name in names}
@@ -123,7 +128,18 @@ def main() -> int:
         playback = SoundDevicePlayback(args.output_device)
         with SessionLock(), MicrophoneCapture(device=args.input_device, gain=args.gain) as mic:
             life = CloudAudioSession(config=config, quiet_seconds=args.cooldown, discard_audio=mic.discard_pending)
-            engine = CloudPipeline(life, stt, llm, tts, playback)
+            completed = [0]
+            expected = ("Hello Olaf, how are you?", "My favourite colour is blue.",
+                        "What is my favourite colour?")
+            def verify_transcript(text):
+                def normalized(value):
+                    words = re.findall(r"[a-z]+", value.casefold())
+                    return ["favorite" if x == "favourite" else "color" if x == "colour" else x for x in words]
+                index = completed[0]
+                if index < len(expected):
+                    print(f"Prompt {index + 1} transcript matches expected: {normalized(text) == normalized(expected[index])}", flush=True)
+            engine = CloudPipeline(life, stt, llm, tts, playback,
+                                   transcript_observer=verify_transcript if args.verify_synthetic_prompts else None)
             token = life.start()
             pending = array.array("f")
             turn = None
@@ -133,11 +149,20 @@ def main() -> int:
                     result = engine.run_turn(utterance, generation, cancel)
                     if result:
                         print(f"Turn timing: {result}", flush=True)
+                        completed[0] += 1
+                        print(f"Completed turns {completed[0]}; STT requests {limits.stt.requests}; "
+                              f"STT audio {limits.stt.audio_used:.3f}s; STT billed {limits.stt.billable_used}s; "
+                              f"LLM requests {limits.llm_used[0]}; Fish requests {limits.tts_used[0]}; "
+                              f"LLM input bytes {limits.llm_used[1]}; LLM reserved tokens {limits.llm_used[2]}; "
+                              f"Fish characters {limits.tts_used[1]}", flush=True)
                 except Exception:
                     failures.append("Conversation stage failed. Check provider access and budgets.")
             print("Listening. Press r to reset, q to stop. Audio and text are sent to cloud providers.")
             try:
                 while not failures:
+                    if completed[0] >= args.max_turns:
+                        print("Requested turns completed. Stopping.")
+                        break
                     command = key_command()
                     if command == "q":
                         break
@@ -153,6 +178,8 @@ def main() -> int:
                         # A fresh frame triggers cooldown transition and is discarded.
                         if life.state == State.COOLDOWN:
                             life.feed(block[:life.endpoint.frame_samples])
+                            if life.state == State.LISTENING:
+                                print("Listening again.", flush=True)
                         continue
                     pending.extend(block)
                     while len(pending) >= life.endpoint.frame_samples:
@@ -163,7 +190,8 @@ def main() -> int:
                             pending = array.array("f")
                             if turn is not None and turn.is_alive():
                                 raise RuntimeError("Previous turn is still cleaning up")
-                            turn = threading.Thread(target=process, args=(utterance, token, life.cancel))
+                            turn = threading.Thread(target=process, args=(utterance, token, life.cancel),
+                                                    daemon=True, name="olaf-turn")
                             turn.start()
                             break
             finally:

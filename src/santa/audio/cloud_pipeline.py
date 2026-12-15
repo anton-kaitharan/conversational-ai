@@ -20,6 +20,8 @@ class PipelineError(RuntimeError):
 
 @dataclass(frozen=True)
 class TurnMetrics:
+    captured_audio_seconds: float
+    endpoint_silence_seconds: float | None
     audio_preparation: float
     stt_total: float
     stt_api: float | None
@@ -31,9 +33,15 @@ class TurnMetrics:
     tts_api: float | None
     playback_handoff: float
     endpoint_to_handoff: float
+    estimated_speech_end_to_handoff: float | None
     total: float
     parent_cpu_seconds: float
     sampled_combined_peak_mib: float | None
+    stt_estimated_usd: float | None
+    llm_input_tokens: int | None
+    llm_output_tokens: int | None
+    llm_reasoning_tokens: int | None
+    llm_estimated_usd: float | None
 
 
 def encode_audio(samples: array.array) -> bytes:
@@ -50,9 +58,11 @@ class CloudPipeline:
     """The caller owns the capture loop and serializes turns."""
 
     def __init__(self, lifecycle: CloudAudioSession, stt: Any, llm: Any, tts: Any,
-                 playback: Any, *, clock: Callable[[], float] = time.monotonic) -> None:
+                 playback: Any, *, clock: Callable[[], float] = time.monotonic,
+                 transcript_observer: Callable[[str], None] | None = None) -> None:
         self.life, self.stt, self.llm, self.tts, self.playback = lifecycle, stt, llm, tts, playback
         self.clock = clock
+        self.transcript_observer = transcript_observer
         self._turn = threading.Lock()
 
     def stop(self) -> None:
@@ -90,6 +100,8 @@ class CloudPipeline:
                 return None
             if not transcript.text.strip():
                 raise PipelineError("Empty transcription")
+            if self.transcript_observer is not None:
+                self.transcript_observer(transcript.text)
             if not self.life.advance(generation, State.TRANSCRIBING, State.THINKING):
                 return None
             reply = self.llm.respond(transcript.text, cancel=cancel)
@@ -116,13 +128,17 @@ class CloudPipeline:
                       getattr(getattr(self.llm, "_worker", None), "peak_combined_mib", None),
                       getattr(getattr(self.tts, "_worker", None), "peak_combined_mib", None)]
             samples = [value for value in memory if type(value) in (int, float)]
-            return TurnMetrics(prepared-start, stt_end-prepared, stt_api,
+            silence = self.life.endpoint.config.trailing_ms / 1000 if getattr(utterance, "reason", None) == "silence" else None
+            return TurnMetrics(len(utterance.samples) / 16000, silence, prepared-start, stt_end-prepared, stt_api,
                                max(0.0, stt_end-prepared-stt_api) if stt_api is not None else None,
                                llm_end-stt_end, getattr(reply, "total_seconds", None),
                                getattr(audio, "first_audio_seconds", None),
                                tts_end-llm_end, getattr(audio, "generation_seconds", None),
-                               handoff-tts_end, handoff-start, finished-start, time.process_time() - cpu_start,
-                               max(samples) if samples else None)
+                               handoff-tts_end, handoff-start, (handoff-start+silence) if silence is not None else None,
+                               finished-start, time.process_time() - cpu_start,
+                               max(samples) if samples else None, getattr(transcript, "estimated_usd", None),
+                               getattr(reply, "input_tokens", None), getattr(reply, "output_tokens", None),
+                               getattr(reply, "reasoning_tokens", None), getattr(reply, "estimated_usd", None))
         except Exception as exc:
             if self.life.current(generation):
                 self.life.fail(generation)

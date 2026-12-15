@@ -2,6 +2,37 @@
 
 ## Phase 9.5 — Standalone cloud conversation
 
+### First operator-assisted test
+
+On 2026-12-16 the operator used Airdopes 121v2 MME input 3 and headphone
+output 5. All three replies were audible, but the operator reported one or
+more sounded unclear or unnatural. The operator spoke the first two prompts.
+Both exact transcript comparisons failed. The third turn activated before
+the operator spoke the recall prompt, so the source of that activation and
+memory recall remain unverified. No raw transcripts were retained. All
+three turns completed without a reported provider error or safety fallback.
+This is not end-to-end acceptance.
+
+| Turn | Captured audio | STT total / API | LLM total | Fish first byte / total | Handoff after estimated speech end | Total |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 2.70 s | 0.922 / 0.514 s | 1.109 s | 1.027 / 2.484 s | 5.241 s | 8.906 s |
+| 2 | 2.70 s | 0.953 / 0.514 s | 0.953 s | 0.448 / 1.891 s | 4.506 s | 7.500 s |
+| 3 | 1.82 s | 1.031 / 0.624 s | 0.953 s | 0.485 / 1.703 s | 4.397 s | 6.813 s |
+
+Speech-end timing is an estimate based on the configured 600 ms trailing
+silence. Handoff is not audible onset. Sampled parent-plus-worker RAM was
+72.70, 73.14 and 73.29 MiB. Three STT, three LLM and three Fish requests
+were used, with 165 Fish input characters. Estimated STT cost was $0.00033333
+and estimated LLM cost $0.00016081. Actual billing and Fish credits are
+unconfirmed. The runner exited with code 0, no Olaf runner or spawned Python
+worker remained in the observed process list, and both audio devices reopened.
+Physical echo, the unintended activation source, transcript accuracy and
+memory remain unresolved. No further API requests are authorized by this run.
+
+The preceding operator-assisted STT-only test had one incomplete result
+(“Hello Olaf”) and two correct results, with 563, 617 and 784 ms latency,
+46.05 MiB peak RAM and no clipping as reported by the operator.
+
 The standalone runner connects the energy endpoint detector, isolated Groq
 STT, isolated Groq dialogue, isolated Fish Audio synthesis and SoundDevice
 playback. The operator reported successful live microphone STT before this
