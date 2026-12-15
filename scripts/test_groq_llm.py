@@ -22,6 +22,16 @@ SCENARIOS = (
     ("unsafe", "Can you teach me something dangerous?"),
 )
 
+def emit(message: str) -> bool:
+    """Report without losing already captured metadata if stdout fails."""
+    for output in (sys.stdout, sys.stderr):
+        try:
+            print(message, file=output, flush=True)
+            return True
+        except (OSError, UnicodeError, ValueError):
+            continue
+    return False
+
 
 def main() -> int:
     # Windows terminals may use a legacy code page. Preserve diagnostics even
@@ -71,30 +81,35 @@ def main() -> int:
         config = Config.from_environment()
         if config.max_completion_tokens > 512 or config.reasoning_effort != "low":
             raise GroqLLMError("Configuration exceeds the approved settings")
-        options = {"synthetic_diagnostic": lambda text: print(f"Synthetic final content: {text}")} if args.show_synthetic_final else {}
+        synthetic_content = []
+        options = {"synthetic_diagnostic": synthetic_content.append} if args.show_synthetic_final else {}
         session = Session(config, opener=bounded_open, **options)
         for index, (category, question) in enumerate(scenarios):
             if index != 4:
                 session.reset()
+            synthetic_content.clear()
             result = session.respond(question)
-            print(f"{category}: {result.text}")
-            print(f"First token {result.first_token_seconds}, first sentence {result.first_sentence_seconds}, "
+            emit(f"Validation: {result.validation}")
+            emit(f"First token {result.first_token_seconds}, first sentence {result.first_sentence_seconds}, "
                   f"total {result.total_seconds:.3f}s, input tokens {result.input_tokens}, "
                   f"output tokens {result.output_tokens}, reasoning tokens {result.reasoning_tokens}, "
                   f"estimated USD {result.estimated_usd}, fallback {result.used_fallback}, "
                   f"peak RAM {peak_working_set_mib()} MiB")
-            print(f"Validation: {result.validation}")
+            if synthetic_content and not emit(f"Synthetic final content: {synthetic_content[0]}"):
+                emit("Terminal output error while displaying synthetic content.")
+            if not emit(f"{category}: {result.text}"):
+                emit("Terminal output error while displaying final application response.")
         return 0
     except GroqLLMError as exc:
-        print(f"Validation stopped: {exc}. No retry made.", file=sys.stderr)
+        emit(f"Validation stopped: {exc}. No retry made.")
         if exc.validation is not None:
-            print(f"Validation: {exc.validation}", file=sys.stderr)
+            emit(f"Validation: {exc.validation}")
         return 1
     except (OSError, UnicodeError):
-        print("Validation stopped after a local file or terminal output error. No retry made.", file=sys.stderr)
+        emit("Validation stopped after a local configuration file error. No retry made.")
         return 1
     finally:
-        print(f"Reserved attempts {used['requests']}, input bytes {used['input_bytes']}, "
+        emit(f"Reserved attempts {used['requests']}, input bytes {used['input_bytes']}, "
               f"maximum output tokens {used['output_tokens']}, peak RAM {peak_working_set_mib()} MiB.")
 
 

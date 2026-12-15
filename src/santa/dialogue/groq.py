@@ -207,8 +207,10 @@ class Session:
         except urllib.error.HTTPError as exc:
             status = exc.code
             raise failure(f"Groq HTTP {exc.code}; request failed without retry", "http_error", "provider") from None
-        except (OSError, ValueError, TypeError, KeyError, AttributeError, http.client.HTTPException):
-            raise failure("Groq stream or network error; no retry made", "stream_error", "provider_stream") from None
+        except (OSError, http.client.HTTPException):
+            raise failure("Groq network or stream transport error; no retry made", "network_error", "transport") from None
+        except (ValueError, TypeError, KeyError, AttributeError):
+            raise failure("Invalid Groq stream data; no retry made", "stream_error", "provider_stream") from None
         if not done or finish != "stop":
             raise failure("Groq response was incomplete or interrupted", "incomplete_response", "finish_reason")
         if "<think" in text.casefold() or "</think" in text.casefold():

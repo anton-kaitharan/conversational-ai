@@ -272,7 +272,7 @@ class GroqLLMTests(unittest.TestCase):
         def session_factory(*args, **kwargs):
             result = Mock()
             def respond(_):
-                kwargs["synthetic_diagnostic"]("Hello, snowman! ☃")
+                kwargs["synthetic_diagnostic"]("Hello, snowman! ☃ Café — voilà!")
                 return fake_result
             result.respond.side_effect = respond
             return result
@@ -283,6 +283,43 @@ class GroqLLMTests(unittest.TestCase):
              patch.object(module, "Session", side_effect=session_factory), patch("sys.stdout", output):
             self.assertEqual(module.main(), 0)
         self.assertIn(b"\\u2603", output.buffer.getvalue())
+
+    def test_utf8_and_failed_response_display_preserve_metadata(self):
+        path = Path(__file__).resolve().parents[1] / "scripts" / "test_groq_llm.py"
+        spec = importlib.util.spec_from_file_location("llm_validation_output", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        class SelectiveFailure(io.StringIO):
+            def write(self, value):
+                if value.startswith("Synthetic final content:"):
+                    raise OSError("terminal failure")
+                return super().write(value)
+        for output in (io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True),
+                       SelectiveFailure()):
+            secondary = io.StringIO()
+            response = Mock(text="Hello", first_token_seconds=0.1, first_sentence_seconds=0.2,
+                            total_seconds=0.3, input_tokens=1, output_tokens=1, reasoning_tokens=1,
+                            estimated_usd=0.0, used_fallback=False, validation="safe metadata")
+            def factory(*args, **kwargs):
+                session = Mock()
+                def respond(_):
+                    kwargs["synthetic_diagnostic"]("Hello ☃ — café!")
+                    return response
+                session.respond.side_effect = respond
+                return session
+            args = ["test_groq_llm.py", "--first-only", "--show-synthetic-final", "--approve-live",
+                    "--max-requests", "1", "--max-input-bytes", "1000", "--max-output-tokens", "512"]
+            with patch.object(sys, "argv", args), patch.object(module, "load_dotenv"), \
+                 patch.object(module.Config, "from_environment", return_value=Config("fake")), \
+                 patch.object(module, "Session", side_effect=factory), \
+                 patch("sys.stdout", output), patch("sys.stderr", secondary):
+                self.assertEqual(module.main(), 0)
+            value = output.buffer.getvalue().decode("utf-8") if hasattr(output, "buffer") else output.getvalue()
+            self.assertIn("Validation: safe metadata", value)
+            if isinstance(output, SelectiveFailure):
+                self.assertIn("Synthetic final content:", secondary.getvalue())
+            else:
+                self.assertIn("Hello ☃ — café!", value)
 
 
 if __name__ == "__main__":

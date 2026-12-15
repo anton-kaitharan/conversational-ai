@@ -2,6 +2,15 @@
 
 ## Phase 9.3 — Independent Groq dialogue validation
 
+The 2026-12-16 Phase 9.3.4 greeting returned HTTP 200 but failed acceptance.
+The `spoken_format` rule rejected emoji in a 19-word cheerful response and
+substituted the safety fallback. First content and first sentence took 0.516 s,
+total generation 0.547 s, usage was 182 input, 53 completion and 15 reasoning
+tokens, estimated cost $0.00005002, and peak RAM 28.62 MiB. One request
+reserved 550 input bytes and 512 completion tokens. No retry was made.
+Offline terminal tests passed for cp1252, UTF-8, Unicode and simulated output
+failure. The emoji rule remains unchanged and greeting acceptance is pending.
+
 The approved diagnostic greeting on 2026-12-16 ended with a generic local
 configuration-error message after one request was reserved (550 input bytes,
 512 completion tokens). HTTP status, provider usage and response were not

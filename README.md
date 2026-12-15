@@ -2,6 +2,18 @@
 
 ## Phase 9.3 — Standalone Olaf dialogue
 
+The approved Phase 9.3.4 live greeting returned HTTP 200 on 2026-12-16.
+Validation rejected the 19-word response under `spoken_format` because it
+contained emoji, and the safety fallback was substituted. The response was
+otherwise a cheerful greeting. First content and first sentence arrived at
+0.516 s and total generation took 0.547 s. Usage was 182 input tokens, 53
+completion tokens and 15 reported reasoning tokens. Estimated cost was
+$0.00005002 and peak process RAM was 28.62 MiB. One request reserved 550
+input bytes and 512 completion tokens. Greeting acceptance remains incomplete.
+The terminal-output preflight passed in UTF-8 and cp1252, including simulated
+output failure. Provider metadata is now reported before response text. The
+emoji rule was not changed during this test.
+
 The approved diagnostic greeting on 2026-12-16 stopped after reserving one
 request, 550 input bytes and 512 completion tokens, with a misleading local
 configuration-error message. Peak process RAM was 28.84 MiB. HTTP status,
