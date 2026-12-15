@@ -20,6 +20,8 @@ Omit `--play` to save WAVs without speaker playback. Files go to `.cache/fish-au
 
 API reference: [Fish Audio TTS](https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech) and [quick start](https://github.com/fishaudio/docs/blob/main/developer-guide/getting-started/quickstart.mdx). Fish documents `s3-pro-free` as a free testing tier with fair-use limits and no latency or uptime guarantee.
 
+The approved live test on 2026-12-15 completed three requests for 107 characters. First audio data arrived in 3.269 s, 0.508 s and 0.461 s. Generation took 4.280 s, 1.329 s and 1.011 s. WAV durations were 2.740 s, 2.090 s and 2.090 s. Peak process working set reached 33.63 MiB across the two runs. Windows playback calls returned in 1.955 s, 1.659 s and 1.688 s. Physical audibility and voice identity require listening. The first playback attempt exposed an unsupported Windows flag, which was corrected. The resumed run reused the first WAV and synthesized the remaining two samples. WAVs are in `.cache/fish-audio-validation`. Further live calls require new approval.
+
 Offline-first conversational Santa application for a Windows laptop with an external microphone and speaker. It detects visitor speech, transcribes locally, generates contextual responses with local Qwen, and speaks through ElevenLabs or optional offline Kokoro. This release is focused on conversation and audio operation.
 
 ## Current stage

@@ -4,7 +4,7 @@
 
 Validate Fish Audio independently before changing the conversational architecture. The standalone script uses the selected reference voice with `s3-pro-free`, sends no requests by default, and requires explicit approval for up to three fixed samples (107 characters). It saves WAVs locally, optionally plays them on Windows, reports latency and peak process working set, and stops on any error without retry or paid fallback. No local model, voice cloning, hardware control or new dependency is involved.
 
-Acceptance remains pending until the operator approves live calls and the returned audio is checked. Mocked tests cover request format, error redaction, billing/authentication failures and rejection of other models. Voice availability, real latency, RAM and physical playback cannot be established by mocks.
+Mocked tests cover request format, error redaction, billing and authentication failures, and rejection of other models. The operator approved three requests and 107 characters on 2026-12-15. All three returned valid WAVs using `s3-pro-free`. First audio data took 3.269 s, 0.508 s and 0.461 s. Generation took 4.280 s, 1.329 s and 1.011 s. WAV duration was 2.740 s, 2.090 s and 2.090 s. Peak process working set reached 33.63 MiB across the two runs. The first playback attempt exposed an unsupported Windows flag, which was corrected. The resumed run reused the first WAV and synthesized the remaining two samples. All playback calls returned successfully. Physical audibility and voice identity require operator confirmation.
 
 ## Phase 6 — Conversational Santa experience and audio optimization (implementation complete; operator validation pending)
 
