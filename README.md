@@ -2,6 +2,36 @@
 
 ## Phase 9.3 — Standalone Olaf dialogue
 
+Phase 9.3.3 adds structured, content-free validation metadata, including the
+rule, reason code, character and word counts, HTTP status, finish reason and
+fallback status. The earlier greeting's exact rejection reason remains unknown
+because its original response was not retained. The previous affiliation rule
+rejected every mention of “Disney” or “official”, even in harmless contexts.
+It now targets affiliation claims. The 10–30 word target remains a prompt
+preference, and a 160-word hard limit applies to all responses.
+
+The existing checks still reject empty output, unsafe content, personal contact
+information, service-style phrases, markdown, stage directions and emoji.
+These pattern-based checks can produce false positives and cannot guarantee
+child safety or prevent all prompt disclosure. Incomplete streams, non-stop
+finish reasons, tool calls, reasoning markup, malformed streams and cancellation
+are rejected as errors rather than replaced with fallback dialogue.
+
+For an explicitly approved one-request synthetic greeting test, the following
+command enables terminal-only final-content diagnostics. Potential secrets,
+contact details, reasoning and prompt disclosure are withheld. The content is
+not stored by the application. Terminal capture or recording is outside the
+application's control.
+
+```powershell
+uv run --no-sync python scripts/test_groq_llm.py --first-only --show-synthetic-final --approve-live --max-requests 1 --max-input-bytes 1000 --max-output-tokens 512
+```
+
+Do not run the command without separate approval. It sends one synthetic
+request with at most 1,000 input bytes and 512 completion tokens. The input
+byte limit is not a guaranteed cost ceiling. The other seven scenarios remain
+pending until the greeting passes.
+
 The approved single-greeting LLM retest on 2026-12-16 completed successfully
 at the HTTP client level, but the response validator returned its safety
 fallback. The original model text and exact HTTP status were not retained.

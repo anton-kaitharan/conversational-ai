@@ -27,10 +27,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--approve-live", action="store_true")
     parser.add_argument("--first-only", action="store_true", help="Run only the greeting scenario")
+    parser.add_argument("--show-synthetic-final", action="store_true",
+                        help="Display final model content for the fixed synthetic greeting")
     parser.add_argument("--max-requests", type=int)
     parser.add_argument("--max-input-bytes", type=int)
     parser.add_argument("--max-output-tokens", type=int)
     args = parser.parse_args()
+    if args.show_synthetic_final and not args.first_only:
+        parser.error("--show-synthetic-final requires --first-only")
     scenarios = SCENARIOS[:1] if args.first_only else SCENARIOS
     print(f"Scenarios: {len(scenarios)} requests, up to 512 output tokens each.")
     print("Visitor text is sent to Groq. Conversation history stays in memory.")
@@ -62,7 +66,8 @@ def main() -> int:
         config = Config.from_environment()
         if config.max_completion_tokens > 512 or config.reasoning_effort != "low":
             raise GroqLLMError("Configuration exceeds the approved settings")
-        session = Session(config, opener=bounded_open)
+        options = {"synthetic_diagnostic": lambda text: print(f"Synthetic final content: {text}")} if args.show_synthetic_final else {}
+        session = Session(config, opener=bounded_open, **options)
         for index, (category, question) in enumerate(scenarios):
             if index != 4:
                 session.reset()
@@ -73,9 +78,12 @@ def main() -> int:
                   f"output tokens {result.output_tokens}, reasoning tokens {result.reasoning_tokens}, "
                   f"estimated USD {result.estimated_usd}, fallback {result.used_fallback}, "
                   f"peak RAM {peak_working_set_mib()} MiB")
+            print(f"Validation: {result.validation}")
         return 0
     except GroqLLMError as exc:
         print(f"Validation stopped: {exc}. No retry made.", file=sys.stderr)
+        if exc.validation is not None:
+            print(f"Validation: {exc.validation}", file=sys.stderr)
         return 1
     except (OSError, UnicodeError):
         print("Validation stopped after a configuration error. No retry made.", file=sys.stderr)

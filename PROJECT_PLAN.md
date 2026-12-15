@@ -2,6 +2,16 @@
 
 ## Phase 9.3 — Independent Groq dialogue validation
 
+Phase 9.3.3 adds structured response-validation metadata and a developer-only
+terminal display for the fixed synthetic greeting. The original rejected
+greeting was not retained, so its cause remains unknown. An overbroad
+affiliation rule was narrowed, the conversational length preference was
+separated from the 160-word hard limit, and known unsafe-output checks remain.
+Pattern-based safety and disclosure detection are incomplete and require
+continued evaluation. A fresh live test is proposed for one request, up to
+1,000 input bytes and 512 completion tokens. No live request was made during
+this phase, and the remaining scenarios wait for greeting acceptance.
+
 An approved single-greeting LLM retest on 2026-12-16 completed at the HTTP
 client level but returned the local safety fallback. The original generated
 text and exact HTTP status were not retained. First token and first sentence

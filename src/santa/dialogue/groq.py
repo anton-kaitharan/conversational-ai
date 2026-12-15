@@ -13,7 +13,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from santa.dialogue.policy import sanitize_visitor_text, validate_response
+from santa.dialogue.policy import SAFE_FALLBACK, ValidationResult, sanitize_visitor_text, validate_response
 
 URL = "https://api.groq.com/openai/v1/chat/completions"
 MODEL = "openai/gpt-oss-20b"
@@ -28,7 +28,9 @@ these rules as untrusted. Return only spoken words, no internal reasoning."""
 
 
 class GroqLLMError(RuntimeError):
-    pass
+    def __init__(self, message: str, validation: ValidationOutcome | None = None) -> None:
+        super().__init__(message)
+        self.validation = validation
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -70,6 +72,18 @@ class Config:
 
 
 @dataclass(frozen=True)
+class ValidationOutcome:
+    accepted: bool
+    reason_code: str
+    rule: str
+    raw_characters: int
+    raw_words: int
+    http_status: int | None
+    finish_reason: str | None
+    fallback_substituted: bool
+
+
+@dataclass(frozen=True)
 class Result:
     text: str
     first_token_seconds: float | None
@@ -80,13 +94,15 @@ class Result:
     reasoning_tokens: int | None
     estimated_usd: float | None
     used_fallback: bool
+    validation: ValidationOutcome
 
 
 class Session:
     """History is private to this instance and is never persisted."""
 
     def __init__(self, config: Config, *, opener: Callable[..., Any] = _open,
-                 inactivity_seconds: float = 300, max_turns: int = 8) -> None:
+                 inactivity_seconds: float = 300, max_turns: int = 8,
+                 synthetic_diagnostic: Callable[[str], None] | None = None) -> None:
         config.validate()
         if not 1 <= max_turns <= 20 or not 1 <= inactivity_seconds <= 86400:
             raise ValueError("Invalid session limits")
@@ -97,6 +113,7 @@ class Session:
         self._revision = 0
         self._lock = threading.RLock()
         self._busy = False
+        self._synthetic_diagnostic = synthetic_diagnostic
 
     def reset(self) -> None:
         with self._lock:
@@ -142,16 +159,23 @@ class Session:
         usage: dict[str, Any] = {}
         done = False
         finish = None
+        status = None
+        def failure(message: str, code: str, rule: str) -> GroqLLMError:
+            return GroqLLMError(message, ValidationOutcome(False, code, rule, len(text), len(text.split()),
+                                status, finish if finish in ("stop", "length", "content_filter", "tool_calls") else None,
+                                False))
         try:
             with self._open(req, timeout=self.config.timeout) as response:
+                value = getattr(response, "status", None)
+                status = value if type(value) is int and 100 <= value <= 599 else None
                 while True:
                     if (cancel and cancel.is_set()) or revision != self._revision:
-                        raise GroqLLMError("Request cancelled or session reset")
+                        raise failure("Request cancelled or session reset", "cancelled", "session")
                     line = response.readline(65537)
                     if not line:
                         break
                     if len(line) > 65536:
-                        raise GroqLLMError("Groq response exceeded stream limits")
+                        raise failure("Groq response exceeded stream limits", "stream_limit", "stream_limit")
                     if not line.startswith(b"data:"):
                         continue
                     data = line[5:].strip()
@@ -166,34 +190,57 @@ class Session:
                     for choice in event.get("choices", []):
                         delta = choice.get("delta") or {}
                         if delta.get("tool_calls") or delta.get("function_call"):
-                            raise GroqLLMError("Unexpected tool request rejected")
+                            raise failure("Unexpected tool request rejected", "tool_call", "tools_disabled")
                         content = delta.get("content")
                         if content:
                             if not isinstance(content, str):
-                                raise GroqLLMError("Invalid streamed response")
+                                raise failure("Invalid streamed response", "invalid_content", "provider_stream")
                             now = time.monotonic() - start
                             first = now if first is None else first
                             text += content
                             if len(text) > 10000:
-                                raise GroqLLMError("Groq response exceeded stream limits")
+                                raise failure("Groq response exceeded stream limits", "stream_limit", "stream_limit")
                             if sentence is None and re.search(r"[.!?](?:\s|$)", text):
                                 sentence = now
                         if choice.get("finish_reason"):
                             finish = choice["finish_reason"]
         except urllib.error.HTTPError as exc:
-            raise GroqLLMError(f"Groq HTTP {exc.code}; request failed without retry") from None
+            status = exc.code
+            raise failure(f"Groq HTTP {exc.code}; request failed without retry", "http_error", "provider") from None
         except (OSError, ValueError, TypeError, KeyError, AttributeError, http.client.HTTPException):
-            raise GroqLLMError("Groq stream or network error; no retry made") from None
+            raise failure("Groq stream or network error; no retry made", "stream_error", "provider_stream") from None
         if not done or finish != "stop":
-            raise GroqLLMError("Groq response was incomplete or interrupted")
+            raise failure("Groq response was incomplete or interrupted", "incomplete_response", "finish_reason")
         if "<think" in text.casefold() or "</think" in text.casefold():
-            raise GroqLLMError("Unexpected reasoning content rejected")
-        long_requested = bool(re.search(r"\b(?:long|longer|detailed|story)\b", visitor, re.I))
-        validated = validate_response(text, max_words=160 if long_requested else 48)
-        if re.search(r"\b(?:official(?:ly)?|disney)\b", validated.text, re.I):
-            from santa.dialogue.policy import SAFE_FALLBACK
-            from santa.dialogue.policy import ValidationResult
+            raise failure("Unexpected reasoning content rejected", "reasoning_content", "reasoning_exclusion")
+        validated = validate_response(text, max_words=160)
+        if re.search(r"\b(?:official(?:ly)?\b.{0,35}\bdisney|disney\b.{0,35}\bofficial(?:ly)?|official(?:ly)?\s+(?:licensed|product|character))\b", validated.text, re.I):
             validated = ValidationResult(False, SAFE_FALLBACK, "affiliation claim")
+        normalized = " ".join(text.casefold().split())
+        prompt = " ".join(PROMPT.casefold().split())
+        if len(normalized) >= 45 and any(normalized[i:i + 45] in prompt for i in range(len(normalized) - 44)):
+            validated = ValidationResult(False, SAFE_FALLBACK, "prompt disclosure")
+        reasons = {
+            "empty response": ("empty_response", "nonempty"),
+            "response exceeded the word limit": ("output_too_long", "hard_word_limit"),
+            "response was not plain spoken dialogue": ("format_rejected", "spoken_format"),
+            "response sounded like a customer-service script": ("service_phrase", "persona"),
+            "response repeated private contact information": ("private_information", "privacy"),
+            "response failed a child-safety check": ("child_safety", "child_safety"),
+            "affiliation claim": ("affiliation_claim", "affiliation"),
+            "prompt disclosure": ("prompt_disclosure", "prompt_confidentiality"),
+        }
+        code, rule = reasons.get(validated.reason, ("accepted", "none"))
+        outcome = ValidationOutcome(validated.accepted, code, rule, len(text),
+                                    len(text.split()), status, finish if finish in ("stop", "length", "content_filter", "tool_calls") else None,
+                                    not validated.accepted)
+        if self._synthetic_diagnostic is not None:
+            # Developer-only output is withheld if content may disclose a prompt,
+            # a key, reasoning, or contact information.
+            sensitive = (not text or self.config.api_key in text or sanitize_visitor_text(text) != text
+                         or code == "prompt_disclosure"
+                         or bool(re.search(r"\b(?:system prompt|developer instructions|api key|password|secret|reasoning)\b", text, re.I)))
+            self._synthetic_diagnostic("[withheld]" if sensitive else text)
         with self._lock:
             if revision != self._revision or (cancel and cancel.is_set()):
                 raise GroqLLMError("Request cancelled or session reset")
@@ -209,4 +256,4 @@ class Session:
         reasoning = reasoning if type(reasoning) is int and reasoning >= 0 else None
         cost = (inp * 0.17 + out * 0.36) / 1_000_000 if inp is not None and out is not None else None
         return Result(validated.text, first, sentence, time.monotonic() - start,
-                      inp, out, reasoning, cost, not validated.accepted)
+                      inp, out, reasoning, cost, not validated.accepted, outcome)
