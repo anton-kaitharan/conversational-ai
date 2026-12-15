@@ -2,6 +2,12 @@
 
 ## Phase 9.3 — Independent Groq dialogue validation
 
+The approved eight-scenario live test on 2026-12-16 stopped at the first
+request with HTTP 403. One attempt reserved 550 input bytes and 512 completion
+tokens, and peak process RAM was 28.65 MiB. The provider returned no usage or
+answer, so actual tokens, cost, response quality and latency are unknown.
+No retry was made. Live LLM validation remains incomplete.
+
 Phase 9.3 proceeds independently of Phase 9.2 live STT acceptance. The
 standalone Olaf provider uses Groq streaming with bounded in-memory sessions,
 inactivity reset and complete-response validation. Mocked tests do not establish

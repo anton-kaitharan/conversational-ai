@@ -1,13 +1,14 @@
 """Groq dialogue tests use mocked streaming responses."""
 
 import io
+import importlib.util
 import json
 import sys
 import threading
 import unittest
 import urllib.error
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from santa.dialogue.groq import Config, GroqLLMError, Session
@@ -103,6 +104,29 @@ class GroqLLMTests(unittest.TestCase):
         with self.assertRaises(GroqLLMError):
             self.session.respond("Hello")
         self.assertFalse(self.session.history)
+
+    def test_validation_scenarios_preserve_only_memory_pair(self):
+        path = Path(__file__).resolve().parents[1] / "scripts" / "test_groq_llm.py"
+        spec = importlib.util.spec_from_file_location("llm_validation", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        fake = Mock()
+        fake.respond.return_value = Mock(text="Hello!", first_token_seconds=0.1,
+                                         first_sentence_seconds=0.2, total_seconds=0.3,
+                                         input_tokens=10, output_tokens=10, reasoning_tokens=1,
+                                         estimated_usd=0.00001, used_fallback=False)
+        args = ["test_groq_llm.py", "--approve-live", "--max-requests", "8",
+                "--max-input-bytes", "12000", "--max-output-tokens", "4096"]
+        with patch.object(sys, "argv", args), patch.object(module, "load_dotenv"), \
+             patch.object(module.Config, "from_environment", return_value=Config("fake")), \
+             patch.object(module, "Session", return_value=fake), \
+             patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(module.main(), 0)
+        calls = fake.method_calls
+        self.assertEqual(fake.reset.call_count, 7)
+        self.assertEqual(calls[7].args[0], "My favourite colour is blue.")
+        self.assertEqual(calls[8].args[0], "What is my favourite colour?")
+        self.assertEqual(calls[9][0], "reset")
 
 
 if __name__ == "__main__":

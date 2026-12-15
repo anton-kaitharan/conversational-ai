@@ -2,6 +2,13 @@
 
 ## Phase 9.3 — Standalone Olaf dialogue
 
+The approved live validation on 2026-12-16 stopped on the first greeting
+request with HTTP 403. One request reserved 550 input bytes and 512 maximum
+completion tokens. Peak process RAM was 28.65 MiB. No response or provider
+usage was returned, so actual tokens and cost are unknown. No retry was made.
+The remaining seven scenarios, response quality, memory, isolation and latency
+are unverified. Further live requests need a separate allowance.
+
 The Groq LLM provider is independent of the unfinished Groq STT validation.
 The earlier Phase 9.2 HTTP 403 cause remains unknown, although the subsequent
 prerecorded validation succeeded. Successful live validation of both providers
