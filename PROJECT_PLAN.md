@@ -2,6 +2,13 @@
 
 ## Phase 9.2 — Groq speech recognition validation
 
+An approved prerecorded run on 2026-12-15 stopped at the first request with
+HTTP 403 and no transcript. The attempted audio was 2.740 seconds. The
+validator reserved 10 estimated billable seconds ($0.0001111), while actual
+billing is unknown. Peak process RAM was 29.07 MiB. Resolve Groq project or
+model permissions and rerun with explicit approval. Live microphone testing
+remains pending, and the Phase 9.3 prerequisite has not been satisfied.
+
 Implement a standalone Groq transcription client and operator-triggered
 validator using `whisper-large-v3-turbo`. Normalize PCM WAVs in memory, reuse
 the existing microphone capture and calibration calculations, and require

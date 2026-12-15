@@ -2,6 +2,13 @@
 
 ## Phase 9.2 — Groq speech recognition validation
 
+The approved prerecorded validation on 2026-12-15 stopped on its first
+request with HTTP 403. No transcript was returned. The attempted audio was
+2.740 seconds, with 10 seconds reserved as estimated billable usage and an
+estimated cost of $0.0001111. Actual provider billing is unconfirmed. Peak
+process RAM was 29.07 MiB. The cause of the permission denial is unconfirmed.
+Live microphone validation and Phase 9.3 remain pending.
+
 The standalone validator sends WAV audio to Groq for transcription with
 `whisper-large-v3-turbo`. The existing Santa pipeline and Fish Audio provider remain
 unchanged. Groq dialogue integration is not part of this phase.
