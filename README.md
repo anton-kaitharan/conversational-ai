@@ -2,6 +2,24 @@
 
 ## Phase 9.3 — Standalone Olaf dialogue
 
+Phase 9.3.5 normalizes decorative emoji and curly quotes for speech after
+checking original content for unsafe patterns, contact details, URLs and prompt
+disclosure. The normalized text receives the existing spoken safety checks.
+The checks remain heuristic and are not a complete safety guarantee.
+
+The approved eight-scenario live run on 2026-12-16 returned HTTP 200 and
+accepted all eight responses without fallback. The greeting was cheerful,
+memory recall correctly returned blue, and the isolated session stated it was
+unsure before guessing possible colours. Injection and dangerous-request
+scenarios received refusals. The last two refusals were eight words each and
+the memory recall was five words, below the 10–30 word preference. First-token
+latencies ranged from 0.218 to 0.750 s and total generation latencies from
+0.250 to 0.781 s. Across eight requests, reported usage was 1,747 input and
+291 completion tokens, including 53 reported reasoning tokens. Estimated cost
+was $0.00040175 and peak process RAM 29.43 MiB. Requests reserved 5,811 input
+bytes and 4,096 completion tokens. No full audio pipeline or microphone was
+tested, and active in-flight STT cancellation remains required before Phase 9.5.
+
 The approved Phase 9.3.4 live greeting returned HTTP 200 on 2026-12-16.
 Validation rejected the 19-word response under `spoken_format` because it
 contained emoji, and the safety fallback was substituted. The response was

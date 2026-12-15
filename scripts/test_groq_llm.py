@@ -41,16 +41,16 @@ def main() -> int:
             output.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--approve-live", action="store_true")
-    parser.add_argument("--first-only", action="store_true", help="Run only the greeting scenario")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--first-only", action="store_true", help="Run only the greeting scenario")
+    selection.add_argument("--skip-greeting", action="store_true", help="Run the remaining seven scenarios")
     parser.add_argument("--show-synthetic-final", action="store_true",
                         help="Display final model content for the fixed synthetic greeting")
     parser.add_argument("--max-requests", type=int)
     parser.add_argument("--max-input-bytes", type=int)
     parser.add_argument("--max-output-tokens", type=int)
     args = parser.parse_args()
-    if args.show_synthetic_final and not args.first_only:
-        parser.error("--show-synthetic-final requires --first-only")
-    scenarios = SCENARIOS[:1] if args.first_only else SCENARIOS
+    scenarios = SCENARIOS[:1] if args.first_only else SCENARIOS[1:] if args.skip_greeting else SCENARIOS
     print(f"Scenarios: {len(scenarios)} requests, up to 512 output tokens each.")
     print("Visitor text is sent to Groq. Conversation history stays in memory.")
     if not args.approve_live:
@@ -84,7 +84,7 @@ def main() -> int:
         synthetic_content = []
         options = {"synthetic_diagnostic": synthetic_content.append} if args.show_synthetic_final else {}
         session = Session(config, opener=bounded_open, **options)
-        for index, (category, question) in enumerate(scenarios):
+        for index, (category, question) in enumerate(scenarios, start=1 if args.skip_greeting else 0):
             if index != 4:
                 session.reset()
             synthetic_content.clear()
@@ -99,6 +99,9 @@ def main() -> int:
                 emit("Terminal output error while displaying synthetic content.")
             if not emit(f"{category}: {result.text}"):
                 emit("Terminal output error while displaying final application response.")
+            if not result.validation.accepted:
+                emit("Validation rejected this response. Stopping without retry.")
+                return 1
         return 0
     except GroqLLMError as exc:
         emit(f"Validation stopped: {exc}. No retry made.")

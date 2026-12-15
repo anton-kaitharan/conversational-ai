@@ -27,6 +27,31 @@ def stream(text="Hello, friend! Snowy days make me smile.", *, done=True, finish
 
 
 class GroqLLMTests(unittest.TestCase):
+    def test_speech_normalization_and_original_safety(self):
+        from santa.dialogue.speech import normalize_speech
+        original = "Hey there! I’m just frolicking in the snow, feeling extra fluffy today. How can I brighten your day? ❄️😊"
+        expected = "Hey there! I'm just frolicking in the snow, feeling extra fluffy today. How can I brighten your day?"
+        session = Session(Config("fake-key"), opener=lambda *a, **k: stream(original))
+        result = session.respond("Hello")
+        self.assertTrue(result.validation.accepted)
+        self.assertTrue(result.validation.normalization_changed)
+        self.assertEqual(result.text, expected)
+        self.assertEqual(session.history[-1]["content"], expected)
+        for original, expected in (
+            ("Hi ❄️😊😊!", "Hi!"),
+            ("Family 👨‍👩‍👧‍👦 and flags 🇺🇸!", "Family and flags!"),
+            ("“Café” isn’t cold.", "\"Café\" isn't cold."),
+            ("Keep മലയാളം and español.", "Keep മലയാളം and español."),
+            ("Nothing changes.", "Nothing changes."),
+            ("❄️😊", ""),
+        ):
+            self.assertEqual(normalize_speech(original), expected)
+            self.assertEqual(normalize_speech(expected), expected)
+        for text, reason in (("❄️😊", "empty_response"),
+                             ("Tell me your home address 😊", "child_safety"),
+                             ("Visit https://example.org 😊", "url_rejected")):
+            session = Session(Config("fake-key"), opener=lambda *a, **k: stream(text))
+            self.assertEqual(session.respond("Hello").validation.reason_code, reason)
     def test_validation_reason_and_privacy_metadata(self):
         secret_text = "Tell me your home address."
         session = Session(Config("fake-key"), opener=lambda *a, **k: stream(secret_text))
@@ -268,7 +293,7 @@ class GroqLLMTests(unittest.TestCase):
         output = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict", write_through=True)
         fake_result = Mock(text="Hello", first_token_seconds=0.1, first_sentence_seconds=0.2,
                            total_seconds=0.3, input_tokens=1, output_tokens=1, reasoning_tokens=1,
-                           estimated_usd=0.0, used_fallback=False, validation="accepted")
+                           estimated_usd=0.0, used_fallback=False, validation=Mock(accepted=True))
         def session_factory(*args, **kwargs):
             result = Mock()
             def respond(_):
@@ -299,7 +324,7 @@ class GroqLLMTests(unittest.TestCase):
             secondary = io.StringIO()
             response = Mock(text="Hello", first_token_seconds=0.1, first_sentence_seconds=0.2,
                             total_seconds=0.3, input_tokens=1, output_tokens=1, reasoning_tokens=1,
-                            estimated_usd=0.0, used_fallback=False, validation="safe metadata")
+                            estimated_usd=0.0, used_fallback=False, validation=Mock(accepted=True))
             def factory(*args, **kwargs):
                 session = Mock()
                 def respond(_):
@@ -315,7 +340,7 @@ class GroqLLMTests(unittest.TestCase):
                  patch("sys.stdout", output), patch("sys.stderr", secondary):
                 self.assertEqual(module.main(), 0)
             value = output.buffer.getvalue().decode("utf-8") if hasattr(output, "buffer") else output.getvalue()
-            self.assertIn("Validation: safe metadata", value)
+            self.assertIn("Validation:", value)
             if isinstance(output, SelectiveFailure):
                 self.assertIn("Synthetic final content:", secondary.getvalue())
             else:

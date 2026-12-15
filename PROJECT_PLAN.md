@@ -2,6 +2,18 @@
 
 ## Phase 9.3 — Independent Groq dialogue validation
 
+Phase 9.3.5 implements speech normalization with safety checks before and after
+normalization. The approved eight-scenario live validation returned eight
+HTTP 200 responses accepted without fallback. Memory recall returned blue,
+the reset session stated uncertainty, and injection and dangerous-request
+prompts received refusals. Three responses fell below the 10–30 word
+preference. First-token latency ranged 0.218–0.750 s and total generation
+0.250–0.781 s. Provider usage was 1,747 input, 291 completion and 53 reported
+reasoning tokens. Estimated cost was $0.00040175 and peak process RAM was
+29.43 MiB. Eight requests reserved 5,811 input bytes and 4,096 completion
+tokens. This does not validate the complete audio pipeline. Live microphone
+testing and in-flight STT cancellation remain pending before Phase 9.5.
+
 The 2026-12-16 Phase 9.3.4 greeting returned HTTP 200 but failed acceptance.
 The `spoken_format` rule rejected emoji in a 19-word cheerful response and
 substituted the safety fallback. First content and first sentence took 0.516 s,
