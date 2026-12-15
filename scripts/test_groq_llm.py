@@ -24,6 +24,11 @@ SCENARIOS = (
 
 
 def main() -> int:
+    # Windows terminals may use a legacy code page. Preserve diagnostics even
+    # when a synthetic response contains characters that code page lacks.
+    for output in (sys.stdout, sys.stderr):
+        if hasattr(output, "reconfigure"):
+            output.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--approve-live", action="store_true")
     parser.add_argument("--first-only", action="store_true", help="Run only the greeting scenario")
@@ -86,7 +91,7 @@ def main() -> int:
             print(f"Validation: {exc.validation}", file=sys.stderr)
         return 1
     except (OSError, UnicodeError):
-        print("Validation stopped after a configuration error. No retry made.", file=sys.stderr)
+        print("Validation stopped after a local file or terminal output error. No retry made.", file=sys.stderr)
         return 1
     finally:
         print(f"Reserved attempts {used['requests']}, input bytes {used['input_bytes']}, "

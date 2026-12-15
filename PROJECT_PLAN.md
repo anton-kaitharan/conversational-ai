@@ -2,6 +2,15 @@
 
 ## Phase 9.3 — Independent Groq dialogue validation
 
+The approved diagnostic greeting on 2026-12-16 ended with a generic local
+configuration-error message after one request was reserved (550 input bytes,
+512 completion tokens). HTTP status, provider usage and response were not
+captured. Peak RAM was 28.84 MiB and actual cost is unknown. The cp1252
+terminal can raise a Unicode output error for synthetic responses, which was
+reproduced offline, but the observed failure's exact cause is unconfirmed.
+The validator now escapes unsupported output characters. Greeting acceptance
+and the remaining seven scenarios remain pending separate live authorization.
+
 Phase 9.3.3 adds structured response-validation metadata and a developer-only
 terminal display for the fixed synthetic greeting. The original rejected
 greeting was not retained, so its cause remains unknown. An overbroad

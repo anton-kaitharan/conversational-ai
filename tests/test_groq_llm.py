@@ -260,6 +260,30 @@ class GroqLLMTests(unittest.TestCase):
             self.assertEqual(module.main(), 0)
         fake.respond.assert_called_once_with("Hello Olaf, how are you?")
 
+    def test_legacy_terminal_does_not_fail_on_synthetic_unicode(self):
+        path = Path(__file__).resolve().parents[1] / "scripts" / "test_groq_llm.py"
+        spec = importlib.util.spec_from_file_location("llm_validation_encoding", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        output = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict", write_through=True)
+        fake_result = Mock(text="Hello", first_token_seconds=0.1, first_sentence_seconds=0.2,
+                           total_seconds=0.3, input_tokens=1, output_tokens=1, reasoning_tokens=1,
+                           estimated_usd=0.0, used_fallback=False, validation="accepted")
+        def session_factory(*args, **kwargs):
+            result = Mock()
+            def respond(_):
+                kwargs["synthetic_diagnostic"]("Hello, snowman! ☃")
+                return fake_result
+            result.respond.side_effect = respond
+            return result
+        args = ["test_groq_llm.py", "--first-only", "--show-synthetic-final", "--approve-live",
+                "--max-requests", "1", "--max-input-bytes", "1000", "--max-output-tokens", "512"]
+        with patch.object(sys, "argv", args), patch.object(module, "load_dotenv"), \
+             patch.object(module.Config, "from_environment", return_value=Config("fake")), \
+             patch.object(module, "Session", side_effect=session_factory), patch("sys.stdout", output):
+            self.assertEqual(module.main(), 0)
+        self.assertIn(b"\\u2603", output.buffer.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

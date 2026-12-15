@@ -2,6 +2,18 @@
 
 ## Phase 9.3 — Standalone Olaf dialogue
 
+The approved diagnostic greeting on 2026-12-16 stopped after reserving one
+request, 550 input bytes and 512 completion tokens, with a misleading local
+configuration-error message. Peak process RAM was 28.84 MiB. HTTP status,
+provider usage, response and validation outcome were not captured, so greeting
+acceptance remains unverified and actual cost is unknown. No retry was made.
+The execution terminal used cp1252, and an offline test reproduced a possible
+Unicode output failure when synthetic content contains unsupported characters.
+The original failure's cause cannot be established from the captured output.
+The validator now escapes unrepresentable terminal characters and reports local
+file or terminal errors more accurately. A new live request needs separate
+approval. The STT cancellation and microphone validation requirements remain.
+
 Phase 9.3.3 adds structured, content-free validation metadata, including the
 rule, reason code, character and word counts, HTTP status, finish reason and
 fallback status. The earlier greeting's exact rejection reason remains unknown
