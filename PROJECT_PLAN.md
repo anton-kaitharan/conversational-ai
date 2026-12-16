@@ -1,5 +1,15 @@
 # Project plan
 
+## Phase 9.5.6.1 — Speech detection reliability
+
+Investigating a likely noise-floor cold-start problem; the existing estimator
+can mistake already-loud ambient noise for speech before it learns the room.
+Added a local guided, staged diagnostic; operator measurements and repeated
+physical acceptance are pending. No automatic threshold changes were made.
+WebRTC VAD is a small potential dependency with Windows and ARM64 wheels, but
+its actual overhead and accuracy are unmeasured and installation requires
+separate approval. No cloud requests or new packages were used.
+
 ## Phase 9.5.6 — Automatic streaming conversation acceptance
 
 Follow-up: operator selected Realtek MME input 2 and output 4. Local calibration

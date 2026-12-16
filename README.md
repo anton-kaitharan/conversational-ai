@@ -1,5 +1,39 @@
 # Conversational Santa
 
+## Phase 9.5.6.1 — Guided speech detection investigation
+
+The fixed-minimum detector already adapts a noise estimate while inactive,
+using separate start/end ratios and consecutive start frames. It initializes
+the estimate below the fixed minimum and excludes frames near the start
+threshold from upward adaptation. Noise above that initial threshold can
+therefore start capture before a representative noise floor is learned; once
+active, the estimate is frozen. The previously measured Realtek noise RMS was
+0.005605 versus a baseline minimum of 0.0036. This is a plausible mechanism,
+not proof of the source of every false capture. Do not change production
+thresholds based on this single measurement.
+
+Run the local guided diagnostic below in a visible PowerShell window. Confirm
+current device identities first. It prompts before each stage, counts down,
+prints frame RMS percentiles, level/clipping, dropped blocks, state transitions
+and endpoint reasons. It neither uploads nor saves microphone audio. Repeat
+the stages under consistent room conditions; the tool exercises the existing
+baseline detector and does not claim to classify speech or verify transcripts.
+
+```powershell
+uv run --no-sync python scripts/guided_endpointing.py --input-device 2 --output-device 4
+```
+
+WebRTC VAD is a plausible optional experiment, not yet installed or tested.
+The `webrtcvad-wheels` 2.0.14.post1 package supports Python 3.11 and provides
+Windows x64 (20.7 kB) and Linux ARM64 glibc (86.7 kB) wheels; the package is
+MIT licensed and includes WebRTC license notices. It accepts mono PCM16 at
+8/16/32/48 kHz in 10/20/30 ms frames, fitting the existing 16 kHz, 20 ms
+interface after explicit conversion. Installed size, hardware CPU/RAM use,
+false activation rate and device behavior are unmeasured. Verify the target Pi
+OS ABI before installing, and request separate approval for any dependency.
+Sources: https://pypi.org/project/webrtcvad-wheels/2.0.14.post1/ and
+https://github.com/daanzu/py-webrtcvad-wheels .
+
 ## Phase 9.5.6 — Automatic streaming preflight
 
 Follow-up local checks: the operator chose Realtek after Airdopes 121v2
