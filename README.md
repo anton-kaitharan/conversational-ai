@@ -1,5 +1,14 @@
 # Conversational Santa
 
+## Phase 9.5.7 — Capture reliability
+
+The standalone automatic capture path now discards incomplete audio when the
+microphone dropped-frame counter changes, including a final check before provider
+submission. Manual capture continues to reject dropped frames. The endpoint has
+an experimental consecutive-positive continuation option; its default of one
+preserves existing behavior and it is not selected by the runner. These changes
+are not physical automatic-conversation acceptance.
+
 ## Phase 9.5.6.4 — Speech detection audit
 
 The detector resets the entire quiet counter on a single classified-positive

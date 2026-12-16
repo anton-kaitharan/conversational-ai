@@ -22,6 +22,7 @@ class EndpointConfig:
     end_ratio: float = 1.8
     start_frames: int = 3
     noise_alpha: float = 0.03
+    continuation_confirm_frames: int = 1
 
     def __post_init__(self) -> None:
         values = (self.min_rms, self.start_ratio, self.end_ratio, self.noise_alpha)
@@ -31,7 +32,8 @@ class EndpointConfig:
                 or self.pre_roll_ms > self.max_utterance_ms
                 or not 20 <= self.trailing_ms <= 5000 or not 0.00001 <= self.min_rms <= 0.5
                 or not 1 < self.end_ratio < self.start_ratio <= 100
-                or not 1 <= self.start_frames <= 25 or not 0 < self.noise_alpha <= 1):
+                or not 1 <= self.start_frames <= 25 or not 1 <= self.continuation_confirm_frames <= 10
+                or not 0 < self.noise_alpha <= 1):
             raise ValueError("Invalid endpoint configuration")
         if any(value % self.frame_ms for value in (self.pre_roll_ms, self.trailing_ms, self.max_utterance_ms)):
             raise ValueError("Buffer durations must be multiples of the frame duration")
@@ -68,6 +70,7 @@ class EnergyEndpoint:
         self.active = False
         self.frames: list[array] = []
         self.candidate = self.speech_frames = self.quiet_frames = 0
+        self.continuation_candidate = 0
 
     def classify(self, frame: array, rms: float, threshold: float) -> bool:
         return rms >= threshold
@@ -97,9 +100,13 @@ class EnergyEndpoint:
                 self.pre.clear()
             return None
         self.frames.append(frame)
+        self.continuation_candidate = self.continuation_candidate + 1 if classified else 0
         if classified:
             self.speech_frames += 1
-            self.quiet_frames = 0
+            if self.continuation_candidate >= self.config.continuation_confirm_frames:
+                self.quiet_frames = 0
+            elif self.quiet_frames:
+                self.quiet_frames += 1
         else:
             self.quiet_frames += 1
         limit = len(self.frames) >= self.max_frames

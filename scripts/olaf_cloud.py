@@ -188,6 +188,7 @@ def main() -> int:
             manual_raw = array.array("f")
             manual_recording = False
             manual_start_dropped = 0
+            automatic_dropped = mic.dropped_frames
             turn = None
             failures = []
             def process(utterance, generation, cancel):
@@ -308,12 +309,24 @@ def main() -> int:
                         continue
                     if args.manual:
                         continue
+                    if mic.dropped_frames != automatic_dropped:
+                        automatic_dropped = mic.dropped_frames
+                        life.reject_input_gap()
+                        pending = array.array("f")
+                        print("Dropped microphone frames; incomplete utterance discarded.", flush=True)
+                        continue
                     pending.extend(block)
                     while len(pending) >= life.endpoint.frame_samples:
                         frame = pending[:life.endpoint.frame_samples]
                         del pending[:life.endpoint.frame_samples]
                         utterance = life.feed(frame)
                         if utterance is not None:
+                            if mic.dropped_frames != automatic_dropped:
+                                automatic_dropped = mic.dropped_frames
+                                token = life.reset()
+                                pending = array.array("f")
+                                print("Dropped microphone frames; incomplete utterance discarded.", flush=True)
+                                break
                             since_playback = (time.monotonic() - life.last_playback_complete
                                               if life.last_playback_complete is not None else None)
                             print(f"Audio diagnostics: frames={len(utterance.samples)//320}, "

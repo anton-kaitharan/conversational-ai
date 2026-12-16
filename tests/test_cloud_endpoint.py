@@ -115,6 +115,27 @@ class EndpointTests(unittest.TestCase):
             self.assertFalse(session.current(token))
             self.assertEqual(len(session.endpoint.frames), 0)
 
+    def test_input_gap_discards_active_utterance_without_invalidating_session(self):
+        session = CloudAudioSession()
+        token = session.start()
+        for _ in range(10):
+            session.feed([.08] * self.n)
+        self.assertEqual(session.state, State.CAPTURING)
+        self.assertTrue(session.reject_input_gap())
+        self.assertEqual(session.state, State.LISTENING)
+        self.assertFalse(session.endpoint.active)
+        self.assertTrue(session.current(token))
+
+    def test_optional_confirmation_does_not_reset_quiet_on_one_positive(self):
+        from santa.audio.endpoint import EndpointConfig, EnergyEndpoint
+        endpoint = EnergyEndpoint(EndpointConfig(continuation_confirm_frames=2))
+        for _ in range(10): endpoint.feed([.08] * self.n)
+        for _ in range(10): endpoint.feed([0] * self.n)
+        endpoint.feed([.08] * self.n)
+        self.assertGreater(endpoint.quiet_frames, 0)
+        endpoint.feed([.08] * self.n)
+        self.assertEqual(endpoint.quiet_frames, 0)
+
     def test_playback_completion_enters_cooldown(self):
         session = CloudAudioSession()
         token = session.start()

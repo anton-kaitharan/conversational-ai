@@ -99,6 +99,16 @@ class CloudAudioSession:
             self.endpoint.reset()
             self.state = State.CAPTURING
 
+    def reject_input_gap(self) -> bool:
+        """Discard an incomplete automatic utterance after a microphone gap."""
+        with self._lock:
+            if self.state not in (State.LISTENING, State.CAPTURING):
+                return False
+            self.endpoint.reset()
+            self._discard()
+            self.state = State.LISTENING
+            return True
+
     def finish_manual(self, samples: array, *, raw_samples: array | None = None,
                       dropped_frames: int = 0, capture_end: float | None = None) -> Utterance | None:
         with self._lock:

@@ -1,5 +1,12 @@
 # Project plan
 
+## Phase 9.5.7 — Capture reliability
+
+The standalone automatic runner discards utterances affected by observed input
+gaps before submission. Optional continuation confirmation remains disabled by
+default. Physical automatic acceptance is still pending; manual mode remains
+the initial release interaction.
+
 ## Phase 9.5.6.4 — Speech detection root-cause audit
 
 Confirmed single positive frames reset the entire endpoint quiet timer and
