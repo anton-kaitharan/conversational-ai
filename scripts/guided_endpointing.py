@@ -40,7 +40,7 @@ def main() -> int:
         generation = session.start()
         for index, (label, seconds) in enumerate(stages):
             input(f'\nStage {index+1}: {label}. Press Enter when ready: ')
-            for count in (3, 2, 1):
+            for count in (5, 4, 3, 2, 1):
                 print(f'{count}...', flush=True)
                 time.sleep(1)
             mic.discard_pending()
@@ -97,6 +97,10 @@ def main() -> int:
                 if worker.is_alive() or errors:
                     raise RuntimeError('Cached speaker playback failed or did not stop')
             rms_all = math.sqrt(sum(x*x for x in levels) / len(levels)) if levels else 0
+            noise = session.endpoint.noise_rms
+            config = session.endpoint.config
+            print(f'Detector: estimated noise={noise:.6f}, start={max(config.min_rms, noise * config.start_ratio):.6f}, '
+                  f'continuation={max(config.min_rms / 2, noise * config.end_ratio):.6f}', flush=True)
             print(f'Stage result: frame RMS p50={percentile(levels,.5):.6f}, p90={percentile(levels,.9):.6f}, '
                   f'p95={percentile(levels,.95):.6f}, overall={rms_all:.6f}, peak={peak:.6f}, '
                   f'clipping={100*clipped/max(samples,1):.3f}%, dropped={mic.dropped_blocks-start_dropped}, '
