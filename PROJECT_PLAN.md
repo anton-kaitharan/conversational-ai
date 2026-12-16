@@ -5,10 +5,13 @@
 Added a no-network, no-recording operator-guided comparison of five trailing
 durations on identical in-memory audio frames, with three trials per phrase.
 Synthetic checks establish that the comparison detects an 800 ms synthetic
-pause differently at 600 and 1000 ms. Physical multi-trial results, cached
-playback/quiet rearming revalidation, endpoint selection and measured acoustic
-endpoint latency remain pending. Production defaults remain unchanged; no live
-API requests are authorized by this work.
+pause differently at 600 and 1000 ms. In 12 physical speech trials, counts
+with one start and one finished segment were 6, 6, 7, 8 and 8 for 600, 800,
+1000, 1200 and 1500 ms. Three or four trials per setting remained active at
+the observation boundary; these are not verified misses. Non-speech noise
+activated every setting. None meets acceptance. Cached playback/quiet rearming
+revalidation and measured acoustic endpoint latency remain pending. Production
+defaults remain unchanged; no live API requests are authorized by this work.
 
 ## Phase 9.5.6.1 — Speech detection reliability
 

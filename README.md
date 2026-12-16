@@ -2,6 +2,28 @@
 
 ## Phase 9.5.6.2 — Trailing-silence comparison
 
+The operator supplied 12 speech trials and confirmed finishing each sentence
+once before remaining silent in trials ending active. Counts below describe
+detector output, not verified word completeness. Columns overlap.
+
+| Trailing silence | One start and one finished segment | Multiple starts | Active at window end |
+| --- | ---: | ---: | ---: |
+| 600 ms | 6/12 | 6/12 | 3/12 |
+| 800 ms | 6/12 | 6/12 | 4/12 |
+| 1000 ms | 7/12 | 4/12 | 4/12 |
+| 1200 ms | 8/12 | 3/12 | 4/12 |
+| 1500 ms | 8/12 | 1/12 | 4/12 |
+
+Both silence stages had no starts. A non-speech noise activated every setting;
+600 and 800 ms finalized one segment each, and longer settings were still
+active when observation ended. No clipping or dropped blocks were reported.
+Peak process memory was 39.26 MiB and per-stage CPU time for all five offline
+detectors was 0.188–0.297 s for speech stages, not live end-to-end overhead.
+The nominal latency increase versus 600 ms is 0–900 ms, but actual acoustic
+speech-end delay was not measured. Playback was not tested in this comparison.
+No setting meets acceptance. Investigate continuation classification and
+observe captures for longer before proposing a production change.
+
 The local guided comparison feeds the same in-memory microphone frames to five
 independent detectors with 600, 800, 1000, 1200 and 1500 ms trailing silence;
 other settings are held constant. It prints capture starts, completed segment
@@ -16,8 +38,8 @@ completeness. Each stage uses a new detector to make comparisons independent.
 uv run --no-sync python scripts/compare_endpointing.py --input-device 2 --repeats 3
 ```
 
-Synthetic comparisons passed; the operator-guided physical comparison and
-cached-playback suppression repeat are pending. No trailing duration has been
+Synthetic and physical comparisons were performed; the cached-playback
+suppression repeat remains pending. No trailing duration has been
 selected or changed in production. Live automatic streaming remains blocked
 until physical acceptance and a separately approved request allowance.
 
