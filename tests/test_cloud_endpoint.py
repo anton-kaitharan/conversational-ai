@@ -123,6 +123,17 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(session.state, State.COOLDOWN)
         self.assertIsNone(session.feed([0.5] * self.n))
 
+    def test_playback_completion_after_utterance_reset_uses_new_generation(self):
+        session = CloudAudioSession()
+        old = session.start()
+        session.state = State.TRANSCRIBING
+        current = session.reset()
+        session.state = State.SPEAKING
+        self.assertFalse(session.playback_complete(old))
+        self.assertEqual(session.state, State.SPEAKING)
+        self.assertTrue(session.playback_complete(current))
+        self.assertEqual(session.state, State.COOLDOWN)
+
     def test_quiet_rearm_rejects_loud_frames_and_reset_waits_for_playback(self):
         now = [0.0]
         session = CloudAudioSession(clock=lambda: now[0], quiet_seconds=0.8, rearm_quiet_seconds=0.3)

@@ -53,6 +53,8 @@ def main() -> int:
             played = threading.Event()
             errors: list[str] = []
             if index == 5:
+                if session.state != State.LISTENING:
+                    generation = session.reset()
                 session.state = State.SPEAKING
                 def play() -> None:
                     try:
@@ -67,7 +69,9 @@ def main() -> int:
             marked_complete = False
             while time.monotonic() < deadline:
                 if index == 5 and played.is_set() and not marked_complete:
-                    session.playback_complete(generation)
+                    if not session.playback_complete(generation):
+                        raise RuntimeError('Playback completion rejected for stale session')
+                    print('  state SPEAKING -> COOLDOWN', flush=True)
                     marked_complete = True
                 try:
                     block, _, _ = mic.read_with_diagnostics(timeout=0.3)
@@ -91,11 +95,15 @@ def main() -> int:
                         finalized += 1
                         reasons.append(result.reason)
                         print(f'  finalized: {result.reason}, speech {result.speech_ms} ms, audio {result.duration_ms} ms', flush=True)
-                        session.reset()
+                        generation = session.reset()
             if index == 5:
                 worker.join(timeout=3)
                 if worker.is_alive() or errors:
                     raise RuntimeError('Cached speaker playback failed or did not stop')
+                if not marked_complete:
+                    if not session.playback_complete(generation):
+                        raise RuntimeError('Playback completion rejected for stale session')
+                    print('  state SPEAKING -> COOLDOWN', flush=True)
             rms_all = math.sqrt(sum(x*x for x in levels) / len(levels)) if levels else 0
             noise = session.endpoint.noise_rms
             config = session.endpoint.config
