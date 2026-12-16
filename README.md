@@ -2,6 +2,29 @@
 
 ## Phase 9.5.6.3 — Experimental WebRTC classification
 
+The operator's local two-repeat comparison produced five usable speech trials
+after excluding one long-speech stage that dropped 16 input blocks. Exactly one
+start, one finalized segment and no active capture occurred in 2/5 trials for
+energy, 0/5 for WebRTC modes 0, 1 and 2, and 1/5 for mode 3. These counts do
+not verify word completeness. Modes 0–2 remained active at the end of all five
+usable speech trials; energy and mode 3 did not. The first silence stage had
+background sound (operator confirmed) and activated every backend. In the final
+quiet stage energy and mode 3 showed no starts; mode 2 started twice without a
+finalized utterance, while modes 0–1 remained active. Brief and sustained noise
+triggered all backends. No input clipping was reported; one stage dropped blocks.
+
+Quiet timers were repeatedly reset by frames classified as speech, consistent
+with intermittent sound delaying finalization; the existing aggregate trace does
+not prove which sounds caused each reset. Noise-floor updates while active were
+zero, as designed. A WebRTC instance is recreated on each endpoint reset; its
+possible contribution to false starts is unverified. Mode 3 and energy merit
+further controlled investigation, not production selection. Captures still
+active at window end are unresolved. The physical comparison did not test
+playback suppression or rearming. Peak process memory was 40.13 MiB; comparing
+all five backends offline used 0.359–2.531 s CPU per 8–20 s stage, not live
+single-backend overhead. Configured 1200 ms quiet time is not measured acoustic
+speech-end latency. No local acceptance or live API approval is established.
+
 The optional `vad` extra pins `webrtcvad-wheels==2.0.14.post1`; it was installed
 with explicit approval. The Windows CPython 3.11 wheel was 20,658 bytes; its
 installed distribution files totaled 43,496 bytes. The package reports MIT
@@ -27,7 +50,8 @@ not independently measured acoustic speech-end latency.
 uv run --no-sync python scripts/compare_classifiers.py --input-device 2 --repeats 2
 ```
 
-Physical comparison, cached speaker playback and rearming checks are pending.
+Physical comparison was performed; cached speaker playback and rearming checks
+for the WebRTC backend are pending.
 No backend is selected for production and no live API allowance is requested
 until physical acceptance passes.
 

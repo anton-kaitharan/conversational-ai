@@ -5,9 +5,12 @@
 Installed the explicitly approved optional `webrtcvad-wheels==2.0.14.post1`
 and added a WebRTC-only classifier sharing the existing endpoint lifecycle.
 The existing energy classifier and production defaults remain unchanged.
-A local guided comparison uses the same frames for energy and modes 0–3.
-Physical tests, playback/rearming checks, measured comparison and backend
-selection are pending. No cloud requests were made. See README for command,
+A local guided comparison used the same frames for energy and modes 0–3. Of
+five usable speech trials, energy and mode 3 produced one clean finished segment
+in two and one trials respectively; modes 0–2 stayed active in all five.
+One additional long-speech trial dropped 16 blocks and was excluded. Background
+noise activated every backend. Playback/rearming checks and backend selection
+remain pending. No cloud requests were made. See README for command,
 package sizes, tracing and measurement limits.
 
 ## Phase 9.5.6.2 — Trailing silence optimization
