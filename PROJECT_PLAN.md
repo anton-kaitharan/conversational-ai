@@ -1,5 +1,15 @@
 # Project plan
 
+## Phase 9.5.6.3 — Experimental WebRTC speech classification
+
+Installed the explicitly approved optional `webrtcvad-wheels==2.0.14.post1`
+and added a WebRTC-only classifier sharing the existing endpoint lifecycle.
+The existing energy classifier and production defaults remain unchanged.
+A local guided comparison uses the same frames for energy and modes 0–3.
+Physical tests, playback/rearming checks, measured comparison and backend
+selection are pending. No cloud requests were made. See README for command,
+package sizes, tracing and measurement limits.
+
 ## Phase 9.5.6.2 — Trailing silence optimization
 
 Added a no-network, no-recording operator-guided comparison of five trailing

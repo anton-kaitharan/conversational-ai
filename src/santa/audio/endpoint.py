@@ -69,6 +69,9 @@ class EnergyEndpoint:
         self.frames: list[array] = []
         self.candidate = self.speech_frames = self.quiet_frames = 0
 
+    def classify(self, frame: array, rms: float, threshold: float) -> bool:
+        return rms >= threshold
+
     def feed(self, values: Iterable[float]) -> Utterance | None:
         frame = array("f", values)
         if len(frame) != self.frame_samples or any(not math.isfinite(x) for x in frame):
@@ -76,9 +79,11 @@ class EnergyEndpoint:
         rms = math.sqrt(sum(x * x for x in frame) / len(frame))
         start = max(self.config.min_rms, self.noise_rms * self.config.start_ratio)
         end = max(self.config.min_rms / 2, self.noise_rms * self.config.end_ratio)
+        classified = self.classify(frame, rms, end if self.active else start)
+        self.last_diagnostic = (rms, self.noise_rms, start, end, classified, self.active, self.quiet_frames)
         if not self.active:
             self.pre.append(frame)
-            if rms >= start:
+            if classified:
                 self.candidate += 1
             else:
                 self.candidate = 0
@@ -92,7 +97,7 @@ class EnergyEndpoint:
                 self.pre.clear()
             return None
         self.frames.append(frame)
-        if rms >= end:
+        if classified:
             self.speech_frames += 1
             self.quiet_frames = 0
         else:

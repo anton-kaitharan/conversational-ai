@@ -31,10 +31,11 @@ class CloudAudioSession:
     def __init__(self, *, config: EndpointConfig = EndpointConfig(), quiet_seconds: float = 0.8,
                  rearm_quiet_seconds: float = 0.3,
                  discard_audio: Callable[[], object] | None = None,
+                 endpoint: EnergyEndpoint | None = None,
                  clock: Callable[[], float] = time.monotonic) -> None:
         if not 0 <= quiet_seconds <= 10 or not 0 <= rearm_quiet_seconds <= 5:
             raise ValueError("Quiet period must be 0 to 10 seconds")
-        self.endpoint = EnergyEndpoint(config)
+        self.endpoint = endpoint if endpoint is not None else EnergyEndpoint(config)
         self.quiet_seconds, self._clock = quiet_seconds, clock
         self.rearm_quiet_seconds = rearm_quiet_seconds
         self._discard = discard_audio or (lambda: None)

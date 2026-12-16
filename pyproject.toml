@@ -16,6 +16,9 @@ stt = [
     "faster-whisper==1.2.1",
     "silero-vad[onnx-cpu]==6.3",
 ]
+vad = [
+    "webrtcvad-wheels==2.0.14.post1",
+]
 
 [tool.uv]
 package = false

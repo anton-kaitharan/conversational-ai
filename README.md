@@ -1,5 +1,36 @@
 # Conversational Santa
 
+## Phase 9.5.6.3 — Experimental WebRTC classification
+
+The optional `vad` extra pins `webrtcvad-wheels==2.0.14.post1`; it was installed
+with explicit approval. The Windows CPython 3.11 wheel was 20,658 bytes; its
+installed distribution files totaled 43,496 bytes. The package reports MIT
+licensing and includes WebRTC notices. Its cache and temporary directory were
+on E:. No local neural model or cloud request was used.
+
+`WebRTCEndpoint` uses 320 finite 16 kHz mono float samples per 20 ms frame,
+clamps and converts them to 640-byte little-endian PCM16, and uses an independent
+WebRTC classifier with mode 0–3. It shares existing pre-roll, confirmation,
+maximum duration and endpointing lifecycle. `CloudAudioSession` can accept an
+optional endpoint; the default remains the energy detector and production CLI
+defaults are unchanged. Manual capture and both TTS paths remain available.
+
+The operator-guided local comparison runs energy and all four WebRTC modes on
+the same bounded, in-memory microphone frames with 1200 ms trailing silence.
+It reports starts, finished/active segments, classification counts, quiet timer
+resets, noise changes during capture, aggregate RMS and thresholds, CPU and
+memory. For a bounded 50-frame numerical trace append `--trace-frames 50`;
+no audio or transcript is persisted. Quiet-run duration is a detector measure,
+not independently measured acoustic speech-end latency.
+
+```powershell
+uv run --no-sync python scripts/compare_classifiers.py --input-device 2 --repeats 2
+```
+
+Physical comparison, cached speaker playback and rearming checks are pending.
+No backend is selected for production and no live API allowance is requested
+until physical acceptance passes.
+
 ## Phase 9.5.6.2 — Trailing-silence comparison
 
 The operator supplied 12 speech trials and confirmed finishing each sentence
