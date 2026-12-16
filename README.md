@@ -2,6 +2,27 @@
 
 ## Phase 9.5.6 — Automatic streaming preflight
 
+Follow-up local checks: the operator chose Realtek after Airdopes 121v2
+remained absent from the MME input list. Realtek MME input 2 supports 16 kHz
+mono and Realtek MME output 4 supports 44.1 kHz mono. Eight-second calibration
+measured noise RMS 0.005605, speech RMS 0.020945, 11.4 dB separation, speech
+peak 0.2181 and no clipping; the operator confirmed speaking. Gain stayed 1.0
+and no recommendation was applied. The Airdopes WDM-KS endpoint advertised
+8 kHz support, but did not support 16 kHz; it was not used for this comparison.
+
+In separate 30-second baseline and conservative checks the operator missed
+part of each speech window, so profile superiority cannot be assessed. Both
+reached a 15-second maximum segment; measured segments reported no clipping
+or dropped blocks. The cached sample played clearly on the Realtek speaker,
+with zero reported underruns. In a separate local playback/lifecycle check,
+SPEAKING, COOLDOWN and LISTENING were observed, followed by CAPTURING while
+the operator confirmed silence. No segment finalized before the check ended.
+This is an unintended activation; physical quiet-period reliability and
+hands-free acceptance remain blocked. Automated endpoint tests passed (14).
+Reduce environmental noise and repeat controlled operator-guided checks before
+choosing a profile; do not infer that increasing the threshold or gain fixes it.
+No cloud request was made. The earlier Airdopes clipping cause remains unknown.
+
 On 2026-12-16 the requested Airdopes 121v2 microphone was not available as an
 MME input. MME device 3 was the Microsoft Sound Mapper output, and Realtek
 speakers were MME output 4. The local baseline test failed before opening an

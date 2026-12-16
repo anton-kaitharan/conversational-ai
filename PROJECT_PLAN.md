@@ -2,6 +2,16 @@
 
 ## Phase 9.5.6 — Automatic streaming conversation acceptance
 
+Follow-up: operator selected Realtek MME input 2 and output 4. Local calibration
+showed noise RMS 0.005605, speech RMS 0.020945, separation 11.4 dB and zero
+clipping. Both profile checks were incomplete operator trials, each reaching a
+15-second maximum segment; neither profile is accepted as superior. Cached
+audio was clear with no reported underruns. A local half-duplex check resumed
+listening after playback and cooldown, then entered capture during confirmed
+silence; no segment finalized in the observation window. Automatic live
+acceptance is blocked until false activation and endpointing are retested in a
+quieter, controlled setting. No provider requests were made.
+
 Blocked on 2026-12-16: the previously used Airdopes 121v2 MME input was absent;
 MME device 3 was an output, and Realtek speakers were output 4. The operator
 could not reconnect the headset. The microphone check failed before capture,
