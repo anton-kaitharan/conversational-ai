@@ -181,6 +181,16 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(len(recorded), 1)
         self.assertGreater(int.from_bytes(recorded[0][-2:], "little", signed=True), 2500)
 
+    def test_live_runner_is_disabled_before_workers_start(self):
+        root = Path(__file__).resolve().parents[1]
+        spec = importlib.util.spec_from_file_location('disabled_live_runner', root / 'scripts' / 'olaf_cloud.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with patch.object(sys, 'argv', ['olaf_cloud.py', '--live', '--approve-live']), \
+             patch('sys.stderr', new_callable=io.StringIO) as error:
+            with self.assertRaises(SystemExit): module.main()
+        self.assertIn('Live provider execution is disabled', error.getvalue())
+
     def test_automatic_runner_dropped_frames_never_reach_providers(self):
         root = Path(__file__).resolve().parents[1]
         spec = importlib.util.spec_from_file_location('automatic_drop_runner', root / 'scripts' / 'olaf_cloud.py')
@@ -208,6 +218,7 @@ class PipelineTests(unittest.TestCase):
                 '--max-llm-output-tokens', '512', '--max-tts-requests', '1', '--max-tts-characters', '100']
         output = io.StringIO()
         with patch.object(sys, 'argv', args), patch.object(module, 'key_command', side_effect=lambda: next(keys)), \
+             patch.object(module, '_live_enabled', return_value=True), \
              patch('santa.audio.capture.MicrophoneCapture', FakeMic), \
              patch('santa.audio.cloud_runtime.make_providers', return_value=(stt, llm, tts)), \
              patch('santa.audio.cloud_runtime.SoundDevicePlayback', return_value=player), \
@@ -249,6 +260,7 @@ class PipelineTests(unittest.TestCase):
                 "--max-llm-output-tokens", "512", "--max-tts-requests", "1", "--max-tts-characters", "100"]
         keys = itertools.chain([" ", None, None, None, None, " "], itertools.repeat(None))
         with patch.object(sys, "argv", args), patch.object(module, "key_command", side_effect=lambda: next(keys)), \
+             patch.object(module, "_live_enabled", return_value=True), \
              patch("santa.audio.capture.MicrophoneCapture", FakeMic), \
              patch("santa.audio.cloud_runtime.make_providers", return_value=(stt, llm, tts)) as create, \
              patch("santa.audio.cloud_runtime.SoundDevicePlayback", return_value=player), \

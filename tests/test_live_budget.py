@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from santa.cloud_dashboard.budget import _LIVE_CONSENT  # Trusted offline fixtures only.
 from santa.audio.cloud_isolated import IsolatedFish, IsolatedLLM, _child, LLM_URL, FISH_URL
 from santa.audio.cloud_runtime import Limits, make_providers
 from santa.cloud_dashboard.budget import BudgetError, BudgetLedger
@@ -23,14 +24,14 @@ class LiveBudgetTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.ledger = BudgetLedger(Path(self.tmp.name) / 'ledger.sqlite3')
         self.ids = {provider: self.ledger.authorize(scope='live', provider=provider, requests=1,
-                    input_units=100000, output_units=10000, confirmed=True) for provider in ('stt', 'llm', 'tts')}
+                    input_units=100000, output_units=10000, confirmed=True, _consent=_LIVE_CONSENT) for provider in ('stt', 'llm', 'tts')}
         self.limits = LiveLimits(self.ledger, self.ids)
 
     def tearDown(self): self.tmp.cleanup()
 
     def test_mock_scope_cannot_authorize_live(self):
         mock_id = self.ledger.authorize(scope='mock', provider='stt', requests=1, input_units=1000,
-                                        output_units=10, confirmed=True)
+                                        output_units=10, confirmed=True, _consent=_LIVE_CONSENT)
         with self.assertRaises(BudgetError): LiveLimits(self.ledger, {**self.ids, 'stt': mock_id})
 
     def test_unavailable_ledger_stops_before_worker(self):

@@ -367,7 +367,8 @@ class WorkerSafetyTests(unittest.TestCase):
         self.assertIn("onnx_session_ready", payload["stages"])
 
     def test_preflight_refuses_to_start_stage_below_required_ram(self) -> None:
-        runner = SequentialStageRunner()
+        # Exercise the local model gate regardless of inherited TTS_PROVIDER.
+        runner = SequentialStageRunner(tts_provider="kokoro")
         with unittest.mock.patch("santa.voice.workers._available_gib", return_value=3.9):
             with self.assertRaisesRegex(StageWorkerError, "needs 4.0 GiB"):
                 runner.speak("Merry Christmas", lambda: None)

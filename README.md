@@ -1,5 +1,29 @@
 # Conversational Santa
 
+## Phase 9.6 — Offline backend acceptance
+
+The dashboard is mock-only and the standalone conversation runner rejects live
+mode before starting audio or provider workers. Direct provider clients retain
+the loopback-only restriction. Isolated provider adapters require live-scope,
+payload-bound reservations; this prepares a future live path but does not enable
+one. For a separately approved future allowance, `scripts/olaf_authorize_live.py`
+displays its exact limits and requires `AUTHORIZE LIVE` in an interactive
+terminal. A command-line boolean alone does not authorize live allowances.
+Application allowances are not a guarantee of provider billing.
+
+Use `uv run --no-sync python scripts/olaf_cloud.py --mock` for a device-free
+synthetic test. For an operator-assisted local microphone test use
+`uv run --no-sync python scripts/olaf_cloud.py --mock --manual` and select
+devices using `--input-device` and `--output-device`. Start the mock API with
+`uv run --no-sync python scripts/olaf_api.py`; it listens on
+`http://127.0.0.1:8766`. The Next.js frontend has not been installed or built.
+See `LIVE_READINESS_CHECKLIST.md` before any future live activation.
+
+Offline verification includes the mock pipeline and localhost API startup,
+consent, request binding, session and device simulations. The Silero model
+inference test is deliberately excluded under the no-local-model constraint;
+physical audio and live cloud operation have not been verified here.
+
 ## Phase 9.6 — Offline transport hardening checkpoint
 
 Live execution remains **disabled**. Isolated STT, LLM and buffered and streaming
@@ -16,9 +40,9 @@ inside the built-in transports. Only HTTP loopback fixtures are supported; the
 built-in transports reject redirects. A trusted custom opener can itself ignore
 its request and perform other operations, and test patches are not a security
 boundary. Standalone provider clients still lack a shared, mandatory
-capability-claiming transport. The existing programmatic allowance creation also
-does not by itself establish an independently verified operator consent flow.
-These are blockers for live acceptance: do not enable remote transports until
+capability-claiming transport. Interactive operator consent is now required for
+new live allowances; this remains a trusted-process control. Transport-wide
+capability enforcement is a blocker for live acceptance: do not enable remote transports until
 all entry points have been integrated and audited. See
 `LIVE_READINESS_CHECKLIST.md`. No real provider request or live allowance was
 made in this checkpoint.

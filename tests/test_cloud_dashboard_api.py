@@ -11,6 +11,7 @@ from unittest.mock import Mock
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from santa.cloud_dashboard.budget import _LIVE_CONSENT  # Trusted offline fixtures only.
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 from santa.cloud_dashboard.api import create_app
@@ -139,7 +140,7 @@ class CloudDashboardTests(unittest.TestCase):
             ledger = BudgetLedger(Path(directory) / 'budgets.sqlite3')
             ids = {provider: ledger.authorize(scope='mock', provider=provider, requests=1,
                 input_units=20000, output_units=512 if provider == 'llm' else 10 if provider == 'stt' else 0,
-                confirmed=True) for provider in ('stt', 'llm', 'tts')}
+                confirmed=True, _consent=_LIVE_CONSENT) for provider in ('stt', 'llm', 'tts')}
             control = SessionController(capture_factory=FakeMic, mock_ledger=ledger, mock_allowances=ids)
             try:
                 control.start()
@@ -170,7 +171,7 @@ class CloudDashboardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             ledger = BudgetLedger(Path(directory) / 'limits.sqlite3')
             ident = ledger.authorize(scope='live', provider='tts', requests=1, input_units=50,
-                                     output_units=100, confirmed=True)
+                                     output_units=100, confirmed=True, _consent=_LIVE_CONSENT)
             control = SessionController(live_ledger=ledger, live_allowances={'tts': ident})
             with TestClient(create_app(control), base_url='http://testserver') as client:
                 body = client.get('/api/budget').json()

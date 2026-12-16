@@ -1,5 +1,21 @@
 # Project plan
 
+## Phase 9.6 — Offline backend acceptance checkpoint
+
+The runner rejects live execution, standalone provider transports remain
+loopback-only, and the dashboard uses mock providers. Live-scope isolated
+adapters retain request-bound one-use reservations. A separate interactive
+allowance command shows exact limits and requires explicit typed consent; it
+does not enable network execution. Manual capture and buffered output remain
+the defaults. Real provider execution and the unbuilt frontend remain outside
+offline acceptance.
+
+Verification: 301 applicable offline tests passed in one process; one test
+that loads a local Silero model was excluded. A synthetic mock conversation
+completed two turns, and the localhost FastAPI status endpoint reported mock
+mode and STOPPED. Manual capture uses simulated audio in tests; physical audio
+was not exercised. No live provider requests were made.
+
 ## Phase 9.6 — Transport hardening: incomplete
 
 Isolated provider workers now claim a one-use, live-scope reservation bound to
@@ -8,9 +24,8 @@ fail-closed; failed starts remain charged. Non-loopback requests are blocked
 before both built-in and injected openers. The latter are trusted code and are
 not a sandbox against arbitrary Python.
 
-Final backend acceptance is **blocked**: standalone provider calls still need a
-shared mandatory transport-level capability boundary and the operator consent
-workflow must be established and reviewed before live execution. Review
+Live backend acceptance is **blocked**: standalone provider calls still need a
+shared mandatory transport-level capability boundary before live execution. Review
 `LIVE_READINESS_CHECKLIST.md` before any later live authorization. No live
 execution is enabled by this checkpoint. Mock fixture tests do not establish
 live readiness. The Next.js candidate and policy remain unchanged.

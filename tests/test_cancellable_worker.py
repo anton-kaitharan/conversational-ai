@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from santa.cloud_dashboard.budget import _LIVE_CONSENT  # Trusted offline fixtures only.
 from santa.audio.cloud_owner import CloudResources
 from santa.audio.cloud_session import CloudAudioSession, State
 from santa.stt.cancellable_worker import CancellableSTTWorker
@@ -87,7 +88,7 @@ class CancellableTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             ledger = BudgetLedger(Path(directory) / 'limits.sqlite3')
             ident = ledger.authorize(scope='live', provider='stt', requests=1, input_units=1000,
-                                     output_units=10, confirmed=True)
+                                     output_units=10, confirmed=True, _consent=_LIVE_CONSENT)
             worker = CancellableSTTWorker(GroqSTTConfig('fake', timeout=2), LiveSTTBudget(ledger, ident),
                 endpoint=f'http://127.0.0.1:{self.server.server_port}/success', total_timeout=4)
             result = worker.transcribe(self.wav, cancel=threading.Event())

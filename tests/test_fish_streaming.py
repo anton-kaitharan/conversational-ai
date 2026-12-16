@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from santa.cloud_dashboard.budget import _LIVE_CONSENT  # Trusted offline fixtures only.
 from santa.audio.cloud_runtime import Limits
 from santa.tts.fish_audio import MODEL_ID, VOICE_ID
 from santa.tts.fish_streaming import StreamingFish
@@ -111,7 +112,7 @@ class StreamingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             ledger = BudgetLedger(Path(directory) / 'limits.sqlite3')
             ids = {provider: ledger.authorize(scope='live', provider=provider, requests=1,
-                    input_units=10000, output_units=10000, confirmed=True) for provider in ('stt', 'llm', 'tts')}
+                    input_units=10000, output_units=10000, confirmed=True, _consent=_LIVE_CONSENT) for provider in ('stt', 'llm', 'tts')}
             self.limits = LiveLimits(ledger, ids)
             player = self.make()
             player.synthesize_and_play('Hello', cancel=threading.Event(), on_start=lambda: True, current=lambda: True)
@@ -127,7 +128,7 @@ class StreamingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             ledger = BudgetLedger(Path(directory) / 'limits.sqlite3')
             ids = {provider: ledger.authorize(scope='live', provider=provider, requests=1,
-                    input_units=10000, output_units=10000, confirmed=True) for provider in ('stt', 'llm', 'tts')}
+                    input_units=10000, output_units=10000, confirmed=True, _consent=_LIVE_CONSENT) for provider in ('stt', 'llm', 'tts')}
             self.limits = LiveLimits(ledger, ids)
             player = self.make('/stall'); cancelled = threading.Event(); errors = []
             def run():

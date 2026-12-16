@@ -73,6 +73,11 @@ def key_command() -> str | None:
     return None
 
 
+def _live_enabled() -> bool:
+    """This release has no supported live provider execution."""
+    return False
+
+
 def main() -> int:
     for output in (sys.stdout, sys.stderr):
         if hasattr(output, "reconfigure"):
@@ -109,6 +114,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.mock and args.live:
         parser.error("Choose either mock or live mode")
+    if args.live and not _live_enabled():
+        parser.error("Live provider execution is disabled; use --mock for offline testing")
     if args.show_synthetic_turns and not (args.manual and args.verify_synthetic_prompts):
         parser.error("--show-synthetic-turns requires --manual and --verify-synthetic-prompts")
     try:

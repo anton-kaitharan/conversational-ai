@@ -5,9 +5,11 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from santa.cloud_dashboard.budget import _LIVE_CONSENT  # Trusted offline fixtures only.
 from santa.cloud_dashboard.budget import BudgetError, BudgetLedger, RequestCapability
 from santa.cloud_dashboard.controller import mock_providers
 from santa.audio.wav_pcm import wav_from_pcm
@@ -23,7 +25,7 @@ class BudgetTests(unittest.TestCase):
 
     def allow(self, provider='tts', requests=2, inputs=50, outputs=0, scope='mock'):
         return self.ledger.authorize(scope=scope, provider=provider, requests=requests,
-                                     input_units=inputs, output_units=outputs, confirmed=True)
+                                     input_units=inputs, output_units=outputs, confirmed=True, _consent=_LIVE_CONSENT)
 
     def test_explicit_authorization_and_missing_fail_closed(self):
         with self.assertRaises(BudgetError):
@@ -32,6 +34,19 @@ class BudgetTests(unittest.TestCase):
         with self.assertRaises(BudgetError):
             self.ledger.reserve('a'*32, scope='mock', provider='tts', input_units=1, output_units=0)
         self.assertFalse(self.path.exists())
+
+    def test_live_authorization_requires_interactive_consent(self):
+        args = dict(provider='tts', requests=1, input_units=10, output_units=20)
+        with self.assertRaises(BudgetError):
+            self.ledger.authorize(scope='live', confirmed=True, **args)
+        with patch('sys.stdin.isatty', return_value=False):
+            with self.assertRaises(BudgetError): self.ledger.authorize_live_interactive(**args)
+        with patch('sys.stdin.isatty', return_value=True), patch('builtins.input', return_value='no'):
+            with self.assertRaises(BudgetError): self.ledger.authorize_live_interactive(**args)
+        self.assertFalse(self.path.exists())
+        with patch('sys.stdin.isatty', return_value=True), patch('builtins.input', return_value='AUTHORIZE LIVE'):
+            ident = self.ledger.authorize_live_interactive(**args)
+        self.assertEqual(self.ledger.status(ident)['scope'], 'live')
 
     def test_restart_and_failed_request_remain_reserved(self):
         ident = self.allow(requests=1)

@@ -11,6 +11,8 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+_LIVE_CONSENT = object()
+
 
 class BudgetError(RuntimeError):
     """Budget unavailable, invalid, or exhausted; provider calls must not proceed."""
@@ -43,7 +45,9 @@ class BudgetLedger:
             raise BudgetError('Allowance ledger unavailable') from None
 
     def authorize(self, *, scope: str, provider: str, requests: int, input_units: int,
-                  output_units: int, confirmed: bool = False) -> str:
+                  output_units: int, confirmed: bool = False, _consent=None) -> str:
+        if scope == 'live' and _consent is not _LIVE_CONSENT:
+            raise BudgetError('Live allowances require interactive operator consent')
         if confirmed is not True:
             raise BudgetError('Explicit operator authorization is required')
         if scope not in ('mock', 'live') or provider not in ('stt', 'llm', 'tts'):
@@ -75,6 +79,28 @@ class BudgetLedger:
                 con.close()
         except sqlite3.Error:
             raise BudgetError('Could not create allowance') from None
+
+    def authorize_live_interactive(self, *, provider: str, requests: int,
+                                   input_units: int, output_units: int) -> str:
+        """Display exact limits and require a deliberate interactive confirmation."""
+        import sys
+        if provider not in ('stt', 'llm', 'tts') or any(
+            type(v) is not int or v < 0 or v > 10**12 for v in (requests, input_units, output_units)
+        ) or requests < 1:
+            raise BudgetError('Invalid allowance limits')
+        if not sys.stdin.isatty():
+            raise BudgetError('Live consent requires an interactive terminal')
+        print(f'LIVE allowance: {provider}; requests={requests}; input={input_units}; output={output_units}')
+        print('Application limits are not provider billing limits. Live execution remains disabled.')
+        try:
+            answer = input('Type AUTHORIZE LIVE to approve these exact limits: ')
+        except (EOFError, KeyboardInterrupt):
+            raise BudgetError('Live allowance not authorized') from None
+        if answer != 'AUTHORIZE LIVE':
+            raise BudgetError('Live allowance not authorized')
+        return self.authorize(scope='live', provider=provider, requests=requests,
+                              input_units=input_units, output_units=output_units,
+                              confirmed=True, _consent=_LIVE_CONSENT)
 
     def reserve(self, ident: str, *, scope: str, provider: str, input_units: int, output_units: int) -> str:
         if not isinstance(ident, str) or len(ident) != 32 or any(c not in '0123456789abcdef' for c in ident):
