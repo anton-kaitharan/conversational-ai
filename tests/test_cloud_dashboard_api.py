@@ -7,7 +7,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
@@ -82,6 +82,50 @@ class CloudDashboardTests(unittest.TestCase):
         self.control._error = 'Previous recording was too quiet.'
         self.assertEqual(self.client.post('/api/reset', json={}, headers=self.headers).status_code, 200)
         self.assertEqual(self.control.snapshot()['error'], '')
+
+    def test_audio_checks_reject_invalid_and_active_session(self):
+        self.assertEqual(self.client.post('/api/audio-check/unknown', json={}, headers=self.headers).status_code, 409)
+        self.assertEqual(self.client.post('/api/audio-check/speech', json={}, headers=self.headers).status_code, 409)
+        self.client.post('/api/start', json={}, headers=self.headers)
+        self.assertTrue(wait_for(lambda: self.control.snapshot()['state'] == 'LISTENING'))
+        self.assertEqual(self.client.post('/api/audio-check/speaker', json={}, headers=self.headers).status_code, 409)
+
+    def test_audio_check_prevents_session_start(self):
+        started, release = threading.Event(), threading.Event()
+        def check(*_):
+            started.set()
+            release.wait(2)
+        try:
+            with patch.object(self.control.audio_checks, '_run', side_effect=check):
+                self.assertEqual(self.client.post('/api/audio-check/noise', json={}, headers=self.headers).status_code, 200)
+                self.assertTrue(started.wait(2))
+                self.assertEqual(self.client.post('/api/start', json={}, headers=self.headers).status_code, 409)
+                self.assertEqual(self.client.post('/api/config', json={'gain': 1.0}, headers=self.headers).status_code, 409)
+        finally: release.set()
+
+    def test_calibration_reports_numeric_results_without_audio_storage(self):
+        from contextlib import nullcontext
+        from santa.cloud_dashboard.audio_checks import AudioChecks
+        class CheckMic:
+            source_rate, channels, dropped_frames = 16000, 1, 0
+            def __init__(self, **_): pass
+            def __enter__(self): return self
+            def __exit__(self, *_): pass
+            def read_with_diagnostics(self, timeout):
+                return [], [], {'sample_count': 320, 'raw_rms': .01, 'rms_after_gain': .02,
+                               'peak_after_gain': .08, 'clipping_percent': 0.0}
+        checks = AudioChecks()
+        config = {'input_device': 2, 'output_device': 4, 'gain': 2.0}
+        for kind in ('noise', 'speech'):
+            with patch('santa.audio.session_lock.SessionLock', return_value=nullcontext()), \
+                 patch('santa.audio.capture.MicrophoneCapture', CheckMic), \
+                 patch('santa.cloud_dashboard.audio_checks.time.monotonic', side_effect=[0, 1, 6]):
+                checks._run(kind, config)
+            result = checks.snapshot()
+            self.assertEqual(result['state'], 'complete')
+            self.assertNotIn('audio', result)
+            self.assertAlmostEqual(result['rms'], .02)
+        self.assertAlmostEqual(result['separation_db'], 0.0)
 
     def test_websocket_and_duplicate_start(self):
         with self.client.websocket_connect('/api/events', headers=self.headers) as socket:

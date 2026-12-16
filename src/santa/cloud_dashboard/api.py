@@ -97,6 +97,14 @@ def create_app(controller: SessionController | None = None) -> FastAPI:
                 'live_application_allowance': control.live_budget_status(),
                 'provider_billing': 'Not measured; application reservations are not provider billing'}
 
+    @app.get('/api/audio-check')
+    def audio_check(): return control.audio_checks.snapshot()
+
+    @app.post('/api/audio-check/{kind}')
+    def start_audio_check(kind: str):
+        try: return control.start_audio_check(kind)
+        except (RuntimeError, ValueError) as exc: raise HTTPException(409, str(exc)) from None
+
     def operation(name: str):
         try: return getattr(control, name)()
         except (RuntimeError, ValueError) as exc: raise HTTPException(409, str(exc)) from None

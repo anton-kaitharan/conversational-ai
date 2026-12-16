@@ -1,5 +1,17 @@
 # Project plan
 
+## Phase 9.6.1 — Physical audio acceptance pending
+
+The operator deferred physical testing. The dashboard now provides locally
+owned silence/speech measurements and cached speaker playback, with no automatic
+gain changes. Device compatibility was queried without recording: current
+Realtek MME input 2 and output 4 report mono/stereo support at 16–48 kHz for
+the five tested rates. Ten simulated mock turns completed with no net change in
+thread count; this does not establish physical audio acceptance or long-term
+resource stability. Live cloud execution stays disabled. Physical pickup,
+speaker clarity, playback echo/cooldown and ten physical turns remain pending.
+The applicable offline suite passed 305 tests; one local-model test was excluded.
+
 ## Phase 9.6 — Mock dashboard build and browser verification
 
 The approved frozen frontend install and Next.js static export completed; the

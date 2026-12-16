@@ -18,8 +18,10 @@ Live execution is disabled. This checklist does not authorize network requests.
   localhost protections, credential redaction and transient visitor data.
 - [x] Run applicable offline backend regression and security tests; the local
   Silero inference test is excluded because local AI models are prohibited.
-- [ ] Obtain frontend dependency approval after policy eligibility; build and
-  verify the dashboard separately. Validate real audio with the operator.
+- [x] Obtain frontend dependency approval, build and verify the mock dashboard.
+- [ ] Complete operator-assisted physical calibration, cached speaker listening,
+  ten manual mock turns and reset/stop checks. Verify acoustic suppression and
+  cooldown using actual playback; mock conversation playback is silent.
 - [ ] Obtain a new bounded live validation allowance before any live request.
 
 Application allowance accounting is not a guarantee of provider billing or

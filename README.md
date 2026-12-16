@@ -1,5 +1,39 @@
 # Conversational Santa
 
+## Phase 9.6.1 — Local audio-check preparation
+
+The operator deferred physical tests. Audio setup now offers separate five-second
+silence and speech measurements and playback of the cached Fish WAV. Checks
+require the session to be stopped, share its audio ownership lock, retain only
+numeric results and never submit cloud requests. Save device settings first.
+The gain recommendation changes nothing unless the operator puts it in the form
+and chooses **Save settings**; the suggested RMS threshold is informational.
+Accepted mock captures display in-memory RMS, peak, clipping and dropped frames.
+Mock transcripts are fixed strings, not speech recognition.
+
+To test later: start `uv run --no-sync python scripts/olaf_api.py`, open
+http://127.0.0.1:8766, choose Audio setup, refresh the device list, select the
+desired microphone and speaker and save. Choose **Measure silence**, remain
+quiet once it says Recording, and wait for completion. Choose **Measure speech**,
+wait for Recording, speak normally for five seconds and review the results.
+Choose **Play cached sample** and confirm whether it sounds clear and natural.
+Then choose Conversation, activate Olaf, start and finish each recording, and
+wait for the mock response and listening state before the next turn. Exercise
+reset and stop while recording. Audio checks run only when the session is stopped;
+mock conversation playback is silent, so physical echo suppression, cooldown,
+audio cleanup and speaker quality still require separate operator validation.
+
+Current MME enumeration: Realtek microphone 2 and Realtek speakers 4; both
+advertised mono/stereo float32 support at 16, 22.05, 24, 44.1 and 48 kHz.
+These indices can change. Ten simulated turns completed in 9.766 seconds with
+0.391 CPU seconds, 47.5 MiB peak process working set and one thread before and
+after; this is neither physical capture nor a leak-proof endurance test. A
+separate idle production sample was 57.8 MiB. Active recording and playback memory,
+speaker quality, actual spoken pickup and browser memory remain unmeasured. A
+two-second sample while the dashboard was LISTENING showed 49.9 MiB working set
+and 0.078 CPU seconds; it did not verify spoken pickup. The applicable offline
+suite passed 305 tests; one local-model inference test was excluded.
+
 ## Phase 9.6 — Built mock dashboard
 
 The approved frozen installation completed with Next.js 16.5.2. The production

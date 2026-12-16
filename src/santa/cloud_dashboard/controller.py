@@ -55,6 +55,8 @@ class SessionController:
     """Microphone is owned by one worker. All visitor data remains in memory."""
     def __init__(self, *, capture_factory=None, providers=None, mock_ledger=None, mock_allowances=None,
                  live_ledger=None, live_allowances=None):
+        from santa.cloud_dashboard.audio_checks import AudioChecks
+        self.audio_checks = AudioChecks()
         self._lock = threading.RLock()
         self._capture_factory = capture_factory
         self._providers = providers
@@ -73,6 +75,7 @@ class SessionController:
         self._turns = 0
         self._rms = 0.0
         self._metrics: dict[str, Any] | None = None
+        self._capture_diagnostics: dict[str, Any] | None = None
         self._history: deque[dict[str, str]] = deque(maxlen=16)
         self._config = {'input_device': None, 'output_device': None, 'gain': 1.0}
 
@@ -82,6 +85,7 @@ class SessionController:
     def configure(self, values: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             if self._thread and self._thread.is_alive(): raise RuntimeError('Stop the session before changing devices')
+            if self.audio_checks.busy(): raise RuntimeError('Wait for the audio check to finish')
             if set(values) - set(self._config): raise ValueError('Unsupported setting')
             updated = {**self._config, **values}
             for key in ('input_device', 'output_device'):
@@ -90,6 +94,9 @@ class SessionController:
             gain = updated['gain']
             if type(gain) not in (int, float) or not math.isfinite(gain) or not .1 <= gain <= 4:
                 raise ValueError('Gain must be between 0.1 and 4.0')
+            if updated != self._config:
+                from santa.cloud_dashboard.audio_checks import AudioChecks
+                self.audio_checks = AudioChecks()
             self._config = updated
             return dict(updated)
 
@@ -98,7 +105,7 @@ class SessionController:
             state = self._life.state.value if self._state == 'ACTIVE' and self._life else self._state
             return {'state': state, 'generation': self._generation, 'rms': self._rms,
                     'turns': self._turns, 'history': list(self._history), 'metrics': self._metrics,
-                    'error': self._error, 'mock': True}
+                    'capture_diagnostics': self._capture_diagnostics, 'error': self._error, 'mock': True}
 
     def budget_status(self) -> dict[str, Any]:
         if self._mock_ledger is None:
@@ -129,6 +136,7 @@ class SessionController:
     def start(self) -> dict[str, Any]:
         with self._lock:
             if self._thread and self._thread.is_alive(): raise RuntimeError('A session is already active')
+            if self.audio_checks.busy(): raise RuntimeError('Wait for the audio check to finish')
             if self._mock_ledger is not None:
                 from santa.cloud_dashboard.budget import BudgetError
                 if not self._mock_allowances or set(self._mock_allowances) != {'stt', 'llm', 'tts'}:
@@ -142,12 +150,18 @@ class SessionController:
                     raise RuntimeError('Mock allowance missing, mismatched or exhausted') from None
             self._stop.clear()
             self._actions = queue.Queue(maxsize=4)
-            self._history.clear(); self._metrics = None; self._turns = 0; self._error = ''
+            self._history.clear(); self._metrics = None; self._capture_diagnostics = None; self._turns = 0; self._error = ''
             self._generation += 1
             self._state = 'INITIALIZING'
             self._thread = threading.Thread(target=self._run, daemon=True, name='olaf-dashboard-audio')
             self._thread.start()
             return self.snapshot()
+
+    def start_audio_check(self, kind: str):
+        with self._lock:
+            if self._thread and self._thread.is_alive(): raise RuntimeError('Stop the session before testing audio')
+            self.audio_checks.start(kind, self._config)
+            return {'status': 'started'}
 
     def capture(self) -> dict[str, str]:
         with self._lock:
@@ -163,7 +177,7 @@ class SessionController:
             engine = self._engine
             if self._state != 'ACTIVE' or not engine: raise RuntimeError('No active session')
             self._generation += 1
-            self._history.clear(); self._turns = 0; self._metrics = None; self._error = ''
+            self._history.clear(); self._turns = 0; self._metrics = None; self._capture_diagnostics = None; self._error = ''
             engine.reset()
             try: self._actions.put_nowait('reset')
             except queue.Full: raise RuntimeError('Too many pending actions') from None
@@ -181,6 +195,7 @@ class SessionController:
 
     def shutdown(self) -> None:
         self.stop()
+        self.audio_checks.shutdown()
         thread = self._thread
         if thread: thread.join(timeout=5)
 
@@ -226,6 +241,10 @@ class SessionController:
                             dropped_frames=mic.dropped_frames-dropped_start, capture_end=time.monotonic())
                         samples, raw = array.array('f'), array.array('f')
                         if utterance:
+                            with self._lock:
+                                self._capture_diagnostics = {'rms': utterance.rms, 'raw_rms': utterance.raw_rms,
+                                    'peak': utterance.peak, 'clipping_percent': utterance.clipping_percent,
+                                    'dropped_frames': utterance.dropped_frames, 'duration_ms': utterance.duration_ms}
                             with self._lock: turn_generation[0] = self._generation
                             metrics = engine.run_turn(utterance, token, life.cancel)
                             if metrics:
