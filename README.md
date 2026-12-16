@@ -2,10 +2,27 @@
 
 ## Phase 9.6.0 — Full-stack migration preparation
 
+The approved backend installation completed with `uv sync --locked --inexact
+--extra cloud-dashboard`: five packages were added and none removed. FastAPI,
+Uvicorn, Pydantic and websockets imported; a minimal FastAPI smoke server
+returned HTTP 200. Its sampled process-tree working set was 48.79 MiB; this is
+not a measurement of the unimplemented cloud dashboard. The legacy dashboard
+returned HTTP 200 for its page and status endpoint, with a sampled process-tree
+working set of 32.89 MiB; conversation activation was not tested.
+
+The frozen pnpm installation stopped on its active minimum-release-age policy,
+which rejected locked versions including Next.js 16.5.2. The policy was not
+relaxed and the lockfile was not changed. Partial downloads remain in the E:
+store and partial `frontend/node_modules`; neither is tracked. The frontend app,
+development server and production build are not verified. E: free space fell
+319.53 MiB between samples (C: fell 3.75 MiB, which cannot be attributed solely
+to the install). Relevant mock and legacy suites passed 84 tests; no live cloud
+requests were made. ARM64 compatibility remains unverified.
+
 The modern Next.js/FastAPI migration is planned in
 [DASHBOARD_MIGRATION_PLAN.md](DASHBOARD_MIGRATION_PLAN.md). Candidate Python
-and frontend dependency manifests and lockfiles are prepared, but no new
-dashboard package has been installed and the new application is not yet built.
+and frontend dependency manifests and lockfiles are prepared; the backend is
+installed, while the frontend installation is blocked and no app is built.
 The existing legacy dashboard remains unchanged. A fake-microphone regression
 exercises the automatic runner and confirms that a dropped-frame utterance does
 not reach any mocked provider; it makes no cloud requests. Actual microphone

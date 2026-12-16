@@ -3,10 +3,12 @@
 ## Phase 9.6.0 — Full-stack dashboard preparation
 
 The user requested Next.js/React with a FastAPI backend, replacing the earlier
-vanilla dashboard plan. The architecture, dependency sizes and approval boundary
-are recorded in `DASHBOARD_MIGRATION_PLAN.md`; candidate manifests and lockfiles
-exist, but packages have not been installed and application development and
-offline acceptance remain incomplete. The mocked dropped-frame runner regression
+vanilla dashboard plan. The architecture and dependency sizes are recorded in
+`DASHBOARD_MIGRATION_PLAN.md`. The approved backend dependencies installed and a
+minimal FastAPI smoke server responded; frozen pnpm installation stopped on the
+active minimum-release-age policy for locked versions. No policy was bypassed.
+The frontend application, build and offline acceptance remain incomplete. The
+mocked dropped-frame runner regression
 now verifies no provider receives the affected utterance. No live API calls are
 authorized; manual recording and buffered playback remain the intended defaults.
 

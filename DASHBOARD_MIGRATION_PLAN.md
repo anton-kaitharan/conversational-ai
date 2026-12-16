@@ -1,7 +1,8 @@
 # Olaf dashboard migration plan
 
-Status: dependency metadata and lockfiles prepared; installation, application
-implementation and live API access are not approved by this document.
+Status: backend dependencies installed after approval. Frozen frontend install
+stopped on pnpm minimum-release-age policy; partial packages remain on E:.
+Application implementation and live API access remain pending.
 
 ## Architecture
 
@@ -26,9 +27,9 @@ implementation and live API access are not approved by this document.
 
 ## Dependency proposal
 
-The optional `cloud-dashboard` Python extra is locked, but not installed.
-`uv sync --dry-run --inexact --extra cloud-dashboard` currently reports five
-new packages and no removals: FastAPI 0.168.1, Starlette 1.10.0, Uvicorn
+The optional `cloud-dashboard` Python extra is locked and was installed with
+inexact sync. The dry run reported five new packages and no removals:
+FastAPI 0.168.1, Starlette 1.10.0, Uvicorn
 0.58.0, websockets 17.4 and OpenTelemetry API 1.46.1. Pydantic 2.14.4 is
 already present. The five Windows wheel sizes in `uv.lock` sum to 619,436 bytes
 (approximately 0.59 MiB) before extraction. Re-run the dry run before install;
@@ -38,8 +39,9 @@ installed versions and compatible wheel selection can change the actual total.
 Next.js 16.5.2, React 19.3.1, Tailwind 4.3.5, TypeScript 5.9.3, Motion 15.0.3,
 Lucide React 1.93.0 and Radix UI 1.8.4. shadcn/ui components are copied source
 and use the listed utilities; no shadcn CLI is required at runtime. The lock
-resolution recorded 189 packages including optional platform variants, with
-zero packages downloaded or installed. The npm registry did not provide
+resolution recorded 189 packages including optional platform variants. The
+subsequent frozen install downloaded some packages but stopped on release-age
+policy; no frontend build is available. The npm registry did not provide
 compressed transfer sizes through HEAD, so the total download size is unknown.
 Published unpacked sizes for Next.js alone are 198,799,520 bytes and the Windows
 x64 SWC binary 114,949,180 bytes, at least 313,748,700 bytes (299.2 MiB)

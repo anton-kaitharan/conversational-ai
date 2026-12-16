@@ -1,4 +1,7 @@
 .venv/
+node_modules/
+.next/
+out/
 .cache/
 .models/
 models/
