@@ -92,6 +92,10 @@ class CloudAudioSession:
         with self._lock:
             return generation == self._generation and not self.cancel.is_set() and self.state != State.IDLE
 
+    def generation(self) -> int:
+        with self._lock:
+            return self._generation
+
     def begin_manual(self) -> None:
         with self._lock:
             if self.state != State.LISTENING:

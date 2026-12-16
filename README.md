@@ -1,5 +1,32 @@
 # Conversational Santa
 
+## Phase 9.6.2 — Mock-only Olaf dashboard implementation
+
+An independent FastAPI API lives in `santa.cloud_dashboard`; the legacy Santa
+dashboard remains unchanged. Start the mock-only API with:
+
+```powershell
+uv run --no-sync python scripts/olaf_api.py
+```
+
+It binds `127.0.0.1:8766`, provides manual capture, reset, stop, audio-device
+enumeration and configuration, status, diagnostics, and WebSocket snapshots.
+Only mock providers are available in this implementation. Mock text is clearly
+identified as mock and no speech or live provider requests are made. Recorded
+audio and conversation history remain in memory; dropped or overly long manual
+captures are rejected. The local API validates Host and Origin, requires JSON
+for state changes, and validates WebSocket origin. Do not expose it remotely.
+
+The Next.js source under `frontend/` implements conversation, audio setup,
+diagnostics and an event-mode layout. It has not been compiled, run or visually
+validated because the frontend dependency install remains blocked; no lockfile
+or security policy was changed. Live provider configuration and bounded,
+persistent authorization ledger integration, actual speaker playback, audio
+calibration and physical device/reconnect validation remain unfinished. The
+mock-only API is not a release-ready cloud dashboard and cannot consume cloud
+credits. Once frontend dependencies are eligible and separately approved,
+install from the reviewed frozen lockfile before attempting a build.
+
 ## Phase 9.6.0 — Full-stack migration preparation
 
 Frontend dependency review retains security-patched Next.js 16.5.2 and changes

@@ -1,0 +1,135 @@
+import array
+import importlib.util
+import sys
+import subprocess
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import Mock
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+from santa.cloud_dashboard.api import create_app
+from santa.cloud_dashboard.controller import SessionController
+
+
+class FakeMic:
+    source_rate = 16000
+    channels = 1
+    dropped_frames = 0
+    def __init__(self, **kwargs): pass
+    def __enter__(self): return self
+    def __exit__(self, *args): pass
+    def discard_pending(self): return 0
+    def pending_blocks(self): return 0
+    def read_with_diagnostics(self, timeout):
+        time.sleep(.003)
+        block = array.array('f', [.04] * 1024)
+        return block, block, {'rms_after_gain': .04}
+
+
+def wait_for(predicate, timeout=3):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate(): return True
+        time.sleep(.01)
+    return False
+
+
+class CloudDashboardTests(unittest.TestCase):
+    def setUp(self):
+        self.control = SessionController(capture_factory=FakeMic)
+        self.client = TestClient(create_app(self.control), base_url='http://testserver')
+        self.headers = {'Origin': 'http://127.0.0.1:3000'}
+
+    def tearDown(self):
+        self.control.shutdown()
+        self.client.close()
+
+    def test_manual_capture_and_reset_with_mock_pipeline(self):
+        self.assertEqual(self.client.post('/api/start', json={}, headers=self.headers).status_code, 200)
+        self.assertTrue(wait_for(lambda: self.control.snapshot()['state'] == 'LISTENING'))
+        self.assertEqual(self.client.post('/api/capture', json={}, headers=self.headers).status_code, 200)
+        self.assertTrue(wait_for(lambda: self.control.snapshot()['state'] == 'CAPTURING'))
+        time.sleep(.04)
+        self.assertEqual(self.client.post('/api/capture', json={}, headers=self.headers).status_code, 200)
+        self.assertTrue(wait_for(lambda: self.control.snapshot()['turns'] == 1))
+        result = self.control.snapshot()
+        self.assertEqual([x['role'] for x in result['history']], ['visitor', 'olaf'])
+        self.assertTrue(result['mock'])
+        self.assertEqual(self.client.post('/api/reset', json={}, headers=self.headers).status_code, 200)
+        self.assertEqual(self.control.snapshot()['history'], [])
+
+    def test_origin_host_and_config_restrictions(self):
+        self.assertEqual(self.client.post('/api/start', json={}).status_code, 403)
+        self.assertEqual(self.client.post('/api/start', json={}, headers={'Origin': 'https://evil.example'}).status_code, 403)
+        self.assertEqual(self.client.get('/api/status', headers={'Host': 'evil.example'}).status_code, 403)
+        self.assertEqual(self.client.post('/api/config', json={'gain': 9}, headers=self.headers).status_code, 422)
+        self.assertEqual(self.client.post('/api/config', json={'token': 'x'}, headers=self.headers).status_code, 422)
+
+    def test_websocket_and_duplicate_start(self):
+        with self.client.websocket_connect('/api/events', headers=self.headers) as socket:
+            self.assertEqual(socket.receive_json()['state'], 'STOPPED')
+        self.client.post('/api/start', json={}, headers=self.headers)
+        self.assertEqual(self.client.post('/api/start', json={}, headers=self.headers).status_code, 409)
+        self.client.post('/api/stop', json={}, headers=self.headers)
+        self.assertTrue(wait_for(lambda: self.control.snapshot()['state'] == 'STOPPED'))
+
+    def test_websocket_rejects_untrusted_origin(self):
+        with self.assertRaises(WebSocketDisconnect):
+            with self.client.websocket_connect('/api/events', headers={'Origin': 'https://evil.example'}):
+                pass
+
+    def test_no_local_neural_imports(self):
+        root = Path(__file__).resolve().parents[1]
+        code = ("import sys; sys.path.insert(0, 'src'); import santa.cloud_dashboard.api; "
+                "assert not {'torch', 'faster_whisper', 'kokoro', 'onnxruntime'}.intersection(sys.modules)")
+        subprocess.run([sys.executable, '-c', code], cwd=root, check=True, timeout=10)
+
+    def test_reset_during_stt_prevents_later_provider_work(self):
+        entered = threading.Event()
+        class STT:
+            def transcribe(self, wav, *, cancel):
+                entered.set(); cancel.wait(2)
+                return SimpleNamespace(text='stale', latency_seconds=0)
+        llm, tts, playback = Mock(), Mock(), Mock()
+        control = SessionController(capture_factory=FakeMic, providers=(STT(), llm, tts, playback))
+        try:
+            control.start()
+            self.assertTrue(wait_for(lambda: control.snapshot()['state'] == 'LISTENING'))
+            control.capture()
+            self.assertTrue(wait_for(lambda: control.snapshot()['state'] == 'CAPTURING'))
+            time.sleep(.04); control.capture()
+            self.assertTrue(entered.wait(2))
+            control.reset()
+            self.assertTrue(wait_for(lambda: control.snapshot()['state'] == 'LISTENING'))
+            self.assertEqual(control.snapshot()['history'], [])
+            llm.respond.assert_not_called(); tts.synthesize.assert_not_called()
+        finally:
+            control.shutdown()
+
+    def test_dropped_manual_frames_do_not_reach_providers(self):
+        class DroppingMic(FakeMic):
+            def __init__(self, **kwargs): self.reads = 0; self.dropped_frames = 0
+            def read_with_diagnostics(self, timeout):
+                self.reads += 1
+                if self.reads == 5: self.dropped_frames += 1024
+                return super().read_with_diagnostics(timeout)
+        stt, llm, tts, playback = Mock(), Mock(), Mock(), Mock()
+        control = SessionController(capture_factory=DroppingMic, providers=(stt, llm, tts, playback))
+        try:
+            control.start()
+            self.assertTrue(wait_for(lambda: control.snapshot()['state'] == 'LISTENING'))
+            control.capture()
+            self.assertTrue(wait_for(lambda: control.snapshot()['state'] == 'CAPTURING'))
+            time.sleep(.04); control.capture()
+            self.assertTrue(wait_for(lambda: bool(control.snapshot()['error'])))
+            stt.transcribe.assert_not_called(); llm.respond.assert_not_called(); tts.synthesize.assert_not_called()
+        finally:
+            control.shutdown()
+
+
+if __name__ == '__main__': unittest.main()

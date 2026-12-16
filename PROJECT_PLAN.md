@@ -1,5 +1,17 @@
 # Project plan
 
+## Phase 9.6.2 — Mock-only dashboard implementation
+
+A separate FastAPI control API and uncompiled Next.js interface have been added.
+The API supervises one manual microphone session using the existing cloud
+pipeline with mock providers only; no live provider or credit use is enabled.
+State, transcripts, audio settings, level and timing reach the frontend through
+REST and WebSocket snapshots. The legacy dashboard is preserved. Origin/Host
+checks, reset, stop and dropped-frame rejection have mock tests. Actual frontend
+build, browser/mobile rendering, physical microphone and speaker acceptance,
+live provider configuration, persistent budgets, calibration and ARM64 remain
+unverified or unimplemented. Production migration is not accepted.
+
 ## Phase 9.6.0 — Full-stack dashboard preparation
 
 Frontend dependency review identified a current Next.js security fix that is

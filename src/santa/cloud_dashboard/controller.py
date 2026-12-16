@@ -1,0 +1,194 @@
+"""Own one microphone and one mock-backed cloud pipeline session."""
+from __future__ import annotations
+
+import array
+import math
+import queue
+import threading
+import time
+from collections import deque
+from dataclasses import asdict
+from types import SimpleNamespace
+from typing import Any
+
+from santa.audio.cloud_pipeline import CloudPipeline
+from santa.audio.cloud_session import CloudAudioSession, State
+from santa.audio.endpoint import EndpointConfig
+
+
+def mock_providers():
+    class STT:
+        def transcribe(self, wav, *, cancel):
+            return SimpleNamespace(text='Mock visitor speech', latency_seconds=0.0)
+    class LLM:
+        def respond(self, text, *, cancel):
+            return SimpleNamespace(text='Hello, my friend!', used_fallback=False)
+        def reset(self): pass
+    class TTS:
+        def synthesize(self, text, *, cancel):
+            return SimpleNamespace(wav=b'mock', first_audio_seconds=0.0)
+    class Playback:
+        def play(self, wav, *, cancel): return time.monotonic()
+        def stop(self): pass
+    return STT(), LLM(), TTS(), Playback()
+
+
+class SessionController:
+    """Microphone is owned by one worker. All visitor data remains in memory."""
+    def __init__(self, *, capture_factory=None, providers=None):
+        self._lock = threading.RLock()
+        self._capture_factory = capture_factory
+        self._providers = providers
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._actions: queue.Queue[str] = queue.Queue(maxsize=4)
+        self._engine: CloudPipeline | None = None
+        self._life: CloudAudioSession | None = None
+        self._state = 'STOPPED'
+        self._error = ''
+        self._generation = 0
+        self._turns = 0
+        self._rms = 0.0
+        self._metrics: dict[str, Any] | None = None
+        self._history: deque[dict[str, str]] = deque(maxlen=16)
+        self._config = {'input_device': None, 'output_device': None, 'gain': 1.0}
+
+    def config(self) -> dict[str, Any]:
+        with self._lock: return dict(self._config)
+
+    def configure(self, values: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if self._thread and self._thread.is_alive(): raise RuntimeError('Stop the session before changing devices')
+            if set(values) - set(self._config): raise ValueError('Unsupported setting')
+            updated = {**self._config, **values}
+            for key in ('input_device', 'output_device'):
+                if updated[key] is not None and (type(updated[key]) is not int or updated[key] < 0):
+                    raise ValueError('Device must be a non-negative index or null')
+            gain = updated['gain']
+            if type(gain) not in (int, float) or not math.isfinite(gain) or not .1 <= gain <= 4:
+                raise ValueError('Gain must be between 0.1 and 4.0')
+            self._config = updated
+            return dict(updated)
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            state = self._life.state.value if self._state == 'ACTIVE' and self._life else self._state
+            return {'state': state, 'generation': self._generation, 'rms': self._rms,
+                    'turns': self._turns, 'history': list(self._history), 'metrics': self._metrics,
+                    'error': self._error, 'mock': True}
+
+    def start(self) -> dict[str, Any]:
+        with self._lock:
+            if self._thread and self._thread.is_alive(): raise RuntimeError('A session is already active')
+            self._stop.clear()
+            self._actions = queue.Queue(maxsize=4)
+            self._history.clear(); self._metrics = None; self._turns = 0; self._error = ''
+            self._generation += 1
+            self._state = 'INITIALIZING'
+            self._thread = threading.Thread(target=self._run, daemon=True, name='olaf-dashboard-audio')
+            self._thread.start()
+            return self.snapshot()
+
+    def capture(self) -> dict[str, str]:
+        with self._lock:
+            if self._state != 'ACTIVE' or not self._life or self._life.state not in (State.LISTENING, State.CAPTURING):
+                raise RuntimeError('Recording is unavailable in the current state')
+            if not self._actions.empty(): raise RuntimeError('An action is already pending')
+            try: self._actions.put_nowait('capture')
+            except queue.Full: raise RuntimeError('Too many pending actions') from None
+            return {'status': 'queued'}
+
+    def reset(self) -> dict[str, str]:
+        with self._lock:
+            engine = self._engine
+            if self._state != 'ACTIVE' or not engine: raise RuntimeError('No active session')
+            self._generation += 1
+            self._history.clear(); self._turns = 0; self._metrics = None
+            engine.reset()
+            try: self._actions.put_nowait('reset')
+            except queue.Full: raise RuntimeError('Too many pending actions') from None
+            return {'status': 'reset'}
+
+    def stop(self) -> dict[str, str]:
+        with self._lock:
+            if not self._thread or not self._thread.is_alive():
+                self._state = 'STOPPED'
+                return {'status': 'stopped'}
+            self._generation += 1; self._history.clear(); self._state = 'STOPPING'; self._stop.set()
+            engine = self._engine
+        if engine: engine.stop()
+        return {'status': 'stopping'}
+
+    def shutdown(self) -> None:
+        self.stop()
+        thread = self._thread
+        if thread: thread.join(timeout=5)
+
+    def _run(self) -> None:
+        from santa.audio.capture import MicrophoneCapture
+        from santa.audio.session_lock import SessionLock
+        factory = self._capture_factory or MicrophoneCapture
+        try:
+            with SessionLock(), factory(device=self._config['input_device'], gain=self._config['gain']) as mic:
+                life = CloudAudioSession(config=EndpointConfig(min_rms=.0036), discard_audio=mic.discard_pending)
+                providers = self._providers or mock_providers()
+                turn_generation: list[int | None] = [None]
+                def observe(role: str, text: str) -> None:
+                    with self._lock:
+                        if self._state == 'ACTIVE' and turn_generation[0] == self._generation:
+                            self._history.append({'role': role, 'text': text})
+                engine = CloudPipeline(life, *providers, transcript_observer=lambda t: observe('visitor', t),
+                                       response_observer=lambda t: observe('olaf', t))
+                token = life.start()
+                with self._lock:
+                    if self._stop.is_set(): return
+                    self._life, self._engine, self._state = life, engine, 'ACTIVE'
+                samples, raw, pending = array.array('f'), array.array('f'), array.array('f')
+                dropped_start = mic.dropped_frames
+                while not self._stop.is_set():
+                    try: action = self._actions.get_nowait()
+                    except queue.Empty: action = None
+                    if action == 'reset':
+                        samples, raw, pending = array.array('f'), array.array('f'), array.array('f')
+                        token = life.generation()
+                    elif action == 'capture' and life.state == State.LISTENING:
+                        mic.discard_pending(); dropped_start = mic.dropped_frames
+                        samples, raw = array.array('f'), array.array('f'); life.begin_manual()
+                    elif action == 'capture' and life.state == State.CAPTURING:
+                        for _ in range(mic.pending_blocks()):
+                            try: b, r, _ = mic.read_with_diagnostics(timeout=0)
+                            except TimeoutError: break
+                            samples.extend(b); raw.extend(r)
+                        if len(samples) > 240000:
+                            samples, raw = array.array('f'), array.array('f')
+                        utterance = life.finish_manual(samples, raw_samples=raw,
+                            dropped_frames=mic.dropped_frames-dropped_start, capture_end=time.monotonic())
+                        samples, raw = array.array('f'), array.array('f')
+                        if utterance:
+                            with self._lock: turn_generation[0] = self._generation
+                            metrics = engine.run_turn(utterance, token, life.cancel)
+                            if metrics:
+                                with self._lock:
+                                    if turn_generation[0] == self._generation:
+                                        self._turns += 1; self._metrics = asdict(metrics)
+                        else:
+                            with self._lock: self._error = 'Recording was too short, quiet or had dropped audio.'
+                    try: block, original, levels = mic.read_with_diagnostics(timeout=.2)
+                    except TimeoutError: continue
+                    with self._lock: self._rms = float(levels['rms_after_gain'])
+                    if life.state == State.CAPTURING:
+                        samples.extend(block); raw.extend(original)
+                        if len(samples) > 240000:
+                            life.finish_manual(array.array('f')); samples, raw = array.array('f'), array.array('f')
+                            with self._lock: self._error = 'Recording exceeded 15 seconds and was discarded.'
+                    elif life.state == State.COOLDOWN:
+                        pending.extend(block)
+                        while len(pending) >= 320:
+                            life.feed(pending[:320]); del pending[:320]
+                engine.stop()
+        except Exception:
+            with self._lock: self._error = 'Session failed. Check the microphone and retry.'; self._state = 'ERROR'
+        finally:
+            with self._lock:
+                self._life = self._engine = None
+                if self._state != 'ERROR': self._state = 'STOPPED'
