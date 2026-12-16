@@ -1,5 +1,48 @@
 # Conversational Santa
 
+## Phase 9.5.6.4 — Speech detection audit
+
+The detector resets the entire quiet counter on a single classified-positive
+frame. In a deterministic 1200 ms experiment, 59 quiet frames followed by one
+positive frame reset the counter to zero; another 60 quiet frames were then
+required to finalize. This demonstrates a mechanism for delayed endpointing,
+not that every physical positive was noise. Temporal voting or consecutive
+continuation confirmation are candidates for controlled study, with quiet
+speech and pauses included; no production parameters or fusion strategy were
+selected. The estimator starts at min RMS / start ratio, and does not adapt
+during active capture. Cold-start ambient noise can prevent initial adaptation.
+
+WebRTC uses 320-sample 16 kHz mono frames converted with clipping to signed
+little-endian PCM16; its instance is recreated on each endpoint reset, not on
+every frame. Reinitialization after rejected short captures may affect results,
+but its physical effect is unproven. The callback queue is bounded and ordered;
+blocks carry no per-block capture timestamps, and drops create unrepresented
+gaps. Manual capture rejects dropped frames; the automatic cloud runner logs
+cumulative drops but does not reject a segment on that basis. This is a known
+reliability gap and automatic acceptance remains blocked. The cause of the
+previous 16 dropped blocks is unconfirmed. Resampling when needed is per block;
+its boundary effects were not measured.
+
+Separate cached-audio benchmarks, each in its own process, gave one finalized
+segment for both backends on 2.74 seconds of synthetic speech plus padding;
+energy used 0.0781 s CPU and 33.03 MiB process peak, WebRTC mode 3 used 0.2188 s
+CPU and 32.92 MiB. Both had zero starts on padded digital silence. These small
+benchmarks include interpreter and audio libraries and do not establish physical
+recognition or acoustic latency. Run separately with:
+
+```powershell
+uv run --no-sync python scripts/benchmark_speech_classifier.py --backend energy
+uv run --no-sync python scripts/benchmark_speech_classifier.py --backend webrtc3
+```
+
+Realtek microphone and speaker were present. Windows reported a Realtek Audio
+Effects Component, but the state of automatic gain, enhancements and noise
+suppression could not be determined from this read-only inventory. No settings
+were changed. Operator-assisted repeated physical tests, playback/rearming,
+hybrid evaluation and a measured temporal-window comparison remain pending;
+the operator deferred participation. Manual capture is the practical existing
+fallback while automatic detection is unverified.
+
 ## Phase 9.5.6.3 — Experimental WebRTC classification
 
 The operator's local two-repeat comparison produced five usable speech trials

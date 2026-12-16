@@ -1,5 +1,17 @@
 # Project plan
 
+## Phase 9.5.6.4 — Speech detection root-cause audit
+
+Confirmed single positive frames reset the entire endpoint quiet timer and
+automatic cloud capture does not reject dropped frames as manual capture does.
+WebRTC instances reset per utterance, not per frame; impact is unproven. Energy
+and WebRTC 3 each produced one segment on cached synthetic speech and none on
+digital silence, measured in separate processes. Physical testing was deferred
+by the operator; system enhancement/AGC settings could not be determined
+read-only. No hybrid or production threshold changes were made. Continue with
+manual capture while measuring temporal voting, dropped-frame recovery and
+repeated physical playback/rearming before automatic acceptance.
+
 ## Phase 9.5.6.3 — Experimental WebRTC speech classification
 
 Installed the explicitly approved optional `webrtcvad-wheels==2.0.14.post1`
