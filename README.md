@@ -1,5 +1,16 @@
 # Conversational Santa
 
+## Phase 9.6.0 — Full-stack migration preparation
+
+The modern Next.js/FastAPI migration is planned in
+[DASHBOARD_MIGRATION_PLAN.md](DASHBOARD_MIGRATION_PLAN.md). Candidate Python
+and frontend dependency manifests and lockfiles are prepared, but no new
+dashboard package has been installed and the new application is not yet built.
+The existing legacy dashboard remains unchanged. A fake-microphone regression
+exercises the automatic runner and confirms that a dropped-frame utterance does
+not reach any mocked provider; it makes no cloud requests. Actual microphone
+and automatic-conversation acceptance remain pending.
+
 ## Phase 9.5.7 — Capture reliability
 
 The standalone automatic capture path now discards incomplete audio when the
