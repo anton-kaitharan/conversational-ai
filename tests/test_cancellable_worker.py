@@ -3,6 +3,7 @@
 import http.server
 import select
 import socket
+import sqlite3
 import sys
 import threading
 import tempfile
@@ -93,6 +94,9 @@ class CancellableTests(unittest.TestCase):
             self.assertEqual(result.text, 'Hello')
             self.assertEqual(ledger.status(ident)['used_input'], 1000)
             self.assertEqual(ledger.status(ident)['used_output'], 10)
+            con = sqlite3.connect(ledger.path)
+            try: self.assertEqual(con.execute('SELECT claimed FROM request_bindings').fetchone(), (1,))
+            finally: con.close()
             with self.assertRaises(BudgetError): worker.transcribe(self.wav, cancel=threading.Event())
             self.assertEqual(ledger.status(ident)['used_requests'], 1)
 

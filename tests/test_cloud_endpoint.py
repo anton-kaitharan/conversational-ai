@@ -7,7 +7,7 @@ import sys
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from santa.audio.cloud_session import CloudAudioSession, State
@@ -18,6 +18,8 @@ from santa.stt.groq import Budget, GroqSTT, GroqSTTConfig, GroqSTTError, wav_fro
 
 class EndpointTests(unittest.TestCase):
     def setUp(self):
+        guard = patch('santa.cloud_dashboard.network_guard.require_loopback')
+        guard.start(); self.addCleanup(guard.stop)
         self.endpoint = EnergyEndpoint()
         self.n = self.endpoint.frame_samples
 

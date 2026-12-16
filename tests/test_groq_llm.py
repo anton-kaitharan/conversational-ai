@@ -115,6 +115,9 @@ class GroqLLMTests(unittest.TestCase):
         self.assertNotIn(PROMPT, result.text)
 
     def setUp(self):
+        # In-memory fixture transports only; test the live guard separately.
+        guard = patch('santa.cloud_dashboard.network_guard.require_loopback')
+        guard.start(); self.addCleanup(guard.stop)
         self.requests = []
 
         def opener(request, timeout):

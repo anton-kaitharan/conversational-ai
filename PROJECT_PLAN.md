@@ -1,5 +1,20 @@
 # Project plan
 
+## Phase 9.6 — Transport hardening: incomplete
+
+Isolated provider workers now claim a one-use, live-scope reservation bound to
+their provider, endpoint and payload. Reservation and claim failures are
+fail-closed; failed starts remain charged. Non-loopback requests are blocked
+before both built-in and injected openers. The latter are trusted code and are
+not a sandbox against arbitrary Python.
+
+Final backend acceptance is **blocked**: standalone provider calls still need a
+shared mandatory transport-level capability boundary and the operator consent
+workflow must be established and reviewed before live execution. Review
+`LIVE_READINESS_CHECKLIST.md` before any later live authorization. No live
+execution is enabled by this checkpoint. Mock fixture tests do not establish
+live readiness. The Next.js candidate and policy remain unchanged.
+
 ## Phase 9.6 — Live-scope reservation preparation
 
 Isolated provider adapters can reserve explicitly authorized live-scope SQLite

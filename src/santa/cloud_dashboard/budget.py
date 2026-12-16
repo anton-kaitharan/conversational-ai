@@ -3,13 +3,24 @@ from __future__ import annotations
 
 import sqlite3
 import math
+import hashlib
+import hmac
+import secrets
 import time
 import uuid
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
 class BudgetError(RuntimeError):
     """Budget unavailable, invalid, or exhausted; provider calls must not proceed."""
+
+
+@dataclass(frozen=True)
+class RequestCapability:
+    """One-use, payload-bound capability; key material is never persisted."""
+    reservation_id: str
+    secret: bytes = field(repr=False)
 
 
 class BudgetLedger:
@@ -93,6 +104,53 @@ class BudgetLedger:
                 con.close()
         except sqlite3.Error:
             raise BudgetError('Could not reserve allowance') from None
+
+    def reserve_bound(self, ident: str, *, provider: str, input_units: int,
+                      output_units: int, payload: bytes) -> RequestCapability:
+        if not isinstance(payload, bytes) or not payload or len(payload) > 20 * 1024 * 1024:
+            raise BudgetError('Invalid request payload')
+        # A failure after this commit remains conservatively accounted for.
+        reservation = self.reserve(ident, scope='live', provider=provider,
+                                   input_units=input_units, output_units=output_units)
+        secret = secrets.token_bytes(32)
+        digest = hmac.new(secret, provider.encode('ascii') + b'\0' + payload, hashlib.sha256).digest()
+        try:
+            con = self._open()
+            try:
+                con.execute('BEGIN IMMEDIATE')
+                con.execute('CREATE TABLE IF NOT EXISTS request_bindings (reservation_id TEXT PRIMARY KEY '
+                            'REFERENCES reservations(id), digest BLOB NOT NULL, claimed INTEGER NOT NULL DEFAULT 0)')
+                con.execute('INSERT INTO request_bindings (reservation_id,digest) VALUES (?,?)', (reservation, digest))
+                con.commit()
+            except Exception:
+                con.rollback(); raise
+            finally: con.close()
+        except sqlite3.Error:
+            raise BudgetError('Could not bind reservation') from None
+        return RequestCapability(reservation, secret)
+
+    def claim_bound(self, capability: RequestCapability, *, provider: str, payload: bytes) -> None:
+        if not isinstance(capability, RequestCapability) or not isinstance(capability.secret, bytes) or len(capability.secret) != 32:
+            raise BudgetError('Invalid request capability')
+        if provider not in ('stt', 'llm', 'tts') or not isinstance(payload, bytes) or not payload or len(payload) > 20 * 1024 * 1024:
+            raise BudgetError('Invalid request binding')
+        digest = hmac.new(capability.secret, provider.encode('ascii') + b'\0' + payload, hashlib.sha256).digest()
+        try:
+            con = self._open()
+            try:
+                con.execute('BEGIN IMMEDIATE')
+                row = con.execute('SELECT b.digest,b.claimed,a.scope,a.provider FROM request_bindings b '
+                    'JOIN reservations r ON r.id=b.reservation_id JOIN allowances a ON a.id=r.allowance_id '
+                    'WHERE b.reservation_id=?', (capability.reservation_id,)).fetchone()
+                if row is None or row[1] or row[2] != 'live' or row[3] != provider or not hmac.compare_digest(row[0], digest):
+                    raise BudgetError('Request capability invalid, mismatched or already used')
+                con.execute('UPDATE request_bindings SET claimed=1 WHERE reservation_id=?', (capability.reservation_id,))
+                con.commit()
+            except Exception:
+                con.rollback(); raise
+            finally: con.close()
+        except (sqlite3.Error, TypeError):
+            raise BudgetError('Could not claim request capability') from None
 
     def status(self, ident: str) -> dict[str, int | str | None]:
         try:

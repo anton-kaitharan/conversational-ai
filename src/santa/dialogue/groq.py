@@ -163,6 +163,8 @@ class Session:
                                      headers={"Authorization": "Bearer " + self.config.api_key,
                                               "Content-Type": "application/json",
                                               "User-Agent": USER_AGENT})
+        from santa.cloud_dashboard.network_guard import require_loopback
+        require_loopback(req.full_url)
         start = time.monotonic()
         first = sentence = None
         text = ""

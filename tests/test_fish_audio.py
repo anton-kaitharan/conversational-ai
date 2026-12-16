@@ -24,6 +24,10 @@ def wav_bytes():
 
 
 class FishAudioTests(unittest.TestCase):
+    def setUp(self):
+        # In-memory fixtures do not contact the provider; live guard has separate tests.
+        guard = patch('santa.cloud_dashboard.network_guard.require_loopback')
+        guard.start(); self.addCleanup(guard.stop)
     def test_key_alias_is_supported_without_network(self):
         with patch.dict("os.environ", {"FISH_AUDIO_API_KEY": "test-only"}, clear=True):
             self.assertTrue(configured_api_key() == "test-only")

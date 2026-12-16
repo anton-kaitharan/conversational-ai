@@ -218,6 +218,8 @@ class GroqSTT:
         })
         if cancel is not None and cancel.is_set():
             raise GroqSTTError("Transcription cancelled")
+        from santa.cloud_dashboard.network_guard import require_loopback
+        require_loopback(request.full_url)
         self.budget.reserve(seconds)  # Failed attempts remain counted for this run.
         started = time.perf_counter()
         try:

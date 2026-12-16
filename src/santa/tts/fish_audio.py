@@ -103,6 +103,8 @@ class FishAudioClient:
         request = urllib.request.Request(ENDPOINT, data=body, method="POST", headers={
             "Authorization": f"Bearer {self._key}", "Content-Type": "application/json", "model": self._model,
         })
+        from santa.cloud_dashboard.network_guard import require_loopback
+        require_loopback(request.full_url)
         started = time.perf_counter()
         first_audio = None
         received = bytearray()

@@ -23,9 +23,18 @@ CHUNK_BYTES = 4096
 MAX_BYTES = 16 * 1024 * 1024
 
 
-def _fetch(events, key: str, voice: str, text: str, endpoint: str) -> None:
+def _fetch(events, key: str, voice: str, text: str, endpoint: str, binding=None) -> None:
     """Child emits bounded raw chunks; no exception or credential text leaves it."""
     try:
+        from santa.cloud_dashboard.network_guard import require_loopback
+        require_loopback(endpoint)
+        if binding is not None:
+            from pathlib import Path
+            from santa.cloud_dashboard.budget import BudgetLedger
+            from santa.cloud_dashboard.live_budget import fish_binding
+            ledger_path, capability, timeout = binding
+            BudgetLedger(Path(ledger_path), timeout_seconds=timeout).claim_bound(
+                capability, provider='tts', payload=fish_binding(text, voice, MODEL_ID, streaming=True, endpoint=endpoint))
         body = json.dumps({"text": text, "reference_id": voice, "format": "pcm", "sample_rate": RATE}).encode()
         req = urllib.request.Request(endpoint, data=body, method="POST", headers={
             "Authorization": "Bearer " + key, "Content-Type": "application/json", "model": MODEL_ID,
@@ -131,9 +140,15 @@ class StreamingFish:
                 self._previous = None
             if cancel.is_set() or not current():
                 raise RuntimeError("Streaming request cancelled")
-            self._limits.reserve_tts(text)
+            reserve_fish = getattr(self._limits, 'reserve_fish', None)
+            if callable(reserve_fish):
+                capability = reserve_fish(text, self._voice, MODEL_ID, streaming=True, endpoint=self._endpoint)
+                binding = (str(self._limits.ledger.path), capability, self._limits.ledger.timeout_seconds)
+            else:
+                self._limits.reserve_tts(text)
+                binding = None
             events = self._ctx.Queue(maxsize=8)
-            process = self._ctx.Process(target=_fetch, args=(events, self._key, self._voice, text, self._endpoint))
+            process = self._ctx.Process(target=_fetch, args=(events, self._key, self._voice, text, self._endpoint, binding))
             process.daemon = True
             self._previous = self._process = process
             process.start()

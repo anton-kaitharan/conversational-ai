@@ -7,14 +7,27 @@ import threading
 import time
 from typing import Any
 
-from santa.dialogue.groq import Config, PROMPT, Session, serialize_request
+from santa.dialogue.groq import Config, PROMPT, Session, URL as LLM_URL, serialize_request
 from santa.dialogue.policy import sanitize_visitor_text
-from santa.tts.fish_audio import FishAudioClient
+from santa.tts.fish_audio import ENDPOINT as FISH_URL, FishAudioClient
 from santa.stt.process_memory import sample_combined_mib
 
 
-def _child(pipe, kind, config, text, history):
+def _child(pipe, kind, config, text, history, binding=None):
     try:
+        if binding is not None:
+            from pathlib import Path
+            from santa.cloud_dashboard.budget import BudgetLedger
+            from santa.cloud_dashboard.live_budget import fish_binding
+            ledger_path, capability, timeout = binding
+            if kind == 'llm':
+                messages = [{'role': 'system', 'content': PROMPT}, *history, {'role': 'user', 'content': text}]
+                payload = LLM_URL.encode('utf-8') + b'\0' + serialize_request(config, messages)
+            else:
+                _, voice, model = config
+                payload = fish_binding(text, voice, model, streaming=False, endpoint=FISH_URL)
+            BudgetLedger(Path(ledger_path), timeout_seconds=timeout).claim_bound(
+                capability, provider=kind, payload=payload)
         if kind == "llm":
             session = Session(config)
             session.history = history
@@ -49,7 +62,7 @@ class IsolatedCall:
             except (OSError, ValueError, AssertionError):
                 pass
 
-    def run(self, kind: str, config: Any, text: str, history: list, cancel: threading.Event):
+    def run(self, kind: str, config: Any, text: str, history: list, cancel: threading.Event, binding=None):
         if not self._lock.acquire(blocking=False):
             raise RuntimeError("Provider worker is still active")
         parent = child = process = None
@@ -62,7 +75,7 @@ class IsolatedCall:
             if cancel.is_set():
                 raise RuntimeError("Request cancelled")
             parent, child = self._ctx.Pipe(duplex=False)
-            process = self._ctx.Process(target=_child, args=(child, kind, config, text, history))
+            process = self._ctx.Process(target=_child, args=(child, kind, config, text, history, binding))
             process.daemon = True
             self._previous = process
             process.start()
@@ -147,9 +160,16 @@ class IsolatedLLM:
         messages = [{"role": "system", "content": PROMPT}, *history, {"role": "user", "content": text}]
         if cancel.is_set():
             raise RuntimeError('Request cancelled')
-        reservation = self.limits.reserve_llm_values(len(serialize_request(self.config, messages)),
-                                                     self.config.max_completion_tokens)
-        result, updated = self._worker.run("llm", self.config, text, history, cancel)
+        body = serialize_request(self.config, messages)
+        reserve_request = getattr(self.limits, 'reserve_llm_request', None)
+        if callable(reserve_request):
+            capability = reserve_request(body, self.config.max_completion_tokens, LLM_URL)
+            binding = (str(self.limits.ledger.path), capability, self.limits.ledger.timeout_seconds)
+            reservation = capability.reservation_id
+        else:
+            reservation = self.limits.reserve_llm_values(len(body), self.config.max_completion_tokens)
+            binding = None
+        result, updated = self._worker.run("llm", self.config, text, history, cancel, binding)
         record = getattr(self.limits, 'record_llm_usage', None)
         if callable(record) and reservation is not None:
             record(reservation, result)
@@ -176,8 +196,14 @@ class IsolatedFish:
         try:
             if cancel.is_set():
                 raise RuntimeError("Request cancelled")
-            self.limits.reserve_tts(text)
-            result, _ = self._worker.run("tts", self._config, text, [], cancel)
+            reserve_fish = getattr(self.limits, 'reserve_fish', None)
+            if callable(reserve_fish):
+                capability = reserve_fish(text, self._config[1], self._config[2], streaming=False, endpoint=FISH_URL)
+                binding = (str(self.limits.ledger.path), capability, self.limits.ledger.timeout_seconds)
+            else:
+                self.limits.reserve_tts(text)
+                binding = None
+            result, _ = self._worker.run("tts", self._config, text, [], cancel, binding)
             return result
         finally:
             self._submission_lock.release()

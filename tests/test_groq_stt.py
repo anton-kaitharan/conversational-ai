@@ -33,6 +33,10 @@ def client(opener, budget=None):
 
 
 class GroqSTTTests(unittest.TestCase):
+    def setUp(self):
+        # These tests use in-memory fixture transports; live guard is tested separately.
+        guard = patch('santa.cloud_dashboard.network_guard.require_loopback')
+        guard.start(); self.addCleanup(guard.stop)
     def test_permission_codes_are_allowlisted_and_server_text_is_hidden(self):
         for code in ("model_permission_blocked_org", "model_permission_blocked_project", "unknown-secret"):
             payload = json.dumps({"error": {"code": code, "message": "fake-secret"}}).encode()

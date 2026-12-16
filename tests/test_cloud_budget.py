@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from santa.cloud_dashboard.budget import BudgetError, BudgetLedger
+from santa.cloud_dashboard.budget import BudgetError, BudgetLedger, RequestCapability
 from santa.cloud_dashboard.controller import mock_providers
 from santa.audio.wav_pcm import wav_from_pcm
 
@@ -65,7 +65,7 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(self.ledger.status(ident)['used_input'], 50)
 
     def test_scope_and_provider_are_isolated(self):
-        ident = self.allow(scope='live')
+        ident = self.allow(scope='live', outputs=50)
         with self.assertRaises(BudgetError):
             self.ledger.reserve(ident, scope='mock', provider='tts', input_units=1, output_units=0)
         with self.assertRaises(BudgetError):
@@ -134,6 +134,48 @@ class BudgetTests(unittest.TestCase):
         _, _, tts, _ = mock_providers(ledger=self.ledger, allowances={'tts': ident})
         tts.synthesize('PRIVATE_TEST_SENTINEL_PHRASE', cancel=threading.Event())
         self.assertNotIn(b'PRIVATE_TEST_SENTINEL_PHRASE', self.path.read_bytes())
+
+    def test_bound_capability_is_one_use_and_payload_specific(self):
+        ident = self.allow(scope='live', outputs=50)
+        capability = self.ledger.reserve_bound(ident, provider='tts', input_units=5, output_units=5,
+                                               payload=b'private words')
+        with self.assertRaises(BudgetError): self.ledger.claim_bound(capability, provider='tts', payload=b'other')
+        with self.assertRaises(BudgetError): self.ledger.claim_bound(capability, provider='llm', payload=b'private words')
+        with self.assertRaises(BudgetError): self.ledger.claim_bound(RequestCapability(capability.reservation_id, b'x'*32), provider='tts', payload=b'private words')
+        self.ledger.claim_bound(capability, provider='tts', payload=b'private words')
+        with self.assertRaises(BudgetError): self.ledger.claim_bound(capability, provider='tts', payload=b'private words')
+        self.assertNotIn(b'private words', self.path.read_bytes())
+
+    def test_concurrent_capability_claim_is_single_use(self):
+        ident = self.allow(scope='live', outputs=50)
+        capability = self.ledger.reserve_bound(ident, provider='tts', input_units=5, output_units=5, payload=b'hello')
+        def claim(_):
+            try:
+                BudgetLedger(self.path).claim_bound(capability, provider='tts', payload=b'hello')
+                return True
+            except BudgetError: return False
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            self.assertEqual(sum(pool.map(claim, range(16))), 1)
+
+    def test_concurrent_capability_claim_across_processes(self):
+        ident = self.allow(scope='live', outputs=50)
+        capability = self.ledger.reserve_bound(ident, provider='tts', input_units=5, output_units=5, payload=b'hello')
+        code = ("import sys; from pathlib import Path; sys.path.insert(0,'src'); "
+                "from santa.cloud_dashboard.budget import BudgetLedger,RequestCapability; "
+                "c=RequestCapability(sys.argv[2],bytes.fromhex(sys.stdin.readline().strip())); "
+                "BudgetLedger(Path(sys.argv[1])).claim_bound(c,provider='tts',payload=b'hello')")
+        root = Path(__file__).resolve().parents[1]
+        workers = [subprocess.Popen([sys.executable, '-c', code, str(self.path), capability.reservation_id],
+                                    cwd=root, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, text=True) for _ in range(6)]
+        for worker in workers:
+            worker.stdin.write(capability.secret.hex() + '\n'); worker.stdin.close()
+        self.assertEqual(sum(worker.wait(timeout=20) == 0 for worker in workers), 1)
+
+    def test_mock_allowance_cannot_create_live_capability(self):
+        ident = self.allow(scope='mock')
+        with self.assertRaises(BudgetError):
+            self.ledger.reserve_bound(ident, provider='tts', input_units=5, output_units=5, payload=b'hello')
 
 
 if __name__ == '__main__': unittest.main()

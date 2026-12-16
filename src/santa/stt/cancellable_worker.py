@@ -16,8 +16,16 @@ from santa.stt.groq import Budget, GroqSTT, GroqSTTConfig, GroqSTTError, Transcr
 from santa.stt.process_memory import sample_combined_mib
 
 
-def _request_process(sender: Connection, config: GroqSTTConfig, wav: bytes, endpoint: str) -> None:
+def _request_process(sender: Connection, config: GroqSTTConfig, wav: bytes, endpoint: str,
+                     binding=None) -> None:
     try:
+        if binding is not None:
+            from pathlib import Path
+            from santa.cloud_dashboard.budget import BudgetLedger
+            from santa.cloud_dashboard.live_budget import stt_binding
+            ledger_path, capability, timeout = binding
+            BudgetLedger(Path(ledger_path), timeout_seconds=timeout).claim_bound(
+                capability, provider='stt', payload=stt_binding(wav, config, endpoint))
         import santa.stt.groq as provider
         provider.ENDPOINT = endpoint
         duration = audio_seconds(wav)
@@ -74,9 +82,15 @@ class CancellableSTTWorker:
             if cancel.is_set():
                 raise GroqSTTError("Transcription cancelled")
             duration = audio_seconds(wav)
-            self.budget.reserve(duration)
+            reserve_audio = getattr(self.budget, 'reserve_audio', None)
+            if callable(reserve_audio):
+                capability = reserve_audio(wav, self.config, self.endpoint)
+                binding = (str(self.budget.ledger.path), capability, self.budget.ledger.timeout_seconds)
+            else:
+                self.budget.reserve(duration)
+                binding = None
             parent, child = self._ctx.Pipe(duplex=False)
-            process = self._ctx.Process(target=_request_process, args=(child, self.config, wav, self.endpoint),
+            process = self._ctx.Process(target=_request_process, args=(child, self.config, wav, self.endpoint, binding),
                                         name="cloud-stt-request")
             process.daemon = True
             self._process = process

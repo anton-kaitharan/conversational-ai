@@ -1,5 +1,28 @@
 # Conversational Santa
 
+## Phase 9.6 — Offline transport hardening checkpoint
+
+Live execution remains **disabled**. Isolated STT, LLM and buffered and streaming
+Fish adapters now bind a committed live-scope reservation to the provider,
+destination and request using an HMAC and an ephemeral capability secret. The
+worker claims it once in a SQLite transaction before proceeding. Only the keyed
+digest and claim status are stored; audio and conversation text are not stored in
+the ledger. A failure after reservation remains charged. Mock allowances cannot
+authorize these bound reservations. This is a trusted-process boundary, not a
+defense against malicious Python code in the process.
+
+Caller-side destination checks now run before custom opener hooks as well as
+inside the built-in transports. Only HTTP loopback fixtures are supported; the
+built-in transports reject redirects. A trusted custom opener can itself ignore
+its request and perform other operations, and test patches are not a security
+boundary. Standalone provider clients still lack a shared, mandatory
+capability-claiming transport. The existing programmatic allowance creation also
+does not by itself establish an independently verified operator consent flow.
+These are blockers for live acceptance: do not enable remote transports until
+all entry points have been integrated and audited. See
+`LIVE_READINESS_CHECKLIST.md`. No real provider request or live allowance was
+made in this checkpoint.
+
 ## Phase 9.6 — Live-scope budget enforcement preparation
 
 `LiveLimits` requires three explicitly authorized SQLite allowances with matching
@@ -16,9 +39,9 @@ exhaustion fail closed. Failed and cancelled attempts remain reserved.
 
 Built-in Groq and Fish HTTP transports are deliberately restricted to loopback
 fixtures; real network provider execution and the dashboard live mode remain
-disabled. The standalone provider APIs also support custom injected openers for
-tests; those injection hooks are trusted code and are not independently protected
-by the built-in transport guard. Before enabling live traffic, audit and enforce
+disabled. The standalone provider APIs also support trusted custom injected
+openers for tests; caller-side destination checks precede those hooks. Before
+enabling live traffic, audit and enforce
 durable reservations at every transport entry point, including standalone
 scripts and injected transports, and verify full cancellation and allowance
 binding. Do not remove the loopback guard as a shortcut. Application reservations
