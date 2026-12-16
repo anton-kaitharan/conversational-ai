@@ -1,5 +1,17 @@
 # Project plan
 
+## Phase 9.6 — Mock dashboard build and browser verification
+
+The approved frozen frontend install and Next.js static export completed; the
+FastAPI server serves the export on localhost. TypeScript and 302 applicable
+offline tests passed, excluding one local-model test. Browser testing used a
+synthetic microphone fixture and verified manual capture, mock history, reset,
+stop, settings, diagnostics and reconnection. Physical audio and live cloud
+testing remain separate. The browser environments rejected fullscreen; the
+event layout remains usable with a visible warning. Raspberry Pi ARM64 and
+attributable browser memory remain unverified. Next.js 16.5.2 and the candidate
+lockfile are unchanged; no release-age policy was bypassed.
+
 ## Phase 9.6 — Offline backend acceptance checkpoint
 
 The runner rejects live execution, standalone provider transports remain

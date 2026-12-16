@@ -1,5 +1,48 @@
 # Conversational Santa
 
+## Phase 9.6 — Built mock dashboard
+
+The approved frozen installation completed with Next.js 16.5.2. The production
+build exports static files to `frontend/out`; the FastAPI server serves that
+directory when present. Start the single-service mock dashboard from the project
+root with:
+
+```powershell
+uv run --no-sync python scripts/olaf_api.py
+```
+
+Open http://127.0.0.1:8766. Press Ctrl+C in the server terminal to stop it.
+The dashboard uses manual capture and mocked, buffered output; it does not
+submit cloud requests. For development, keep the API running and use a second
+terminal:
+
+```powershell
+Set-Location 'E:\CCE\Projects\IEDC - Robotic Santa\Coversational Santa\frontend'
+$env:TEMP = 'E:\CCE\uv-temp'
+$env:TMP = $env:TEMP
+$env:npm_config_cache = 'E:\CCE\pnpm-cache'
+$env:NEXT_TELEMETRY_DISABLED = '1'
+pnpm dev --hostname 127.0.0.1 --port 3001
+```
+
+Open http://127.0.0.1:3001 for development. To rebuild the static export, use
+the same E: environment and run `pnpm run build`; `pnpm run typecheck` checks
+TypeScript. No lint script is configured. The application was tested with a
+paced synthetic microphone fixture, not physical audio. It showed one mock turn,
+reset and stop, device enumeration, diagnostics and WebSocket reconnection.
+Actual fullscreen was rejected by the tested browser environments; event layout
+remains available and displays an explanation. Physical audio, live providers,
+Raspberry Pi ARM64, and provider-side billing remain unverified.
+
+Frozen installation reused 122 of 126 platform packages and downloaded four.
+Approximately 446 MiB additional E: disk was used through the build, based on
+free-space snapshots; this is not a download-size measurement. Point-in-time
+working sets were 135.6 MiB for the development Node process, 39.7 MiB for the
+synthetic-fixture backend and 57.7 MiB for the production FastAPI process after
+device enumeration. Browser memory was not isolated from existing tabs. The
+302 applicable offline tests passed; one local Silero inference test was
+excluded under the no-local-model constraint. No cloud requests were made.
+
 ## Phase 9.6 — Offline backend acceptance
 
 The dashboard is mock-only and the standalone conversation runner rejects live

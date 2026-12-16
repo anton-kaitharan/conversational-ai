@@ -73,6 +73,15 @@ class CloudDashboardTests(unittest.TestCase):
         self.assertEqual(self.client.get('/api/status', headers={'Host': 'evil.example'}).status_code, 403)
         self.assertEqual(self.client.post('/api/config', json={'gain': 9}, headers=self.headers).status_code, 422)
         self.assertEqual(self.client.post('/api/config', json={'token': 'x'}, headers=self.headers).status_code, 422)
+        self.assertEqual(self.client.post('/api/config', json={'gain': 1.0},
+                         headers={'Origin': 'http://127.0.0.1:3001'}).status_code, 200)
+
+    def test_reset_clears_recoverable_error(self):
+        self.client.post('/api/start', json={}, headers=self.headers)
+        self.assertTrue(wait_for(lambda: self.control.snapshot()['state'] == 'LISTENING'))
+        self.control._error = 'Previous recording was too quiet.'
+        self.assertEqual(self.client.post('/api/reset', json={}, headers=self.headers).status_code, 200)
+        self.assertEqual(self.control.snapshot()['error'], '')
 
     def test_websocket_and_duplicate_start(self):
         with self.client.websocket_connect('/api/events', headers=self.headers) as socket:
@@ -81,6 +90,7 @@ class CloudDashboardTests(unittest.TestCase):
         self.assertEqual(self.client.post('/api/start', json={}, headers=self.headers).status_code, 409)
         self.client.post('/api/stop', json={}, headers=self.headers)
         self.assertTrue(wait_for(lambda: self.control.snapshot()['state'] == 'STOPPED'))
+        self.assertEqual(self.control.snapshot()['rms'], 0.0)
 
     def test_websocket_rejects_untrusted_origin(self):
         with self.assertRaises(WebSocketDisconnect):

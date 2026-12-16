@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from santa.cloud_dashboard.controller import SessionController
 
 ORIGINS = {'http://127.0.0.1:3000', 'http://localhost:3000',
+           'http://127.0.0.1:3001', 'http://localhost:3001',
            'http://127.0.0.1:8766', 'http://localhost:8766'}
 HOSTS = {'127.0.0.1:8766', 'localhost:8766', 'testserver'}
 

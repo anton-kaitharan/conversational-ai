@@ -163,7 +163,7 @@ class SessionController:
             engine = self._engine
             if self._state != 'ACTIVE' or not engine: raise RuntimeError('No active session')
             self._generation += 1
-            self._history.clear(); self._turns = 0; self._metrics = None
+            self._history.clear(); self._turns = 0; self._metrics = None; self._error = ''
             engine.reset()
             try: self._actions.put_nowait('reset')
             except queue.Full: raise RuntimeError('Too many pending actions') from None
@@ -213,6 +213,7 @@ class SessionController:
                         token = life.generation()
                     elif action == 'capture' and life.state == State.LISTENING:
                         mic.discard_pending(); dropped_start = mic.dropped_frames
+                        with self._lock: self._error = ''
                         samples, raw = array.array('f'), array.array('f'); life.begin_manual()
                     elif action == 'capture' and life.state == State.CAPTURING:
                         for _ in range(mic.pending_blocks()):
@@ -257,4 +258,5 @@ class SessionController:
         finally:
             with self._lock:
                 self._life = self._engine = None
+                self._rms = 0.0
                 if self._state != 'ERROR': self._state = 'STOPPED'
