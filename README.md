@@ -2,6 +2,13 @@
 
 ## Phase 9.6.0 — Full-stack migration preparation
 
+Frontend dependency review retains security-patched Next.js 16.5.2 and changes
+the candidate Lucide pin to 1.92.0. Next and its companion packages remain
+inside pnpm's default 24-hour minimum release age at review time. No package
+was installed, no policy exception was introduced, and the candidate lockfile
+has not been frozen-install tested. See `DASHBOARD_MIGRATION_PLAN.md` for the
+security advisory, conservative eligibility time, audit result and storage limits.
+
 The approved backend installation completed with `uv sync --locked --inexact
 --extra cloud-dashboard`: five packages were added and none removed. FastAPI,
 Uvicorn, Pydantic and websockets imported; a minimal FastAPI smoke server

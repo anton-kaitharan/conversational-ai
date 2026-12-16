@@ -1,5 +1,61 @@
 # Olaf dashboard migration plan
 
+## Frontend policy resolution candidate (2026-12-16)
+
+The active pnpm configuration contains no explicit minimum-release-age setting;
+pnpm 11's documented default is 1440 minutes. At the earlier install cutoff
+2026-12-15 13:44:57.971 UTC, registry publication metadata for the original
+189-package lock showed 11 versions younger than the cutoff: `next@16.5.2`,
+`@next/env@16.5.2`, all eight locked `@next/swc-*` 16.5.2 platform binaries,
+and `lucide-react@1.93.0`. This includes non-Windows optional variants. Registry
+metadata for all 189 entries was ultimately checked; one initially timed out
+and was separately verified as older. Earlier lockfile-only resolution printed
+14 automatically generated exclusions; Motion entries were already older than
+the actual install cutoff, so that list was not equivalent to the rejected set.
+No exclusion file was retained and no security policy was changed.
+
+The candidate changes only `lucide-react` from 1.93.0 to 1.92.0, published
+2026-12-15 06:13:50 UTC and already older than 24 hours at review. Registry
+metadata shows identical React peer requirements and no runtime dependencies;
+the lockfile integrity and snapshot were edited from official registry
+metadata. The candidate was audited but has not been validated by a frozen
+install or a build. Its Next.js entries remain too young for the policy at
+review time. Registry `time` metadata lists `next@16.5.2` at 2026-12-15
+18:55:01.941 UTC, so a conservative estimated eligibility time is 2026-12-16
+18:55:02 UTC (2026-12-17 00:25:02 IST), subject to rechecking policy and
+registry metadata. The prior pnpm error displayed an earlier Next publication
+timestamp; the later registry timestamp is used conservatively. The eight SWC
+variants and `@next/env` have earlier listed times. This is not an install
+authorization or a guarantee the future install will pass.
+
+Next.js 16.5.1 and earlier in the 16.x line are affected by
+[GHSA-v7pf-f7p7-pj9g](https://github.com/vercel/next.js/security/advisories/GHSA-v7pf-f7p7-pj9g);
+16.5.2 is patched. The patched 15.x alternative 15.5.31 was published even
+later, at 2026-12-15 21:16 UTC, and is also too young. Therefore waiting is
+safer than selecting an older affected Next release. `pnpm audit --audit-level
+low --json` returned zero known advisories for this candidate; this is not a
+guarantee of absence of vulnerabilities. The [16.5.2 release notes](https://github.com/vercel/next.js/releases/tag/v16.5.2)
+list further security fixes. pnpm 11.28.13 later documented a policy-check issue
+when registries change; no registry change is planned here, but pnpm 11.25.0
+should not be treated as immune to all package-manager vulnerabilities.
+
+Next 16.5.2 advertises Node >=20.9 and React 19 compatibility; TypeScript 5.9.3
+exceeds the documented 5.1 minimum. The observed pnpm 11.25.0 executable reports
+its bundled Node 24.24.0 user agent, while `node --version` on PATH is 22.18.0.
+Actual development and production build compatibility remains untested.
+Earlier interrupted install populated E: by approximately 319.53 MiB, but its
+Next directory is incomplete and its SWC package directory is empty. Next and
+Windows SWC advertise about 299 MiB unpacked together; the new Lucide package
+is about 35.6 MiB unpacked. Some cache objects may be reusable; exact incremental
+disk use and compressed download remain unknown. Keep at least the original
+1 GiB free-space planning allowance and stop for unexpected requirements.
+
+After eligibility, and only after separate install approval, re-run policy and
+security checks, then attempt the frozen install without overrides, with pnpm
+store, npm cache, TEMP, dependencies and build output on E:. Do not alter the
+backend environment or legacy dashboard. Raspberry Pi ARM64 and static export
+remain unverified.
+
 Status: backend dependencies installed after approval. Frozen frontend install
 stopped on pnpm minimum-release-age policy; partial packages remain on E:.
 Application implementation and live API access remain pending.

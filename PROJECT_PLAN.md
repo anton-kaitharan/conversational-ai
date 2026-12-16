@@ -2,6 +2,12 @@
 
 ## Phase 9.6.0 — Full-stack dashboard preparation
 
+Frontend dependency review identified a current Next.js security fix that is
+still within pnpm's minimum-release-age window. The candidate Lucide pin was
+changed to an eligible version; Next remains pinned to its security-patched
+version. Frozen installation and build are still blocked until the age policy
+is satisfied and installation is separately approved. See the migration plan.
+
 The user requested Next.js/React with a FastAPI backend, replacing the earlier
 vanilla dashboard plan. The architecture and dependency sizes are recorded in
 `DASHBOARD_MIGRATION_PLAN.md`. The approved backend dependencies installed and a
