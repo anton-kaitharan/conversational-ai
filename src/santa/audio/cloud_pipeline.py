@@ -102,6 +102,8 @@ class CloudPipeline:
         try:
             if not self.life.current(generation):
                 return None
+            if getattr(utterance, 'dropped_frames', 0):
+                raise PipelineError('Dropped microphone frames; utterance rejected before submission')
             wav = encode_audio(utterance.samples)
             prepared = self.clock()
             transcript = self.stt.transcribe(wav, cancel=cancel)

@@ -7,7 +7,7 @@ import threading
 import time
 from typing import Any
 
-from santa.dialogue.groq import Config, PROMPT, Session
+from santa.dialogue.groq import Config, PROMPT, Session, serialize_request
 from santa.dialogue.policy import sanitize_visitor_text
 from santa.tts.fish_audio import FishAudioClient
 from santa.stt.process_memory import sample_combined_mib
@@ -112,6 +112,7 @@ class IsolatedLLM:
         config.validate()
         self.config, self.limits, self.inactivity_seconds = config, limits, inactivity_seconds
         self._worker, self._lock = IsolatedCall(), threading.RLock()
+        self._submission_lock = threading.Lock()
         self._history = []
         self._revision = 0
         self._last = None
@@ -126,6 +127,16 @@ class IsolatedLLM:
         self._worker.cancel_active()
 
     def respond(self, text: str, *, cancel: threading.Event):
+        if not self._submission_lock.acquire(blocking=False):
+            raise RuntimeError('LLM request already active')
+        try:
+            return self._respond(text, cancel=cancel)
+        finally:
+            self._submission_lock.release()
+
+    def _respond(self, text: str, *, cancel: threading.Event):
+        if cancel.is_set():
+            raise RuntimeError('Request cancelled')
         text = sanitize_visitor_text(text.strip())
         if not text or len(text) > 2000:
             raise ValueError("Invalid visitor text")
@@ -133,10 +144,15 @@ class IsolatedLLM:
             if self._last is not None and time.monotonic() - self._last >= self.inactivity_seconds:
                 self.reset()
             history, revision = list(self._history), self._revision
-        messages = [{"content": PROMPT}, *history, {"content": text}]
-        self.limits.reserve_llm_values(sum(len(item["content"].encode("utf-8")) for item in messages),
-                                       self.config.max_completion_tokens)
+        messages = [{"role": "system", "content": PROMPT}, *history, {"role": "user", "content": text}]
+        if cancel.is_set():
+            raise RuntimeError('Request cancelled')
+        reservation = self.limits.reserve_llm_values(len(serialize_request(self.config, messages)),
+                                                     self.config.max_completion_tokens)
         result, updated = self._worker.run("llm", self.config, text, history, cancel)
+        record = getattr(self.limits, 'record_llm_usage', None)
+        if callable(record) and reservation is not None:
+            record(reservation, result)
         with self._lock:
             if revision != self._revision or cancel.is_set():
                 raise RuntimeError("Request cancelled")
@@ -149,13 +165,19 @@ class IsolatedFish:
     def __init__(self, key: str, voice: str, model: str, limits) -> None:
         FishAudioClient(key, voice_id=voice, model_id=model)
         self._config, self._worker, self.limits = (key, voice, model), IsolatedCall(), limits
+        self._submission_lock = threading.Lock()
 
     def cancel_active(self) -> None:
         self._worker.cancel_active()
 
     def synthesize(self, text: str, *, cancel: threading.Event):
-        if cancel.is_set():
-            raise RuntimeError("Request cancelled")
-        self.limits.reserve_tts(text)
-        result, _ = self._worker.run("tts", self._config, text, [], cancel)
-        return result
+        if not self._submission_lock.acquire(blocking=False):
+            raise RuntimeError('TTS request already active')
+        try:
+            if cancel.is_set():
+                raise RuntimeError("Request cancelled")
+            self.limits.reserve_tts(text)
+            result, _ = self._worker.run("tts", self._config, text, [], cancel)
+            return result
+        finally:
+            self._submission_lock.release()

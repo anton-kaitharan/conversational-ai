@@ -53,13 +53,15 @@ def mock_providers(*, ledger=None, allowances=None):
 
 class SessionController:
     """Microphone is owned by one worker. All visitor data remains in memory."""
-    def __init__(self, *, capture_factory=None, providers=None, mock_ledger=None, mock_allowances=None):
+    def __init__(self, *, capture_factory=None, providers=None, mock_ledger=None, mock_allowances=None,
+                 live_ledger=None, live_allowances=None):
         self._lock = threading.RLock()
         self._capture_factory = capture_factory
         self._providers = providers
         if providers is not None and mock_ledger is not None:
             raise ValueError('Mock ledger may only wrap the built-in mock providers')
         self._mock_ledger, self._mock_allowances = mock_ledger, mock_allowances
+        self._live_ledger, self._live_allowances = live_ledger, live_allowances
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._actions: queue.Queue[str] = queue.Queue(maxsize=4)
@@ -108,6 +110,21 @@ class SessionController:
                                    for key, value in (self._mock_allowances or {}).items()}}
         except BudgetError:
             return {'mode': 'mock', 'tracking': True, 'error': 'Allowance ledger unavailable', 'allowances': {}}
+
+    def live_budget_status(self) -> dict[str, Any]:
+        if self._live_ledger is None:
+            return {'tracking': False, 'live_enabled': False, 'allowances': {}}
+        from santa.cloud_dashboard.budget import BudgetError
+        try:
+            result = {}
+            for provider, ident in (self._live_allowances or {}).items():
+                value = self._live_ledger.status(ident)
+                if provider not in ('stt', 'llm', 'tts') or value['scope'] != 'live' or value['provider'] != provider:
+                    raise BudgetError('Invalid allowance')
+                result[provider] = value
+            return {'tracking': True, 'live_enabled': False, 'allowances': result}
+        except BudgetError:
+            return {'tracking': True, 'live_enabled': False, 'error': 'Allowance ledger unavailable', 'allowances': {}}
 
     def start(self) -> dict[str, Any]:
         with self._lock:

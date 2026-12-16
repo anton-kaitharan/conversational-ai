@@ -3,6 +3,7 @@
 import http.server
 import sys
 import threading
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -103,6 +104,42 @@ class StreamingTests(unittest.TestCase):
             player.synthesize_and_play("Hello", cancel=threading.Event(),
                                        on_start=lambda: True, current=lambda: True)
         self.assertFalse(self.events)
+
+    def test_live_ledger_reserves_once_before_stream(self):
+        from santa.cloud_dashboard.budget import BudgetLedger, BudgetError
+        from santa.cloud_dashboard.live_budget import LiveLimits
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = BudgetLedger(Path(directory) / 'limits.sqlite3')
+            ids = {provider: ledger.authorize(scope='live', provider=provider, requests=1,
+                    input_units=10000, output_units=10000, confirmed=True) for provider in ('stt', 'llm', 'tts')}
+            self.limits = LiveLimits(ledger, ids)
+            player = self.make()
+            player.synthesize_and_play('Hello', cancel=threading.Event(), on_start=lambda: True, current=lambda: True)
+            with self.assertRaises(BudgetError):
+                player.synthesize_and_play('Hello', cancel=threading.Event(), on_start=lambda: True, current=lambda: True)
+            self.assertEqual(len(self.events), 1)
+            status = ledger.status(ids['tts'])
+            self.assertEqual((status['used_requests'], status['used_input'], status['used_output']), (1, 5, 5))
+
+    def test_interrupted_live_ledger_stream_is_not_refunded(self):
+        from santa.cloud_dashboard.budget import BudgetLedger, BudgetError
+        from santa.cloud_dashboard.live_budget import LiveLimits
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = BudgetLedger(Path(directory) / 'limits.sqlite3')
+            ids = {provider: ledger.authorize(scope='live', provider=provider, requests=1,
+                    input_units=10000, output_units=10000, confirmed=True) for provider in ('stt', 'llm', 'tts')}
+            self.limits = LiveLimits(ledger, ids)
+            player = self.make('/stall'); cancelled = threading.Event(); errors = []
+            def run():
+                try: player.synthesize_and_play('Hello', cancel=cancelled, on_start=lambda: True, current=lambda: True)
+                except RuntimeError: errors.append(True)
+            thread = threading.Thread(target=run); thread.start()
+            self.assertTrue(self.ready.wait(8)); cancelled.set(); player.cancel_active(); thread.join(3)
+            self.assertFalse(thread.is_alive()); self.assertEqual(errors, [True])
+            self.assertEqual(ledger.status(ids['tts'])['used_requests'], 1)
+            with self.assertRaises(BudgetError):
+                player.synthesize_and_play('Hello', cancel=threading.Event(), on_start=lambda: True, current=lambda: True)
+            self.assertEqual(len(self.events), 1)
 
     def test_odd_pcm_and_network_interruption_fail(self):
         for payload, path in ((b"\x01" * 5001, "/delay"), (self.payload, "/interrupt"), (b"RIFF" + b"\0"*8000, "/delay")):

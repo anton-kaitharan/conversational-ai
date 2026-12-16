@@ -1,13 +1,30 @@
 # Project plan
 
+## Phase 9.6 — Live-scope reservation preparation
+
+Isolated provider adapters can reserve explicitly authorized live-scope SQLite
+allowances, including full serialized LLM request bytes, token allowance,
+STT audio/billable duration and Fish characters/UTF-8 bytes. Provider-reported
+LLM tokens are stored as numeric metadata. Dropped frames are rejected before
+the cloud pipeline invokes STT. Local-loopback fixture tests cover the isolated
+STT and streaming boundaries; no live provider execution is enabled.
+
+This is not complete transport-wide enforcement: built-in HTTP transports are
+currently blocked from non-loopback endpoints and custom injected openers are
+trusted test seams. Before any live enablement, require durable authorization
+at every provider transport entry point, including standalone and injected
+transports, and review provider-side quota, validation and cancellation. The
+mock dashboard remains the only enabled execution mode. Frontend budget source
+is uncompiled, and static export/physical acceptance remain pending.
+
 ## Phase 9.6 — Persistent mock authorization ledger
 
 Added an explicitly authorized, additive SQLite reservation ledger with atomic
 cross-process updates, mock/live scope isolation and conservative accounting.
 Mock-provider boundaries can use individually authorized mock allowances; no
 allowance is automatically created and no HTTP route can authorize one. Live
-providers remain disabled and their actual submission boundaries are not yet
-connected to the ledger. Only numeric operational metadata is persisted.
+providers remain disabled; isolated adapters have live-scope reservations, but
+transport-wide enforcement is not complete. Only numeric metadata is persisted.
 Frontend installation and live integration remain pending.
 
 ## Phase 9.6.2 — Mock-only dashboard implementation

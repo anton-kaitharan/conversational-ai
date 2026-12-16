@@ -166,5 +166,20 @@ class CloudDashboardTests(unittest.TestCase):
         self.assertEqual(result.status_code, 405)
         self.assertFalse(self.client.get('/api/budget').json()['application_allowance']['tracking'])
 
+    def test_live_budget_visible_over_rest_and_websocket_without_ids(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = BudgetLedger(Path(directory) / 'limits.sqlite3')
+            ident = ledger.authorize(scope='live', provider='tts', requests=1, input_units=50,
+                                     output_units=100, confirmed=True)
+            control = SessionController(live_ledger=ledger, live_allowances={'tts': ident})
+            with TestClient(create_app(control), base_url='http://testserver') as client:
+                body = client.get('/api/budget').json()
+                self.assertEqual(body['live_application_allowance']['allowances']['tts']['remaining_requests'], 1)
+                self.assertNotIn(ident, repr(body))
+                with client.websocket_connect('/api/events', headers=self.headers) as socket:
+                    event = socket.receive_json()
+                    self.assertFalse(event['budget']['live_enabled'])
+                    self.assertNotIn(ident, repr(event))
+
 
 if __name__ == '__main__': unittest.main()

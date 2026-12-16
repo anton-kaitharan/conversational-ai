@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+import math
 import time
 import uuid
 from pathlib import Path
@@ -13,14 +14,17 @@ class BudgetError(RuntimeError):
 
 class BudgetLedger:
     """Explicit allowance IDs, immutable limits, and append-only reservations."""
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, timeout_seconds: float = 5.0):
+        if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)) or not math.isfinite(timeout_seconds) or not .01 <= timeout_seconds <= 30:
+            raise ValueError('Ledger timeout must be between 0.01 and 30 seconds')
         self.path = Path(path)
+        self.timeout_seconds = float(timeout_seconds)
 
     def _open(self) -> sqlite3.Connection:
         if not self.path.is_file():
             raise BudgetError('No authorized allowance ledger exists')
         try:
-            connection = sqlite3.connect(self.path.resolve().as_uri() + '?mode=rw', uri=True, timeout=5,
+            connection = sqlite3.connect(self.path.resolve().as_uri() + '?mode=rw', uri=True, timeout=self.timeout_seconds,
                                          isolation_level=None)
             connection.execute('PRAGMA foreign_keys=ON')
             return connection
@@ -37,7 +41,7 @@ class BudgetLedger:
             raise BudgetError('Invalid allowance limits')
         self.path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            con = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+            con = sqlite3.connect(self.path, timeout=self.timeout_seconds, isolation_level=None)
             try:
                 con.execute('PRAGMA foreign_keys=ON')
                 con.execute('BEGIN IMMEDIATE')
@@ -90,12 +94,16 @@ class BudgetLedger:
         except sqlite3.Error:
             raise BudgetError('Could not reserve allowance') from None
 
-    def status(self, ident: str) -> dict[str, int | str]:
+    def status(self, ident: str) -> dict[str, int | str | None]:
         try:
             con = self._open()
             try:
                 row = con.execute('SELECT scope,provider,max_requests,max_input,max_output,used_requests,used_input,used_output '
                                   'FROM allowances WHERE id=?', (ident,)).fetchone()
+                usage_exists = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage'").fetchone()
+                usage = (con.execute('SELECT SUM(u.input_tokens),SUM(u.output_tokens),SUM(u.reasoning_tokens),COUNT(*) '
+                                     'FROM usage u JOIN reservations r ON r.id=u.reservation_id WHERE r.allowance_id=?',
+                                     (ident,)).fetchone() if usage_exists else None)
             finally: con.close()
         except sqlite3.Error:
             raise BudgetError('Allowance ledger unavailable') from None
@@ -104,4 +112,33 @@ class BudgetLedger:
         status = dict(zip(keys, row))
         for unit in ('requests', 'input', 'output'):
             status['remaining_' + unit] = int(status['max_' + unit]) - int(status['used_' + unit])
+        if row[1] == 'llm':
+            status.update({'reported_input_tokens': usage[0] if usage else None,
+                           'reported_output_tokens': usage[1] if usage else None,
+                           'reported_reasoning_tokens': usage[2] if usage else None,
+                           'usage_records': usage[3] if usage else 0})
         return status
+
+    def record_usage(self, reservation_id: str, *, input_tokens: int | None,
+                     output_tokens: int | None, reasoning_tokens: int | None) -> None:
+        values = (input_tokens, output_tokens, reasoning_tokens)
+        if not isinstance(reservation_id, str) or len(reservation_id) != 32 or any(c not in '0123456789abcdef' for c in reservation_id):
+            raise BudgetError('Invalid reservation')
+        if any(v is not None and (type(v) is not int or not 0 <= v <= 10**12) for v in values):
+            raise BudgetError('Invalid usage')
+        try:
+            con = self._open()
+            try:
+                con.execute('BEGIN IMMEDIATE')
+                con.execute('CREATE TABLE IF NOT EXISTS usage (reservation_id TEXT PRIMARY KEY REFERENCES '
+                            'reservations(id), input_tokens INTEGER, output_tokens INTEGER, reasoning_tokens INTEGER)')
+                row = con.execute('SELECT a.provider FROM reservations r JOIN allowances a '
+                                  'ON a.id=r.allowance_id WHERE r.id=?', (reservation_id,)).fetchone()
+                if row is None or row[0] != 'llm': raise BudgetError('LLM reservation not found')
+                con.execute('INSERT INTO usage VALUES (?,?,?,?)', (reservation_id, *values))
+                con.commit()
+            except Exception:
+                con.rollback(); raise
+            finally: con.close()
+        except sqlite3.Error:
+            raise BudgetError('Unable to record token usage') from None

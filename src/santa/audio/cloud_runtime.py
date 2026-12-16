@@ -59,6 +59,9 @@ class BudgetedFish:
 
 
 def make_providers(limits: Limits, fish_key: str, voice: str, model: str):
+    from santa.cloud_dashboard.live_budget import LiveLimits
+    if not isinstance(limits, LiveLimits):
+        raise RuntimeError('Durable live-scope allowances are required')
     from santa.audio.cloud_isolated import IsolatedFish, IsolatedLLM
     stt = CancellableSTTWorker(GroqSTTConfig.from_environment(), limits.stt)
     llm = IsolatedLLM(Config.from_environment(), limits)

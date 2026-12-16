@@ -36,6 +36,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _open(request: urllib.request.Request, timeout: float) -> Any:
+    from santa.cloud_dashboard.network_guard import require_loopback
+    require_loopback(request.full_url)
     return urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout)
 
 

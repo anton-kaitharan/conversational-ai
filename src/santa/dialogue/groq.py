@@ -43,6 +43,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _open(request: urllib.request.Request, timeout: float) -> Any:
+    from santa.cloud_dashboard.network_guard import require_loopback
+    require_loopback(request.full_url)
     return urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout)
 
 
@@ -102,6 +104,13 @@ class Result:
     validation: ValidationOutcome
 
 
+def serialize_request(config: Config, messages: list[dict[str, str]]) -> bytes:
+    return json.dumps({'model': config.model, 'messages': messages, 'stream': True,
+                       'stream_options': {'include_usage': True}, 'include_reasoning': False,
+                       'reasoning_effort': config.reasoning_effort, 'temperature': config.temperature,
+                       'max_completion_tokens': config.max_completion_tokens}).encode('utf-8')
+
+
 class Session:
     """History is private to this instance and is never persisted."""
 
@@ -149,11 +158,7 @@ class Session:
                  cancel: threading.Event | None) -> Result:
         if cancel and cancel.is_set():
             raise GroqLLMError("Request cancelled")
-        body = json.dumps({"model": self.config.model, "messages": messages, "stream": True,
-                           "stream_options": {"include_usage": True}, "include_reasoning": False,
-                           "reasoning_effort": self.config.reasoning_effort,
-                           "temperature": self.config.temperature,
-                           "max_completion_tokens": self.config.max_completion_tokens}).encode()
+        body = serialize_request(self.config, messages)
         req = urllib.request.Request(URL, data=body, method="POST",
                                      headers={"Authorization": "Bearer " + self.config.api_key,
                                               "Content-Type": "application/json",

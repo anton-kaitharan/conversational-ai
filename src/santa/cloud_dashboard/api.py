@@ -93,6 +93,7 @@ def create_app(controller: SessionController | None = None) -> FastAPI:
     @app.get('/api/budget')
     def budget():
         return {'application_allowance': control.budget_status(),
+                'live_application_allowance': control.live_budget_status(),
                 'provider_billing': 'Not measured; application reservations are not provider billing'}
 
     def operation(name: str):
@@ -123,7 +124,7 @@ def create_app(controller: SessionController | None = None) -> FastAPI:
         await socket.accept()
         try:
             while True:
-                await socket.send_json(control.snapshot())
+                await socket.send_json({**control.snapshot(), 'budget': control.live_budget_status()})
                 await asyncio.sleep(.5)
         except (WebSocketDisconnect, RuntimeError, OSError):
             pass

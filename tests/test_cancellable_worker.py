@@ -5,6 +5,7 @@ import select
 import socket
 import sys
 import threading
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -78,6 +79,22 @@ class CancellableTests(unittest.TestCase):
             engine.transcribe(self.wav, cancel=cancel)
         self.assertEqual(engine.budget.requests, 0)
         self.assertIsNone(engine._process)
+
+    def test_live_ledger_reserves_once_before_loopback_submission(self):
+        from santa.cloud_dashboard.budget import BudgetLedger, BudgetError
+        from santa.cloud_dashboard.live_budget import LiveSTTBudget
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = BudgetLedger(Path(directory) / 'limits.sqlite3')
+            ident = ledger.authorize(scope='live', provider='stt', requests=1, input_units=1000,
+                                     output_units=10, confirmed=True)
+            worker = CancellableSTTWorker(GroqSTTConfig('fake', timeout=2), LiveSTTBudget(ledger, ident),
+                endpoint=f'http://127.0.0.1:{self.server.server_port}/success', total_timeout=4)
+            result = worker.transcribe(self.wav, cancel=threading.Event())
+            self.assertEqual(result.text, 'Hello')
+            self.assertEqual(ledger.status(ident)['used_input'], 1000)
+            self.assertEqual(ledger.status(ident)['used_output'], 10)
+            with self.assertRaises(BudgetError): worker.transcribe(self.wav, cancel=threading.Event())
+            self.assertEqual(ledger.status(ident)['used_requests'], 1)
 
     def test_cancel_during_header_wait_and_blocked_body_read(self):
         for path in ("/headers", "/read"):

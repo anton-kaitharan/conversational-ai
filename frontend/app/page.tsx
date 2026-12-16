@@ -2,10 +2,13 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Mic, Snowflake, Square, RotateCcw, Settings2, Activity, MessageCircle } from "lucide-react";
+import { BudgetPanel } from "../components/BudgetPanel";
+import type { LiveBudget } from "../lib/budgets";
 
 type Entry = { role: string; text: string };
 type Status = { state: string; generation: number; rms: number; turns: number; history: Entry[];
-  metrics: { total?: number; capture_end_to_handoff?: number | null } | null; error: string; mock: boolean };
+  metrics: { total?: number; capture_end_to_handoff?: number | null } | null; error: string; mock: boolean;
+  budget?: LiveBudget };
 type Device = { id: number; name: string; host_api: string };
 type Config = { input_device: number | null; output_device: number | null; gain: number };
 const initial: Status = { state: "STOPPED", generation: 0, rms: 0, turns: 0, history: [], metrics: null, error: "", mock: true };
@@ -69,7 +72,7 @@ export default function Home() {
         <label>Speaker<select value={config.output_device ?? ""} disabled={active} onChange={e => setConfig({ ...config, output_device: e.target.value === "" ? null : Number(e.target.value) })}><option value="">System default</option>{devices.outputs.map(d => <option key={d.id} value={d.id}>{d.name} · {d.host_api}</option>)}</select></label>
         <label>Microphone gain <input type="number" min="0.1" max="4" step="0.1" disabled={active} value={config.gain} onChange={e => setConfig({ ...config, gain: Number(e.target.value) })}/></label>
         <div className="controls"><button onClick={refresh}>Refresh devices</button><button className="primary" disabled={active || busy} onClick={() => action("/api/config", config)}>Save settings</button></div></section>}
-      {!eventMode && tab === "diagnostics" && <section className="card settings"><p className="eyebrow">SYSTEM DIAGNOSTICS</p><h1>Behind the conversation.</h1><div className="data-row"><span>Backend connection</span><strong>{connected ? "Connected" : "Disconnected"}</strong></div><div className="data-row"><span>Providers</span><strong>Mock only · live disabled</strong></div><div className="data-row"><span>Capture</span><strong>Manual</strong></div><div className="data-row"><span>Playback</span><strong>Buffered · mocked</strong></div><div className="data-row"><span>Turn duration</span><strong>{status.metrics?.total !== undefined ? `${status.metrics.total.toFixed(2)} s` : "Not measured"}</strong></div><p>Groq STT · Groq LLM · Fish Audio are configured targets. Live provider readiness and budgets have not been verified.</p></section>}
+      {!eventMode && tab === "diagnostics" && <section className="card settings"><p className="eyebrow">SYSTEM DIAGNOSTICS</p><h1>Behind the conversation.</h1><div className="data-row"><span>Backend connection</span><strong>{connected ? "Connected" : "Disconnected"}</strong></div><div className="data-row"><span>Providers</span><strong>Mock only · live disabled</strong></div><div className="data-row"><span>Capture</span><strong>Manual</strong></div><div className="data-row"><span>Playback</span><strong>Buffered · mocked</strong></div><div className="data-row"><span>Turn duration</span><strong>{status.metrics?.total !== undefined ? `${status.metrics.total.toFixed(2)} s` : "Not measured"}</strong></div><BudgetPanel budget={status.budget ?? null}/><p>Groq STT · Groq LLM · Fish Audio are configured targets. Live provider readiness has not been verified.</p></section>}
       {(error || status.error) && <div className="alert" role="alert">{error || status.error}</div>}
     </main><footer>LOCAL CONTROL <span>·</span> MOCK PROVIDERS <span>·</span> NO CREDITS USED</footer></div>;
 }

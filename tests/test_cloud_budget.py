@@ -108,6 +108,18 @@ class BudgetTests(unittest.TestCase):
         self.path.write_bytes(b'not a database')
         with self.assertRaises(BudgetError): self.ledger.reserve('a'*32, scope='mock', provider='tts', input_units=1, output_units=0)
 
+    def test_locked_ledger_fails_closed(self):
+        ident = self.allow()
+        held = sqlite3.connect(self.path, isolation_level=None)
+        try:
+            held.execute('BEGIN IMMEDIATE')
+            with self.assertRaises(BudgetError):
+                BudgetLedger(self.path, timeout_seconds=.05).reserve(ident, scope='mock', provider='tts',
+                                                                    input_units=1, output_units=0)
+        finally:
+            held.rollback(); held.close()
+        self.assertEqual(self.ledger.status(ident)['used_requests'], 0)
+
     def test_schema_contains_only_operational_metadata(self):
         self.allow()
         con = sqlite3.connect(self.path)

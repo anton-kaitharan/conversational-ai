@@ -1,5 +1,35 @@
 # Conversational Santa
 
+## Phase 9.6 — Live-scope budget enforcement preparation
+
+`LiveLimits` requires three explicitly authorized SQLite allowances with matching
+`live` scope. The isolated STT adapter reserves audio milliseconds and estimated
+billed seconds before starting its request process. The isolated LLM adapter
+reserves the length of the complete serialized JSON request, including system
+message, history and current input, plus maximum completion tokens. Available
+provider-reported token counts are persisted as numeric usage metadata; missing
+usage never refunds the reservation. Buffered and streaming Fish adapters reserve
+validated text characters and UTF-8 bytes. Dropped-frame utterances are rejected
+at the cloud pipeline boundary before any provider reservation. Mock allowances
+cannot be used by these adapters. SQLite lock timeouts, unavailable ledgers and
+exhaustion fail closed. Failed and cancelled attempts remain reserved.
+
+Built-in Groq and Fish HTTP transports are deliberately restricted to loopback
+fixtures; real network provider execution and the dashboard live mode remain
+disabled. The standalone provider APIs also support custom injected openers for
+tests; those injection hooks are trusted code and are not independently protected
+by the built-in transport guard. Before enabling live traffic, audit and enforce
+durable reservations at every transport entry point, including standalone
+scripts and injected transports, and verify full cancellation and allowance
+binding. Do not remove the loopback guard as a shortcut. Application reservations
+are not provider account billing, and model/provider access is unverified.
+
+REST `/api/budget` and WebSocket snapshots can expose injected live allowance
+summaries without credential values or allowance identifiers. A frontend
+diagnostics component is prepared but remains uncompiled and unverified; no
+frontend packages were installed. No live allowance was created. No visitor
+audio, transcripts or request content are persisted in the ledger.
+
 ## Phase 9.6 — Persistent mock budget foundation
 
 The standard-library SQLite ledger records only allowance IDs, provider/scope,
@@ -30,10 +60,9 @@ live configuration preflight reports credential presence only in the process
 environment, never values; it does not read account quota or contact providers.
 No live allowance was created and live provider requests remain disabled.
 
-Before enabling live calls, connect the ledger to actual isolated provider
-submission boundaries—including complete LLM system prompt and history—and
-test cancellation, billing, account quota and persistent authorization. The
-mock reservation adapter must not be treated as a live integration. Frontend
+Before enabling live calls, complete transport-wide enforcement and test
+cancellation, billing, account quota and persistent authorization. The mock
+reservation adapter must not be treated as a live integration. Frontend
 installation, compilation and physical acceptance remain blocked/pending.
 
 ## Phase 9.6.2 — Mock-only Olaf dashboard implementation

@@ -72,6 +72,15 @@ class PipelineTests(unittest.TestCase):
         self.stt.transcribe.assert_called_once()
         self.audio.play.assert_called_once()
 
+    def test_dropped_audio_is_rejected_before_any_provider(self):
+        token, cancel = self.ready()
+        self.utterance.dropped_frames = 320
+        with self.assertRaises(PipelineError):
+            self.pipeline.run_turn(self.utterance, token, cancel)
+        self.stt.transcribe.assert_not_called()
+        self.llm.respond.assert_not_called()
+        self.tts.synthesize.assert_not_called()
+
     def test_streaming_starts_only_after_validated_reply_and_keeps_half_duplex(self):
         life = self.life
         class Stream:
