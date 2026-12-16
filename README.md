@@ -1,5 +1,41 @@
 # Conversational Santa
 
+## Phase 9.6 — Persistent mock budget foundation
+
+The standard-library SQLite ledger records only allowance IDs, provider/scope,
+numeric limits, reserved counts and timestamps. `BEGIN IMMEDIATE` makes each
+reservation atomic across processes; it is committed before mock provider work
+and is never refunded after a failure or interruption. Allowances are additive,
+identified individually and never replenished by session reset. Missing,
+invalid, inaccessible or exhausted ledgers fail closed. Mock and live scopes
+cannot spend one another. No allowance is automatically created, and no HTTP
+route creates one. SQLite and journal files are excluded from Git.
+
+Mock accounting is opt-in: the existing mock API runs without ledger tracking
+unless the operator explicitly creates three mock-only allowances and passes the
+database and their IDs to `scripts/olaf_api.py`. Inspect the commands and unit
+definitions before creating allowances:
+
+```powershell
+uv run --no-sync python scripts/olaf_mock_budget.py --help
+uv run --no-sync python scripts/olaf_api.py --help
+```
+
+For mock STT, input units are audio milliseconds and output units are estimated
+billed seconds; for mock LLM they are input UTF-8 bytes and reserved completion
+tokens; for mock TTS they are characters and zero output units. These mock
+figures are application reservations, not provider billing. `/api/budget`
+reports whether tracking is enabled and the numeric allowance status. The
+live configuration preflight reports credential presence only in the process
+environment, never values; it does not read account quota or contact providers.
+No live allowance was created and live provider requests remain disabled.
+
+Before enabling live calls, connect the ledger to actual isolated provider
+submission boundaries—including complete LLM system prompt and history—and
+test cancellation, billing, account quota and persistent authorization. The
+mock reservation adapter must not be treated as a live integration. Frontend
+installation, compilation and physical acceptance remain blocked/pending.
+
 ## Phase 9.6.2 — Mock-only Olaf dashboard implementation
 
 An independent FastAPI API lives in `santa.cloud_dashboard`; the legacy Santa
@@ -20,8 +56,8 @@ for state changes, and validates WebSocket origin. Do not expose it remotely.
 The Next.js source under `frontend/` implements conversation, audio setup,
 diagnostics and an event-mode layout. It has not been compiled, run or visually
 validated because the frontend dependency install remains blocked; no lockfile
-or security policy was changed. Live provider configuration and bounded,
-persistent authorization ledger integration, actual speaker playback, audio
+or security policy was changed. Live provider configuration and live ledger
+integration, actual speaker playback, audio
 calibration and physical device/reconnect validation remain unfinished. The
 mock-only API is not a release-ready cloud dashboard and cannot consume cloud
 credits. Once frontend dependencies are eligible and separately approved,

@@ -3,29 +3,47 @@ from __future__ import annotations
 
 import array
 import math
+import io
 import queue
 import threading
 import time
+import wave
 from collections import deque
 from dataclasses import asdict
 from types import SimpleNamespace
 from typing import Any
 
-from santa.audio.cloud_pipeline import CloudPipeline
+from santa.audio.cloud_pipeline import CloudPipeline, PipelineError
 from santa.audio.cloud_session import CloudAudioSession, State
 from santa.audio.endpoint import EndpointConfig
 
 
-def mock_providers():
+def mock_providers(*, ledger=None, allowances=None):
+    """Mock providers optionally reserve explicitly authorized mock-only budgets."""
+    def reserve(provider, input_units, output_units):
+        if ledger is not None:
+            if not allowances or provider not in allowances:
+                from santa.cloud_dashboard.budget import BudgetError
+                raise BudgetError('Mock allowance missing')
+            ledger.reserve(allowances[provider], scope='mock', provider=provider,
+                           input_units=input_units, output_units=output_units)
     class STT:
         def transcribe(self, wav, *, cancel):
+            if cancel.is_set(): raise RuntimeError('Cancelled')
+            with wave.open(io.BytesIO(wav), 'rb') as audio:
+                seconds = audio.getnframes() / audio.getframerate()
+            reserve('stt', math.ceil(seconds * 1000), max(10, math.ceil(seconds)))
             return SimpleNamespace(text='Mock visitor speech', latency_seconds=0.0)
     class LLM:
         def respond(self, text, *, cancel):
+            if cancel.is_set(): raise RuntimeError('Cancelled')
+            reserve('llm', len(text.encode('utf-8')), 512)
             return SimpleNamespace(text='Hello, my friend!', used_fallback=False)
         def reset(self): pass
     class TTS:
         def synthesize(self, text, *, cancel):
+            if cancel.is_set(): raise RuntimeError('Cancelled')
+            reserve('tts', len(text), 0)
             return SimpleNamespace(wav=b'mock', first_audio_seconds=0.0)
     class Playback:
         def play(self, wav, *, cancel): return time.monotonic()
@@ -35,10 +53,13 @@ def mock_providers():
 
 class SessionController:
     """Microphone is owned by one worker. All visitor data remains in memory."""
-    def __init__(self, *, capture_factory=None, providers=None):
+    def __init__(self, *, capture_factory=None, providers=None, mock_ledger=None, mock_allowances=None):
         self._lock = threading.RLock()
         self._capture_factory = capture_factory
         self._providers = providers
+        if providers is not None and mock_ledger is not None:
+            raise ValueError('Mock ledger may only wrap the built-in mock providers')
+        self._mock_ledger, self._mock_allowances = mock_ledger, mock_allowances
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._actions: queue.Queue[str] = queue.Queue(maxsize=4)
@@ -77,9 +98,31 @@ class SessionController:
                     'turns': self._turns, 'history': list(self._history), 'metrics': self._metrics,
                     'error': self._error, 'mock': True}
 
+    def budget_status(self) -> dict[str, Any]:
+        if self._mock_ledger is None:
+            return {'mode': 'mock', 'tracking': False, 'allowances': {}}
+        from santa.cloud_dashboard.budget import BudgetError
+        try:
+            return {'mode': 'mock', 'tracking': True,
+                    'allowances': {key: self._mock_ledger.status(value)
+                                   for key, value in (self._mock_allowances or {}).items()}}
+        except BudgetError:
+            return {'mode': 'mock', 'tracking': True, 'error': 'Allowance ledger unavailable', 'allowances': {}}
+
     def start(self) -> dict[str, Any]:
         with self._lock:
             if self._thread and self._thread.is_alive(): raise RuntimeError('A session is already active')
+            if self._mock_ledger is not None:
+                from santa.cloud_dashboard.budget import BudgetError
+                if not self._mock_allowances or set(self._mock_allowances) != {'stt', 'llm', 'tts'}:
+                    raise RuntimeError('All three mock allowances are required')
+                try:
+                    for provider, ident in self._mock_allowances.items():
+                        allowance = self._mock_ledger.status(ident)
+                        if allowance['scope'] != 'mock' or allowance['provider'] != provider or allowance['remaining_requests'] <= 0:
+                            raise BudgetError('Mock allowance missing, mismatched or exhausted')
+                except BudgetError:
+                    raise RuntimeError('Mock allowance missing, mismatched or exhausted') from None
             self._stop.clear()
             self._actions = queue.Queue(maxsize=4)
             self._history.clear(); self._metrics = None; self._turns = 0; self._error = ''
@@ -131,7 +174,7 @@ class SessionController:
         try:
             with SessionLock(), factory(device=self._config['input_device'], gain=self._config['gain']) as mic:
                 life = CloudAudioSession(config=EndpointConfig(min_rms=.0036), discard_audio=mic.discard_pending)
-                providers = self._providers or mock_providers()
+                providers = self._providers or mock_providers(ledger=self._mock_ledger, allowances=self._mock_allowances)
                 turn_generation: list[int | None] = [None]
                 def observe(role: str, text: str) -> None:
                     with self._lock:
@@ -186,6 +229,12 @@ class SessionController:
                         while len(pending) >= 320:
                             life.feed(pending[:320]); del pending[:320]
                 engine.stop()
+        except PipelineError as exc:
+            from santa.cloud_dashboard.budget import BudgetError
+            with self._lock:
+                self._error = ('Mock allowance missing, unavailable or exhausted.' if isinstance(exc.__cause__, BudgetError)
+                               else 'Session failed. Check the microphone and retry.')
+                self._state = 'ERROR'
         except Exception:
             with self._lock: self._error = 'Session failed. Check the microphone and retry.'; self._state = 'ERROR'
         finally:

@@ -64,10 +64,11 @@ def create_app(controller: SessionController | None = None) -> FastAPI:
 
     @app.get('/api/config')
     def config():
+        from santa.cloud_dashboard.live_config import configuration_status
         return {'audio': control.config(), 'mode': 'mock', 'capture': 'manual', 'playback': 'buffered',
                 'providers': {'stt': 'Groq whisper-large-v3-turbo', 'llm': 'Groq openai/gpt-oss-20b',
                               'tts': 'Fish Audio s3-pro-free'},
-                'live_enabled': False}
+                'live_enabled': False, 'live_configuration': configuration_status()}
 
     @app.get('/api/devices')
     def devices():
@@ -88,6 +89,11 @@ def create_app(controller: SessionController | None = None) -> FastAPI:
         return {'process_peak_mib': peak_working_set_mib(), 'live_requests': 0,
                 'budgets': 'Live use requires a separate authorized allowance',
                 'provider_status': 'Mock providers; live readiness unverified'}
+
+    @app.get('/api/budget')
+    def budget():
+        return {'application_allowance': control.budget_status(),
+                'provider_billing': 'Not measured; application reservations are not provider billing'}
 
     def operation(name: str):
         try: return getattr(control, name)()

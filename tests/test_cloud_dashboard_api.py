@@ -3,6 +3,7 @@ import importlib.util
 import sys
 import subprocess
 import threading
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -14,6 +15,8 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 from santa.cloud_dashboard.api import create_app
 from santa.cloud_dashboard.controller import SessionController
+from santa.cloud_dashboard.budget import BudgetLedger
+from santa.cloud_dashboard.live_config import configuration_status
 
 
 class FakeMic:
@@ -130,6 +133,38 @@ class CloudDashboardTests(unittest.TestCase):
             stt.transcribe.assert_not_called(); llm.respond.assert_not_called(); tts.synthesize.assert_not_called()
         finally:
             control.shutdown()
+
+    def test_mock_ledger_integration_survives_reset(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = BudgetLedger(Path(directory) / 'budgets.sqlite3')
+            ids = {provider: ledger.authorize(scope='mock', provider=provider, requests=1,
+                input_units=20000, output_units=512 if provider == 'llm' else 10 if provider == 'stt' else 0,
+                confirmed=True) for provider in ('stt', 'llm', 'tts')}
+            control = SessionController(capture_factory=FakeMic, mock_ledger=ledger, mock_allowances=ids)
+            try:
+                control.start()
+                self.assertTrue(wait_for(lambda: control.snapshot()['state'] == 'LISTENING'))
+                control.capture(); self.assertTrue(wait_for(lambda: control.snapshot()['state'] == 'CAPTURING'))
+                time.sleep(.04); control.capture()
+                self.assertTrue(wait_for(lambda: control.snapshot()['turns'] == 1))
+                control.reset()
+                for ident in ids.values(): self.assertEqual(ledger.status(ident)['used_requests'], 1)
+                status = control.budget_status()
+                self.assertTrue(status['tracking'])
+                self.assertEqual(status['allowances']['tts']['used_requests'], 1)
+            finally: control.shutdown()
+
+    def test_live_configuration_never_exposes_credentials(self):
+        status = configuration_status({'GROQ_API_KEY': 'secret-groq', 'FISH_API_KEY': 'secret-fish'})
+        self.assertTrue(status['credentials_present_in_process']['groq'])
+        self.assertTrue(status['credentials_present_in_process']['fish'])
+        self.assertFalse(status['live_enabled'])
+        self.assertNotIn('secret-', repr(status))
+
+    def test_no_http_route_can_authorize_an_allowance(self):
+        result = self.client.post('/api/budget', json={'requests': 999}, headers=self.headers)
+        self.assertEqual(result.status_code, 405)
+        self.assertFalse(self.client.get('/api/budget').json()['application_allowance']['tracking'])
 
 
 if __name__ == '__main__': unittest.main()

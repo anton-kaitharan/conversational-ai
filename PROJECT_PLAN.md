@@ -1,5 +1,15 @@
 # Project plan
 
+## Phase 9.6 — Persistent mock authorization ledger
+
+Added an explicitly authorized, additive SQLite reservation ledger with atomic
+cross-process updates, mock/live scope isolation and conservative accounting.
+Mock-provider boundaries can use individually authorized mock allowances; no
+allowance is automatically created and no HTTP route can authorize one. Live
+providers remain disabled and their actual submission boundaries are not yet
+connected to the ledger. Only numeric operational metadata is persisted.
+Frontend installation and live integration remain pending.
+
 ## Phase 9.6.2 — Mock-only dashboard implementation
 
 A separate FastAPI control API and uncompiled Next.js interface have been added.
@@ -9,7 +19,7 @@ State, transcripts, audio settings, level and timing reach the frontend through
 REST and WebSocket snapshots. The legacy dashboard is preserved. Origin/Host
 checks, reset, stop and dropped-frame rejection have mock tests. Actual frontend
 build, browser/mobile rendering, physical microphone and speaker acceptance,
-live provider configuration, persistent budgets, calibration and ARM64 remain
+live provider configuration, live budget integration, calibration and ARM64 remain
 unverified or unimplemented. Production migration is not accepted.
 
 ## Phase 9.6.0 — Full-stack dashboard preparation
