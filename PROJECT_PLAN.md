@@ -1,5 +1,15 @@
 # Project plan
 
+## Phase 9.5.6.2 — Trailing silence optimization
+
+Added a no-network, no-recording operator-guided comparison of five trailing
+durations on identical in-memory audio frames, with three trials per phrase.
+Synthetic checks establish that the comparison detects an 800 ms synthetic
+pause differently at 600 and 1000 ms. Physical multi-trial results, cached
+playback/quiet rearming revalidation, endpoint selection and measured acoustic
+endpoint latency remain pending. Production defaults remain unchanged; no live
+API requests are authorized by this work.
+
 ## Phase 9.5.6.1 — Speech detection reliability
 
 Investigating a likely noise-floor cold-start problem; the existing estimator

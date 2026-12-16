@@ -1,5 +1,26 @@
 # Conversational Santa
 
+## Phase 9.5.6.2 — Trailing-silence comparison
+
+The local guided comparison feeds the same in-memory microphone frames to five
+independent detectors with 600, 800, 1000, 1200 and 1500 ms trailing silence;
+other settings are held constant. It prints capture starts, completed segment
+counts, durations, endpoint reason and configured detector quiet-run duration,
+noise estimates, thresholds, input clipping/dropped blocks, comparison CPU and
+sampled process peak memory. A quiet-run duration is not independently measured
+acoustic speech-end latency. Each stage is bounded and audio is discarded; no
+transcripts or recordings are stored. Segment counts cannot prove word-level
+completeness. Each stage uses a new detector to make comparisons independent.
+
+```powershell
+uv run --no-sync python scripts/compare_endpointing.py --input-device 2 --repeats 3
+```
+
+Synthetic comparisons passed; the operator-guided physical comparison and
+cached-playback suppression repeat are pending. No trailing duration has been
+selected or changed in production. Live automatic streaming remains blocked
+until physical acceptance and a separately approved request allowance.
+
 ## Phase 9.5.6.1 — Guided speech detection investigation
 
 The fixed-minimum detector already adapts a noise estimate while inactive,
