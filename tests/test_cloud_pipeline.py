@@ -172,6 +172,43 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(len(recorded), 1)
         self.assertGreater(int.from_bytes(recorded[0][-2:], "little", signed=True), 2500)
 
+    def test_automatic_runner_dropped_frames_never_reach_providers(self):
+        root = Path(__file__).resolve().parents[1]
+        spec = importlib.util.spec_from_file_location('automatic_drop_runner', root / 'scripts' / 'olaf_cloud.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        class FakeMic:
+            source_rate, channels = 16000, 1
+            dropped_frames = dropped_blocks = 0
+            def __init__(self, **kwargs): self.reads = 0
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def discard_pending(self): return 0
+            def read_with_diagnostics(self, timeout):
+                self.reads += 1
+                if self.reads == 5:
+                    self.dropped_frames += 1024
+                    self.dropped_blocks += 1
+                block = array.array('f', [0.04 if self.reads < 6 else 0.0] * 1024)
+                return block, block, {}
+        stt, llm, tts, player = Mock(), Mock(), Mock(), Mock()
+        keys = itertools.chain(itertools.repeat(None, 35), ['q'])
+        args = ['olaf_cloud.py', '--live', '--approve-live', '--max-turns', '1',
+                '--max-stt-requests', '1', '--max-stt-seconds', '15', '--max-stt-billed', '15',
+                '--max-llm-requests', '1', '--max-llm-input-bytes', '1000',
+                '--max-llm-output-tokens', '512', '--max-tts-requests', '1', '--max-tts-characters', '100']
+        output = io.StringIO()
+        with patch.object(sys, 'argv', args), patch.object(module, 'key_command', side_effect=lambda: next(keys)), \
+             patch('santa.audio.capture.MicrophoneCapture', FakeMic), \
+             patch('santa.audio.cloud_runtime.make_providers', return_value=(stt, llm, tts)), \
+             patch('santa.audio.cloud_runtime.SoundDevicePlayback', return_value=player), \
+             patch('sys.stdout', output):
+            self.assertEqual(module.main(), 0)
+        self.assertIn('incomplete utterance discarded', output.getvalue())
+        stt.transcribe.assert_not_called()
+        llm.respond.assert_not_called()
+        tts.synthesize.assert_not_called()
+
     def test_manual_live_path_uses_provider_adapters_only_after_capture(self):
         root = Path(__file__).resolve().parents[1]
         spec = importlib.util.spec_from_file_location("manual_runner_live_fake", root / "scripts" / "olaf_cloud.py")
