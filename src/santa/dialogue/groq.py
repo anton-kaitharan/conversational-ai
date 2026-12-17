@@ -111,6 +111,13 @@ def serialize_request(config: Config, messages: list[dict[str, str]]) -> bytes:
                        'max_completion_tokens': config.max_completion_tokens}).encode('utf-8')
 
 
+def prepare_request(config: Config, messages: list[dict[str, str]]) -> tuple[bytes, int, int]:
+    """Return the exact request and its byte/token reservation dimensions."""
+    config.validate()
+    body = serialize_request(config, messages)
+    return body, len(body), config.max_completion_tokens
+
+
 class Session:
     """History is private to this instance and is never persisted."""
 
@@ -155,11 +162,15 @@ class Session:
                 self._busy = False
 
     def _request(self, messages: list[dict[str, str]], visitor: str, revision: int,
-                 cancel: threading.Event | None) -> Result:
+                 cancel: threading.Event | None, *, endpoint: str | None = None) -> Result:
         if cancel and cancel.is_set():
             raise GroqLLMError("Request cancelled")
-        body = serialize_request(self.config, messages)
-        req = urllib.request.Request(URL, data=body, method="POST",
+        body, _, _ = prepare_request(self.config, messages)
+        endpoint = URL if endpoint is None else endpoint
+        if endpoint != URL:
+            from santa.cloud_dashboard.network_guard import require_loopback
+            require_loopback(endpoint)
+        req = urllib.request.Request(endpoint, data=body, method="POST",
                                      headers={"Authorization": "Bearer " + self.config.api_key,
                                               "Content-Type": "application/json",
                                               "User-Agent": USER_AGENT})

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+import threading
 import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -74,6 +75,8 @@ class SpeculationCoordinator:
         pcm_frame_bytes: int = 2,
         max_transcript_chars: int = 4096,
         max_response_chars: int = 8192,
+        groq_config=None,
+        groq_fake_transport=None,
     ) -> None:
         if (max_buffer_bytes <= 0 or max_history_turns < 0 or pcm_frame_bytes <= 0
                 or max_transcript_chars <= 0 or max_response_chars <= 0):
@@ -94,6 +97,17 @@ class SpeculationCoordinator:
         self._lock = asyncio.Lock()
         self._stopped = False
         self._audio_cleanup_pending = 0
+        if (groq_config is None) != (groq_fake_transport is None):
+            raise ValueError('Groq mock mode requires both configuration and fake transport')
+        if groq_config is not None:
+            from .durable_budget import DurableMockBudget
+            if not isinstance(budget, DurableMockBudget) or not callable(groq_fake_transport):
+                raise ValueError('Groq mock mode requires a durable mock budget and fake transport')
+            groq_config.validate()
+        self._groq_config = groq_config
+        self._groq_fake = groq_fake_transport
+        self._session_id = secrets.token_hex(16)
+        self._pending_groq = {}
 
     @property
     def history(self) -> tuple[ConversationTurn, ...]:
@@ -133,8 +147,18 @@ class SpeculationCoordinator:
                 # Only fake providers are supported by the durable adapter. Its
                 # estimator serializes JSON; NUL takes six bytes when escaped,
                 # giving a conservative bound for every valid Unicode scalar.
-                worst = self._llm.estimate_usage('\0' * self._max_transcript_chars,
-                                                 tuple(self._history))
+                if self._groq_config is not None:
+                    from santa.dialogue.groq import prepare_request, PROMPT
+                    messages = [{'role': 'system', 'content': PROMPT}]
+                    for old in self._history:
+                        messages.extend([{'role': 'user', 'content': old.user_text},
+                                         {'role': 'assistant', 'content': old.assistant_text}])
+                    messages.append({'role': 'user', 'content': '\0' * self._max_transcript_chars})
+                    _, size, tokens = prepare_request(self._groq_config, messages)
+                    worst = BudgetUnits(input_bytes=size, completion_tokens=tokens)
+                else:
+                    worst = self._llm.estimate_usage('\0' * self._max_transcript_chars,
+                                                     tuple(self._history))
                 self._budget.check_final_bounds(worst, self._max_response_chars)
                 turn.protection = await self._budget.protect(turn_id, self._generation)
             self._turn = turn
@@ -352,6 +376,8 @@ class SpeculationCoordinator:
     async def _collect_llm(self, transcript: str, history: Sequence[ConversationTurn],
                            token: CancellationToken, turn_id: str,
                            draft_id: str) -> str:
+        if self._groq_config is not None:
+            return await self._collect_groq(transcript, history, token, turn_id, draft_id)
         usage = self._llm.estimate_usage(transcript, history)
         request = BudgetRequest(BudgetProvider.LLM, turn_id,
                                 f"{draft_id}:llm", usage)
@@ -366,6 +392,64 @@ class SpeculationCoordinator:
                     raise BufferError("response_buffer_limit")
                 chunks.append(chunk)
         return "".join(chunks)
+
+    async def _collect_groq(self, transcript: str, history: Sequence[ConversationTurn],
+                            token: CancellationToken, turn_id: str, draft_id: str) -> str:
+        """Exact-payload durable authorization against an injected fake only."""
+        from santa.cloud_dashboard.mock_authorization import MockAuthorization, MockRequest, MockTransport
+        from santa.dialogue.groq import PROMPT, URL, Session, prepare_request
+        token.raise_if_cancelled()
+        turn = self._turn
+        if turn is None or turn.turn_id != turn_id or not self._is_current(turn):
+            raise asyncio.CancelledError('stale turn')
+        messages = [{'role': 'system', 'content': PROMPT}]
+        for old in history:
+            messages.extend([{'role': 'user', 'content': old.user_text},
+                             {'role': 'assistant', 'content': old.assistant_text}])
+        messages.append({'role': 'user', 'content': transcript})
+        body, size, tokens = prepare_request(self._groq_config, messages)
+        final = draft_id == f'fallback-{turn_id}'
+        ledger = self._budget.ledger
+        if final:
+            reservation = ledger.convert_final(turn.protection, generation=turn.generation,
+                turn_id=turn_id, provider='llm', input_units=size, output_units=tokens, payload=body)
+        else:
+            reservation = ledger.reserve(self._budget.allowances[BudgetProvider.LLM],
+                scope='mock', provider='llm', input_units=size, output_units=tokens)
+        request = MockRequest(self._session_id, turn.generation, turn_id, draft_id,
+            'final' if final else 'speculative', 'llm', self._groq_config.model, URL, 'POST', body)
+        authorization = MockAuthorization(ledger)
+        capability = authorization.bind(reservation, request)
+        self._pending_groq[id(token)] = (authorization, capability, request)
+        cancel = threading.Event()
+        try:
+            # Yield gives cancellation a chance to invalidate the committed but
+            # unclaimed capability before any fake transport invocation.
+            await asyncio.sleep(0)
+            token.raise_if_cancelled()
+            boundary = MockTransport(authorization, self._groq_fake,
+                lambda session, generation, current_turn, current_draft:
+                    session == self._session_id and generation == self._generation
+                    and current_turn == turn_id and current_draft == draft_id
+                    and self._is_current(turn) and not token.cancelled)
+            def opener(outgoing, timeout):
+                if outgoing.data != body or outgoing.get_method() != 'POST':
+                    raise ValueError('Groq mock request changed after authorization')
+                return boundary.submit(capability, request)
+            def execute():
+                provider = Session(self._groq_config, opener=opener)
+                return provider._request(messages, transcript, provider._revision, cancel,
+                                         endpoint='http://127.0.0.1:1/mock-groq')
+            result = await asyncio.to_thread(execute)
+            token.raise_if_cancelled()
+            if not result.validation.accepted:
+                raise ValueError('Groq response rejected by safety validation')
+            return result.text
+        finally:
+            cancel.set()
+            pending = self._pending_groq.pop(id(token), None)
+            if pending is not None:
+                pending[0].invalidate(pending[1], pending[2])
 
     async def _collect_tts(self, text: str, token: CancellationToken,
                            turn_id: str, draft_id: str) -> tuple[list[bytes], int]:
@@ -441,9 +525,15 @@ class SpeculationCoordinator:
         draft.cancelled = True
         draft.error_code = reason
         draft.token.cancel(reason)
+        self._invalidate_groq(draft.token)
         if draft.task and not draft.task.done():
             draft.task.cancel()
         draft.discard_audio()
+
+    def _invalidate_groq(self, token: CancellationToken) -> None:
+        pending = self._pending_groq.get(id(token))
+        if pending is not None:
+            pending[0].invalidate(pending[1], pending[2])
 
     async def _release_protection(self, turn: _Turn) -> None:
         if turn.protection is not None:
@@ -473,6 +563,7 @@ class SpeculationCoordinator:
             self._turn = None
             if turn:
                 turn.token.cancel("reset")
+                self._invalidate_groq(turn.token)
                 await self._cancel_draft(turn, "reset")
                 await self._release_protection(turn)
                 if turn.fallback_task and not turn.fallback_task.done():
@@ -496,6 +587,7 @@ class SpeculationCoordinator:
             self._generation += 1
             if turn:
                 turn.token.cancel("stop")
+                self._invalidate_groq(turn.token)
                 await self._cancel_draft(turn, "stop")
                 await self._release_protection(turn)
                 if turn.fallback_task and not turn.fallback_task.done():
