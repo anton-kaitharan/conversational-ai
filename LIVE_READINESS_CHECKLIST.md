@@ -1,5 +1,16 @@
 # Cloud dashboard live-readiness checklist
 
+## Phase 9.7.4.2B — offline accounted session
+
+- [x] Mock session requires an accounted Flux stream bound to the active turn
+  and generation; plain Flux is rejected at this integration boundary.
+- [x] Fake stream failures before EOT invalidate speculative work and release
+  unused holds; EOT/failure ordering is serialized.
+- [x] Fake blocked writes cover cancellation, stop, reset and deadline.
+- [ ] Real WebSocket cleanup, transport cancellation and provider billing are
+  not verified; arbitrary injected transport close is not time bounded.
+- [ ] Historical live incident remains unresolved; live execution stays off.
+
 ## Phase 9.7.4.2 — mock streaming accounting
 
 - [x] Disposable mock STT allowances reserve bounded audio and connection

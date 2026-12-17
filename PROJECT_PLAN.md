@@ -1,5 +1,30 @@
 # Project plan
 
+## Phase 9.7.4.2B — accounted mock stream lifecycle
+
+The isolated `AccountedSpeculationSession` requires the accounted Flux wrapper
+and binds it to the current coordinator turn and generation. Stream failure
+before authoritative EOT cancels private draft work, releases unused final
+holds and does not play audio or run final fallback. Session event dispatch
+serializes failure and EOT: if EOT enters first it commits or starts fallback;
+a later stream failure cannot revoke that committed decision. Stop/reset
+invalidate the coordinator and cancel the stream. A watchdog terminal event
+also propagates to the coordinator. The plain Flux adapter remains available
+for protocol fixture tests but is rejected by this session boundary.
+
+Tests use disposable ledgers, fake providers and blocked fake writes. The
+accepted count precedes an attempted write; handed bytes increase only after
+the fake transport returns. Cancellation cannot retract bytes already handed
+to a transport. Arbitrary transport close implementations are not bounded by
+this prototype; a real transport requires explicit timeout/cleanup design.
+No provider, production dashboard path or historical ledger was changed.
+
+Offline verification: **414 passed, 3 skipped** across the full suite;
+**31 passed** in the accounted-session/stream-budget focused set. Python
+compilation and `git diff --check` passed. A mock-only localhost dashboard
+reported STOPPED, live disabled, input 2, output 4 and gain 4.0; physical
+availability of those device indices was not retested.
+
 ## Phase 9.7.4.2 — mock streaming accounting
 
 `StreamBudget` reserves one mock STT connection and the maximum audio and

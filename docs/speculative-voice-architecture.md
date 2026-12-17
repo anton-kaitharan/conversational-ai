@@ -219,6 +219,21 @@ Benchmark the synthetic path only: wait until the mock response and PCM buffer a
 
 ## Budget design for a future streaming adapter
 
+The offline `AccountedSpeculationSession` binds an accounted fake Flux stream
+to the coordinator's active turn and generation, rejecting the plain fixture
+adapter at its boundary. It forwards stream events and converts transport
+failure, buffer failure, and watchdog expiry into coordinator failure before
+authoritative EOT. That cancels the draft, discards uncommitted audio, releases
+unused final holds and preserves consumed reservations. A single async lock
+orders EOT and failure: whichever enters first determines whether finalization
+can proceed. After EOT wins, a later stream failure cannot retract handed
+audio or undo the final decision. Stop/reset cancel both sides. Synthetic tests
+use barriers for blocked writes and LLM/TTS stages. Accepted bytes are counted
+before an attempted write; handed bytes after successful return. Transport
+close is injected and may block indefinitely; real networking, bounded close,
+provider-side cancellation and billing remain unverified. The trust boundary is
+the supported session API, not arbitrary Python code within the process.
+
 The offline `StreamBudget` and `make_accounted_flux` wrapper now use the
 existing ledger with **mock scope only**. `reserve` atomically charges one
 connection plus maximum audio milliseconds and maximum lifetime milliseconds;

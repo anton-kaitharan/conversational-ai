@@ -21,6 +21,7 @@ class _AccountedTransport:
         self.started = None
         self.lifetime = 0
         self.terminal = False
+        self.terminal_event = asyncio.Event()
         self.watchdog = None
 
     def _elapsed(self) -> int:
@@ -112,6 +113,7 @@ class _AccountedTransport:
                                    elapsed_ms=self._elapsed(), reason=reason)
             finally:
                 self.terminal = True
+                self.terminal_event.set()
 
 
 class _BudgetedFlux(DeepgramFluxAdapter):
