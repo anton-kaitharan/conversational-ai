@@ -103,13 +103,15 @@ def test_explicit_eager_event_starts_one_draft_and_turn_resumed_cancels_it():
 
 def test_eot_waits_for_matching_inflight_draft_without_duplicate_provider_work():
     async def scenario():
-        tts = FakeTTSStream(frame_delay=0.02)
+        tts = FakeTTSStream(gate=asyncio.Event())
         c, llm, _, audio = make(tts=tts)
         turn, gen = await c.begin_turn()
         await c.handle_event(event(turn, gen, 1, Kind.EAGER_END_OF_TURN, "Hello Olaf"))
         await tts.started.wait()
         await c.handle_event(event(turn, gen, 2, Kind.END_OF_TURN, "Hello Olaf"))
         # The authoritative event schedules completion of the existing draft.
+        assert c._turn.eot_task is not None and not c._turn.eot_task.done()
+        tts.gate.set()
         await asyncio.wait_for(c._turn.eot_task, 0.5)
         assert len(llm.calls) == 1 and len(tts.calls) == 1
         assert len(audio.handoffs) == 1 and len(c.history) == 1

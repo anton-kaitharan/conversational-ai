@@ -148,6 +148,15 @@ class SpeculationCoordinator:
                 turn.completed = True
                 return
             if event.kind is TranscriptEventKind.CLOSED:
+                # A stream that closes before authoritative EOT cannot leave a
+                # speculative draft alive. Treat it as a failed turn; never
+                # synthesize or release from an incomplete provider stream.
+                await self._cancel_draft(turn, "stream_closed")
+                turn.status = TurnStatus.FAILED
+                turn.reason_code = "stream_closed"
+                turn.completed = True
+                return
+            if event.kind is TranscriptEventKind.CONNECTED:
                 return
             if event.kind is TranscriptEventKind.SPEECH_STARTED:
                 return

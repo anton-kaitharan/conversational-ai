@@ -1,7 +1,7 @@
 # Streaming STT provider comparison for Olaf
 
 **Assessment date:** 2026-12-17  
-**Status:** official-doc assessment plus offline-only event, coordinator, and fake-budget contracts; no provider adapter/package installed, provider account changed, allowance created, or live request made.
+**Status:** official-doc assessment plus offline-only event/coordinator contracts and an injected-fake-only Flux protocol mapper; no production provider transport/package installed, provider account changed, allowance created, or live request made.
 **Current production default:** Groq one-shot transcription in the existing sequential pipeline.  
 **Live blocker:** Phase 9.6.3.1 remains unresolved; live execution stays disabled.
 
@@ -287,6 +287,36 @@ No provider's reliability for Olaf is verified yet. We recommend a mock-protocol
 - Confirm privacy setting and region in sanitized account metadata before sending audio; no raw audio/transcript in local logs or ledger.
 - Use durable session-time/request allowances reserved before network connection. Treat all failures/cancellations as consumed. Report provider account billing separately from application allowance units.
 - Complete offline loopback protocol tests and Windows shutdown/restart tests first. Validate Python package lock, install size, CPython 3.11, Windows 11, and the exact Pi ARM64 OS without changing the production environment.
+
+## Phase 9.7.3 mocked protocol result
+
+The isolated `DeepgramFluxAdapter` maps official v2 `Connected` and `TurnInfo`
+event fixtures to the shared transcript contract. It handles `StartOfTurn`,
+`Update`, `EagerEndOfTurn`, `TurnResumed`, `EndOfTurn`, fatal `Error`, warning
+metadata, malformed/unknown messages, duplicate sequence IDs, stale provider
+turn indexes, and connection close/error outcomes. It retains no provider
+message or transcript in diagnostics. It is not a live provider selection and
+is not wired into production.
+
+The fixture config uses `wss://api.deepgram.com/v2/listen`,
+`model=flux-general-en`, `encoding=linear16`, `sample_rate=16000`, documented
+`Authorization: Token ...`, and a plain `keyterm=Olaf`. The adapter contains
+no real WebSocket transport. Flux `/v2/listen` uses WebSocket ping frames for
+connection keepalive; the `KeepAlive` JSON message documented for Nova `/v1`
+must not be sent to Flux. `CloseStream` and local cancellation are connection
+lifecycle controls, not guarantees that provider-side processing/billing
+stops. See the official [Flux protocol reference](https://developers.deepgram.com/reference/speech-to-text/listen-flux),
+[Flux quickstart](https://developers.deepgram.com/docs/flux/quickstart),
+[connection keepalive note](https://developers.deepgram.com/docs/audio-keep-alive),
+and [keyterm guide](https://developers.deepgram.com/docs/keyterm).
+
+The synthetic frame buffer preserves ordered PCM16 data, coalesces toward the
+documented 80 ms/2,560-byte chunk size, and rejects overflow rather than
+dropping frames. This does not verify device capture, actual network
+backpressure, WebSocket cancellation, costs, latency, or Raspberry Pi ARM64
+runtime compatibility. Current `websockets==17.4` is already locked in the
+optional dashboard extra; no dependency was added. The official Deepgram SDK
+is not locked or required for this prototype.
 
 ## Official documentation reviewed
 

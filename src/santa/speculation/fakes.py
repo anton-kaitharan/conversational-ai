@@ -121,6 +121,7 @@ class FakeLLMClient:
     gate: asyncio.Event | None = None
     system_prompt: str = "Synthetic Olaf system instructions."
     max_completion_tokens: int = 128
+    started: asyncio.Event = field(default_factory=asyncio.Event)
     calls: list[tuple[str, str, tuple[ConversationTurn, ...]]] = field(default_factory=list)
 
     def estimate_usage(self, transcript: str,
@@ -147,6 +148,7 @@ class FakeLLMClient:
         draft_id: str,
     ) -> AsyncIterator[str]:
         self.calls.append((draft_id, transcript, tuple(history)))
+        self.started.set()
         if self.fail:
             raise RuntimeError("synthetic_llm_failure")
         if self.gate is not None:
@@ -163,6 +165,7 @@ class FakeTTSStream:
     frames: tuple[bytes, ...] = (b"\x00\x00" * 80,)
     frame_delay: float = 0.0
     fail: bool = False
+    gate: asyncio.Event | None = None
     started: asyncio.Event = field(default_factory=asyncio.Event)
     calls: list[tuple[str, str]] = field(default_factory=list)
 
@@ -173,6 +176,8 @@ class FakeTTSStream:
         self.started.set()
         if self.fail:
             raise RuntimeError("synthetic_tts_failure")
+        if self.gate is not None:
+            await self.gate.wait()
         for frame in self.frames:
             token.raise_if_cancelled()
             if self.frame_delay:

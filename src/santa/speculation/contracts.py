@@ -12,6 +12,7 @@ from typing import AsyncIterator, Protocol, Sequence
 
 
 class TranscriptEventKind(str, Enum):
+    CONNECTED = "connected"
     SPEECH_STARTED = "speech_started"
     INTERIM = "interim"
     FINAL_SEGMENT = "final_segment"

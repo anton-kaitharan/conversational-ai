@@ -1,5 +1,25 @@
 # Cloud dashboard live-readiness checklist
 
+## Phase 9.7.3 — mocked Flux protocol checkpoint
+
+- [x] Dashboard process was gracefully stopped from its owning terminal
+  session and restarted without live-enablement arguments.
+- [x] Backend reports STOPPED, mock mode, `live_enabled=false`, microphone 2,
+  speaker 4, gain 4.0. Mock mode is the only execution mode used for this
+  checkpoint.
+- [x] Read-only SQLite aggregate snapshot matched before and after restart:
+  3 allowances, 7 reservations, 7 claims, 2 usage rows. Historical data was
+  not changed.
+- [x] Deepgram Flux protocol adapter runs only against an injected fake
+  transport; no real WebSocket implementation or provider connection exists.
+- [x] Synthetic PCM16 framing, ordering, buffer ceiling, backpressure,
+  cancellation and close are covered offline.
+- [x] Coordinator fails closed on unexpected pre-EOT stream closure and
+  cancels private draft work; no fallback or history mutation occurs.
+- [ ] Phase 9.6.3.1 incident remains unresolved; live requests remain blocked.
+- [ ] Production transport, account privacy configuration, ARM64 behavior,
+  live billing duration and provider-side cancellation remain unverified.
+
 ## Phase 9.6.3.1 unexpected live turn: NOT CLEARED
 
 - [x] Preserved and inspected historical SQLite data read-only.
@@ -147,3 +167,8 @@ arbitrary malicious code executing inside that process.
 
 No audio, transcript, response, key, or provider data was persisted by this
 prototype. Synthetic test strings and PCM are process-memory test fixtures.
+
+**Phase 9.7.3 follow-up verification:** 367 tests passed, 3 skipped; 46
+focused speculation/Flux tests passed. These are mocked protocol and coordinator
+tests only. Production remains mock-only; the historical live-turn incident
+still blocks live execution.

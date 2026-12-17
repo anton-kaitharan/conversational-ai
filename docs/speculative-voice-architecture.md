@@ -1,6 +1,6 @@
 # Olaf speculative voice architecture assessment
 
-**Status:** isolated offline contract prototype implemented; production integration and live provider test are not authorized.  
+**Status:** isolated offline contract and mocked Deepgram Flux protocol adapter implemented; production integration and live provider test are not authorized.
 **Reviewed:** 2026-12-17  
 **Current interaction default:** explicit manual capture followed by the sequential cloud pipeline.  
 **Live readiness:** blocked by the unresolved Phase 9.6.3.1 incident described in `PROJECT_PLAN.md` and `LIVE_READINESS_CHECKLIST.md`.
@@ -77,7 +77,7 @@ tests/test_speculation_contracts.py
 scripts/benchmark_speculation.py
 ```
 
-The package is not imported by `CloudPipeline`, the dashboard, or provider clients. It has no networking, physical device access, ledger access, dependency imports, or live-mode switch. Fakes exchange only synthetic event objects and PCM byte fixtures. The required complete-response validator is injected. The current provider selection is Deepgram Flux for later offline protocol mocking, with Azure as an alternative; no adapter exists. Manual capture and the existing sequential path are untouched.
+The package is not imported by `CloudPipeline`, the dashboard, or provider clients. It has no concrete networking implementation, physical device access, durable-ledger access, or live-mode switch. `deepgram_flux.py` accepts only an injected transport; tests inject an in-memory fake. It maps documented provider events and bounds synthetic PCM16 bytes. It cannot open a socket. The required complete-response validator remains injected. Manual capture and the existing sequential path are untouched.
 
 ### Provider event mapping contract
 
@@ -85,15 +85,30 @@ The prototype normalizes provider events without inventing stability/confidence:
 
 | Deepgram Flux event | Contract event | Coordinator behavior |
 |---|---|---|
-| `StartOfTurn` | `SPEECH_STARTED` | Observability/state cue only; never starts LLM/TTS. |
-| Flux `Update` transcript | `INTERIM` or `REVISION` | Replace the current hypothesis; a separate adapter decision is required to mark eligible. |
+| `Connected` | `CONNECTED` | Provider connection acknowledgment; no transcript or draft work. |
+| `StartOfTurn` | `SPEECH_STARTED` | Transcript-bearing speech cue; never starts LLM/TTS by itself. |
+| Flux `Update` transcript | `INTERIM` or `REVISION` | Replace the current whole-turn hypothesis. Prefix growth is `INTERIM`; correction is `REVISION`. Flux provides no interim stability score in this mapping. |
 | `EagerEndOfTurn` | `EAGER_END_OF_TURN` | Starts the single private draft. It is not authorization to play. |
 | `TurnResumed` | `TURN_RESUMED` | Cancels draft tasks and clears private response/audio immediately; later authoritative EOT uses sequential fallback. |
 | A provider-final segment, if exposed separately | `FINAL_SEGMENT` | Stores no authority to commit a whole turn. Flux `Update`/eager events must not be mislabeled as this. |
 | `EndOfTurn` | `END_OF_TURN` | Authoritative whole-turn transcript; exact normalized match is required to release a completed buffer. |
-| Provider error / socket close | `ERROR` / `CLOSED` | Fail or close the stream; never commit draft audio. |
+| `Error` / malformed or unknown event / transport error | `ERROR` | Sanitized code only; fail closed and never commit draft audio. `Warning` increments numeric metadata and is not forwarded as transcript. |
+| Receive EOF / socket close | `CLOSED` | Cancels any private draft and fails the incomplete turn; no fallback is run from a missing final transcript. |
 
-The mapping is documentation only; no Deepgram parser or connection exists. A provider adapter must preserve event order and assign monotonic sequence numbers. Missing stability remains `None`.
+`src/santa/speculation/deepgram_flux.py` implements this mapping against an injected fake transport only. Provider `sequence_id` duplicates and stale `turn_index` values are ignored; the adapter assigns a local monotonic contract sequence and keeps the coordinator's random turn ID/session generation local. It does not infer provider confidence when absent, and deliberately leaves `stability=None`. The currently documented `end_of_turn_confidence` is passed as confidence only on EOT-related events. The coordinator now treats an unexpected pre-EOT stream close as a terminal failure, cancelling the draft instead of leaving work alive. EOT arriving while a matching draft is synthesizing waits for that same draft; it does not launch a second one. A TurnResumed received first cancels the draft; subsequent final EOT uses separately reserved sequential fallback. Post-EOT events are ignored.
+
+### Deepgram Flux protocol snapshot (official docs checked 2026-12-17)
+
+- WSS handshake: `wss://api.deepgram.com/v2/listen`, HTTP GET upgraded to 101. Required query parameter is `model=flux-general-en`; raw audio uses `encoding=linear16&sample_rate=16000`. The configured test keyterm is `keyterm=Olaf` (plain string, repeated query parameters for multiple terms). Standard API-key auth is `Authorization: Token <API_KEY>`; temporary bearer tokens are also documented. No credential is retained in adapter diagnostics.
+- Flux audio input is raw binary WebSocket messages. The docs strongly recommend 80 ms chunks; at 16 kHz mono PCM16 that is 2,560 bytes. The prototype accepts any non-empty even-length PCM16 blocks, preserves order and sends full 2,560-byte chunks, with a final partial block when explicitly finalized. This is protocol fixture handling, not microphone capture.
+- Provider `Connected` identifies an active connection. `TurnInfo` contains `event`, `sequence_id`, `turn_index`, transcript, audio windows, words, and (for EOT decisions) `end_of_turn_confidence`; actual fields can vary by event. The adapter only relies on fields needed for mapping and does not save word timings or raw messages.
+- Default Flux turn events documented by Deepgram are `Update`, `StartOfTurn`, `EndOfTurn`. `eager_eot_threshold` enables `EagerEndOfTurn` and `TurnResumed`. Deepgram states that the eager transcript exactly matches later EOT if no resume occurs. `Update` is a revised transcript, not a separately finalized segment. No numeric “stable transcript” contract is invented here.
+- `eot_threshold` (0.5–1.0), `eager_eot_threshold` (0.3–0.9), and `eot_timeout_ms` (500–60,000) are documented. Eager defaults off. This prototype supports configured EOT parameters but does not choose production thresholds.
+- Keyterm prompting is supported for Flux; use repeated `keyterm` parameters and plain terms, not weighted syntax. User-provided terms can appear in usage records; future live design must review `redact_usage=true` and provider account privacy controls.
+- Flux `/v2/listen` does **not** accept the Nova `KeepAlive` text message; Deepgram documents WebSocket pings for connection management. This mock prototype schedules no pings. Client termination uses the documented `CloseStream` control; `ForceEndTurn` is used only when a caller explicitly finalizes the fixture stream. Neither local cancellation nor close guarantees provider-side work or billing stops.
+- `Warning` is informational; `Error` is a fatal Flux v2 event. Socket close without EOT is treated as failed turn. The adapter does not retry or reconnect.
+
+The adapter's `PCMFrameBuffer` has a configurable byte ceiling (64 KiB default). Full buffers raise `PCMBufferFull`; it never silently discards frames. Awaited fake writes provide backpressure. Cancellation clears unsent bytes, cancels tracked send/receive tasks, and closes the injected transport. Actual WebSocket write/read interruption, keepalive ping policy, close timeout and ARM64 runtime behavior still need a later transport-specific verification.
 
 ## State and flow
 
@@ -202,6 +217,30 @@ Use deterministic fake STT/LLM/TTS/audio contracts and synthetic PCM. No HTTP/We
 
 Benchmark the synthetic path only: wait until the mock response and PCM buffer are ready, inject exact EOT, and measure coordinator validation to fake `AudioTransport.handoff` completion. The latest 200-iteration run on this Windows host measured **p50 0.0163 ms, p95 0.0326 ms, max 0.0917 ms**. All iterations were below 50 ms. This is an in-process ready-buffer handoff benchmark only; it excludes microphone/EOT detection, real provider calls, durable budget reservation, IPC, playback API/device buffering, and audible onset. It is not conversational latency or a real audio measurement. Draft miss/waste, CPU/RAM at production scale, provider cancellation, and 10+ real turn stability remain unmeasured.
 
+## Budget design for a future streaming adapter
+
+The existing durable SQLite allowance ledger is unchanged. A Flux stream must
+reserve one live STT request and the maximum authorized connection/audio
+duration **before** opening the WSS connection, because streamed duration is
+not known in advance. Request metadata should bind provider/model, random turn
+and stream IDs, maximum audio milliseconds and conservative billable
+milliseconds, but never PCM, transcript, keyterms, or credentials. The one-use
+STT capability is claimed immediately before the handshake. Each speculative
+LLM call and TTS call require separate durable reservations; final sequential
+fallback uses distinct operation IDs and consumes additional allowance.
+Cancellation, divergence, connection failure and provider error are not
+refunded. Mock-scope allowances cannot substitute for live authorization. The
+historical ledger is unchanged in this prototype.
+
+**Future dependency list:** no new dependency was added. `websockets==17.4` is
+already in `uv.lock` in the optional `cloud-dashboard` extra; the lock includes
+CPython 3.11 Windows x64 and pure-Python wheels. This mock adapter uses only
+the standard library. The optional official `deepgram-sdk` is not locked and
+is not required; avoid adding it unless future coverage justifies its
+footprint. Production transport behavior and the target Raspberry Pi OS/Python
+ARM64 image remain unverified. The pure-Python wheel is not itself ARM64
+acceptance evidence.
+
 ## Proposed Phase 9.7 roadmap
 
 The provider-selection assessment and the Phase 9.7.2 offline contract
@@ -216,10 +255,10 @@ assessment does not establish real-world accuracy or production readiness.
 
 ### 9.7.2 — Offline contracts and mock coordinator
 
-**Complete.** Provider-independent contracts and a deterministic mock coordinator are
-implemented under `src/santa/speculation/`. The contract includes explicit
-speech-start, eager-EOT, turn-resumed, segment-final, authoritative-EOT, error
-and closed events; Deepgram's event mapping is documented but not implemented.
+**Complete.** Provider-independent contracts, deterministic mock coordinator,
+and injected-fake-only Deepgram Flux adapter are implemented under
+`src/santa/speculation/`. Events include connected, speech-start, eager-EOT,
+turn-resumed, segment-final, authoritative-EOT, error and closed.
 The fake budget contract models separately reserved STT duration, complete LLM
 input/max completion, and validated TTS characters/UTF-8 bytes. The fake
 allowance rejects live scope. Twenty-nine
@@ -229,12 +268,18 @@ focused tests pass. A
 cancellation, physical device, or production path was measured. The historical
 incident remains a separate prerequisite before live traffic.
 
-### 9.7.3 — Streaming STT adapter integration (separate approval required)
+### 9.7.3 — Deepgram Flux mocked adapter and concurrency hardening
 
-If approved separately, implement a Deepgram Flux protocol adapter behind
-mocked/loopback transports first. Preserve the Groq batch adapter, make no
-external requests, and review dependency/platform footprint before installation.
-Keep the historical incident and live-authorization gate in force.
+**Offline checkpoint complete.** The protocol mapper accepts an injected fake
+transport only; it does not implement a socket. Tests exercise documented
+`Connected` and `TurnInfo` fixtures, duplicate/stale events, transcript
+updates/revisions, eager/resumed/final events, errors, malformed messages,
+close, PCM framing/backpressure, cancellation and cleanup. Unexpected stream
+close cancels private speculative work and fails the turn without fallback or
+history mutation. Production dashboard and Groq batch STT are unchanged. No
+connection, dependency, ledger change or live request was made. The next step
+would require a separate production-transport/security review. The historical
+live incident continues to block new live tests.
 
 ### 9.7.4 — Draft generation and private TTS buffering
 

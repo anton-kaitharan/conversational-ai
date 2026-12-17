@@ -2,9 +2,10 @@
 
 ## Phase 9.7 — Speculative voice execution (offline checkpoints)
 
-**Phase 9.7.0 assessment and Phase 9.7.2 offline contract prototype complete.**
-No production speculation, provider adapter, dashboard integration, allowance,
-or live provider request is enabled or approved. See
+**Phases 9.7.0, 9.7.2, and 9.7.3 offline checkpoints complete.**
+No production speculation, provider network adapter, dashboard integration,
+allowance, or live provider request is enabled or approved. The 9.7.3 protocol
+mapper is mocked-only. See
 [`docs/speculative-voice-architecture.md`](docs/speculative-voice-architecture.md)
 for the architecture and prototype results, and
 [`docs/streaming-stt-provider-comparison.md`](docs/streaming-stt-provider-comparison.md)
@@ -33,9 +34,12 @@ any new live pilot.** Current work status:
    one-draft coordinator, conservative exact matcher, bounded synthetic PCM,
    injected full-response validator, mock-only budget capabilities, fakes and
    tests. Not imported by production.
-3. **9.7.3 Streaming STT provider integration:** proposed; separate approval
-   required before implementation. Begin with mocked protocol tests and a
-   dependency/platform review. No live calls.
+3. **Phase 9.7.3 Flux mocked adapter and concurrency hardening:** complete
+   offline. `deepgram_flux.py` maps official Flux v2 JSON fixtures through an
+   injected fake transport only; it has no socket implementation. Synthetic
+   PCM16 is bounded, ordered, aligned and backpressured without silent drops.
+   Duplicate/stale events and malformed inputs fail closed. Stream-close
+   handling cancels private draft work. Production remains unchanged.
 4. **9.7.4 Speculative provider orchestration and private TTS buffering:**
    proposed; complete-response validation, bounded non-playable audio and
    one-use final-match commitment.
@@ -51,8 +55,16 @@ allowance creation and live provider requests are not authorized by the offline
 prototype. The historical incident remains unresolved; live execution stays
 disabled and Groq sequential STT remains unchanged.
 
-**Offline verification (2026-12-17):** all **350 applicable regression tests
-passed; 3 skipped**. The repository's default pytest import mode collides on
+**Phase 9.7.3 safety state (2026-12-17):** the prior dashboard process was
+stopped through its original terminal session and restarted without live
+enablement arguments. The restarted server reports STOPPED, mock mode,
+`live_enabled=false`, input 2, output 4, gain 4.0. A read-only SQLite before/
+after aggregate comparison was identical (3 allowances, 7 reservations, 7
+claims, 2 usage rows); no record was modified.
+
+**Offline verification (2026-12-17):** the complete applicable suite passed
+**367 tests; 3 skipped**, including **46** focused speculative/Flux tests. The
+repository's default pytest import mode collides on
 legacy same-named script/test modules; the complete suite passed with
 `--import-mode=importlib` and `PYTHONPATH=tests;src`. The 29 speculative
 contract tests are included, covering explicit Flux event and fake-budget

@@ -1,5 +1,19 @@
 # Conversational Santa
 
+## Phase 9.7.3 — Offline Flux protocol prototype
+
+An isolated Deepgram Flux v2 event mapper and bounded synthetic PCM16 buffer
+are available under `src/santa/speculation/deepgram_flux.py`. The adapter
+requires an injected fake transport and contains no concrete WebSocket client;
+it is not connected to the production conversation path. No Deepgram
+dependency, live allowance, ledger change, or external request was made.
+Flux stream closure before authoritative end-of-turn now cancels private draft
+work and fails that prototype turn without playing audio or updating history.
+The historical Phase 9.6.3.1 live-turn incident remains unresolved and all
+live execution stays disabled. See
+[`docs/speculative-voice-architecture.md`](docs/speculative-voice-architecture.md)
+for protocol mappings, budget design and remaining platform questions.
+
 ## Phase 9.6.3.1 — Unexpected live turn investigation
 
 The historical live SQLite ledger was inspected read-only. It contains three
