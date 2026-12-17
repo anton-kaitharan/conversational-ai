@@ -1,20 +1,16 @@
-"""Offline-only Deepgram Flux v2 protocol adapter prototype.
-
-This module contains no WebSocket client and is not imported by production.
-The injected transport is expected to be a fake in this checkpoint. It maps
-documented Flux messages into provider-independent events and bounds synthetic
-PCM buffering; it does not contact Deepgram.
-"""
+"""Deepgram Flux v2 protocol adapter with bounded audio buffering."""
 
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import re
+import time
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from .contracts import CancellationToken, TranscriptEvent, TranscriptEventKind
 
@@ -33,7 +29,7 @@ class PCMBufferFull(BufferError):
 
 
 class FluxTransport(Protocol):
-    """Injected boundary. Tests supply a fake; no concrete socket is provided."""
+    """Transport boundary; tests use loopback and production uses an authorized socket."""
 
     async def connect(self, url: str, headers: Mapping[str, str]) -> None: ...
 
@@ -55,8 +51,23 @@ class FluxConfig:
     eot_threshold: float | None = None
     eager_eot_threshold: float | None = None
     eot_timeout_ms: int | None = None
+    endpoint: str = FLUX_ENDPOINT
 
     def __post_init__(self) -> None:
+        parsed_endpoint = urlsplit(self.endpoint)
+        endpoint_ok = (parsed_endpoint.scheme == "wss" and parsed_endpoint.hostname == "api.deepgram.com"
+                       and parsed_endpoint.path == "/v2/listen" and parsed_endpoint.port is None
+                       and not parsed_endpoint.query and not parsed_endpoint.fragment)
+        try:
+            loopback_host = (parsed_endpoint.hostname is not None
+                             and ipaddress.ip_address(parsed_endpoint.hostname).is_loopback)
+        except ValueError:
+            loopback_host = False
+        loopback_ok = (parsed_endpoint.scheme in {"ws", "wss"} and loopback_host
+                       and parsed_endpoint.port is not None and parsed_endpoint.path == "/v2/listen"
+                       and not parsed_endpoint.query and not parsed_endpoint.fragment)
+        if not (endpoint_ok or loopback_ok):
+            raise ValueError("Flux endpoint must be Deepgram WSS or literal loopback")
         if self.model not in {"flux-general-en", "flux-general-multi"}:
             raise ValueError("unsupported Flux model")
         if self.encoding != "linear16" or self.sample_rate not in {8000, 16000, 24000, 44100, 48000}:
@@ -87,7 +98,7 @@ class FluxConfig:
             value = getattr(self, name)
             if value is not None:
                 params.append((name, str(value)))
-        return f"{FLUX_ENDPOINT}?{urlencode(params)}"
+        return f"{self.endpoint}?{urlencode(params)}"
 
 
 class PCMFrameBuffer:
@@ -132,7 +143,7 @@ class PCMFrameBuffer:
 
 @dataclass(slots=True)
 class DeepgramFluxAdapter:
-    """Maps official Flux v2 fixtures to the shared transcript contract."""
+    """Maps documented Flux v2 messages to the shared transcript contract."""
 
     transport: FluxTransport
     turn_id: str
@@ -180,7 +191,7 @@ class DeepgramFluxAdapter:
         except Exception:
             self._closed = True
             await self._release_transport()
-            raise RuntimeError("Flux mock transport connection failed") from None
+            raise RuntimeError("Flux transport connection failed") from None
         try:
             token.raise_if_cancelled()
         except asyncio.CancelledError:
@@ -252,11 +263,13 @@ class DeepgramFluxAdapter:
                 if task is not None:
                     self._receive_tasks.discard(task)
             if raw is None:
+                self.diagnostics['last_event_received_monotonic_ns'] = time.monotonic_ns()
                 self._closed = True
                 await self._release_transport()
                 yield self._event(TranscriptEventKind.CLOSED)
                 return
             try:
+                self.diagnostics['last_event_received_monotonic_ns'] = time.monotonic_ns()
                 message = _decode_message(raw)
                 mapped = self._map_message(message)
             except FluxProtocolError as exc:

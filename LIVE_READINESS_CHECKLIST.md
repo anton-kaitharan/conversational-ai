@@ -1,5 +1,35 @@
 # Cloud dashboard live-readiness checklist
 
+## Phase 9.7.5 — offline Flux transport acceptance
+
+- [x] Concrete asyncio WebSocket transport uses the existing locked
+  `websockets==17.4`; no package or lockfile change.
+- [x] Durable streaming capability is claimed once at the connection boundary;
+  mock scope is loopback-only and live scope is canonical Deepgram WSS only.
+- [x] TLS verification remains enabled; proxy discovery, redirects, retries,
+  and automatic reconnection are disabled. Connection, reads, writes and close
+  have bounded deadlines and cleanup.
+- [x] Actual client exercised against local loopback fixtures for handshake,
+  binary PCM, Flux event mapping, cancellation, timeout, disconnect, redirect,
+  accounting and coordinator commitment-gate behavior.
+- [x] Guarded full suite: **490 passed, 3 skipped**; focused transport,
+  stream-budget, adapter and integration set: **59 passed**; compilation passed.
+- [x] Dashboard reports STOPPED/mock, `live_enabled=false`, manual capture,
+  buffered playback, input 2, output 4 and gain 4.0. No allowances are attached.
+- [ ] No external Deepgram connection was made. Live account behavior, provider
+  billing, live cancellation semantics and actual audio recognition remain
+  unverified; the historical Phase 9.6.3.1 incident is unresolved.
+- [ ] Raspberry Pi ARM64 is compatible by pure-Python wheel metadata but has
+  not been tested on hardware.
+
+Local synthetic benchmark (10 iterations): transport construction median
+**0.039 ms**, handshake **26.998 ms**, receive plus adapter mapping **1.967 ms**,
+close **12.923 ms**, cancellation to reader/socket cleanup **12.540 ms**;
+event delivery to coordinator dispatch **0.094525 ms** median (20 events);
+Python allocation peak **364,782 bytes**; process peak working set since start
+**35,540,992 bytes**; buffered PCM high water **2,560 bytes**. These do not
+measure cloud or audible latency.
+
 ## Phases 9.7.4.3B / 9.7.4.4 — offline integrated acceptance
 
 - [x] Accounted Flux fixture, exact Groq/Fish requests, durable mock claims and

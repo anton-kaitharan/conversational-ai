@@ -1,4 +1,4 @@
-"""Offline-only, budgeted wrapper for synthetic Flux adapter sessions."""
+"""Budgeted Flux sessions for fake loopback fixtures and explicit live limits."""
 from __future__ import annotations
 
 import asyncio
@@ -7,8 +7,8 @@ from collections.abc import Callable
 
 from santa.cloud_dashboard.budget import BudgetError
 from .contracts import CancellationToken
-from .deepgram_flux import DeepgramFluxAdapter, FLUX_ENDPOINT, FluxTransport
-from .stream_budget import StreamBudget, StreamCapability
+from .deepgram_flux import DeepgramFluxAdapter, FluxConfig, FluxTransport
+from .stream_budget import LiveStreamBudget, StreamBudget, StreamCapability
 
 
 class _AccountedTransport:
@@ -37,13 +37,20 @@ class _AccountedTransport:
 
     async def connect(self, url, headers):
         self._check()
-        if url.split('?', 1)[0] != FLUX_ENDPOINT or 'model=flux-general-en' not in url:
-            raise BudgetError('Streaming destination mismatch')
-        _, _, self.lifetime = self.budget.claim(self.capability, session=self.session,
-            generation=self.generation, destination=FLUX_ENDPOINT, model='flux-general-en')
+        self.max_audio_ms, self.max_bytes, self.lifetime, permit = self.budget.claim_transport(
+            self.capability, session=self.session, generation=self.generation,
+            destination=url, model='flux-general-en')
+        self.permit = permit
         self.started = self.clock()
         try:
-            await asyncio.wait_for(self.transport.connect(url, headers), self.lifetime / 1000)
+            authorized_connect = getattr(self.transport, 'connect_authorized', None)
+            if self.budget.scope == 'live' and not callable(authorized_connect):
+                raise BudgetError('Live Flux requires the concrete authorized WebSocket transport')
+            if callable(authorized_connect):
+                operation = self.transport.connect_authorized(url, headers, permit)
+            else:
+                operation = self.transport.connect(url, headers)
+            await asyncio.wait_for(operation, self.lifetime / 1000)
             self._check()
             self.budget.update(self.capability.reservation_id, status='open', elapsed_ms=self._elapsed())
             self.watchdog = asyncio.create_task(self._expire())
@@ -68,14 +75,27 @@ class _AccountedTransport:
                 reason = ('stale_generation' if self.current_generation() != self.generation else
                           'deadline' if self.started is not None and self._elapsed() >= self.lifetime else
                           'audio_limit' if isinstance(exc, BudgetError) else
-                          'cancelled' if isinstance(exc, asyncio.CancelledError) else 'write_error')
+                          'cancelled' if isinstance(exc, asyncio.CancelledError) else
+                          'write_timeout' if isinstance(exc, TimeoutError) else 'write_error')
                 self._finish('cancelled' if reason == 'cancelled' else 'failed', reason)
             await self.transport.close()
             raise
 
     async def send_text(self, data):
         self._check()
-        await self.transport.send_text(data)
+        try:
+            remaining = max(0.001, (self.lifetime - self._elapsed()) / 1000)
+            await asyncio.wait_for(self.transport.send_text(data), remaining)
+            self._check()
+        except BaseException as exc:
+            if not self.terminal:
+                reason = ('stale_generation' if self.current_generation() != self.generation else
+                          'deadline' if self._elapsed() >= self.lifetime else
+                          'cancelled' if isinstance(exc, asyncio.CancelledError) else
+                          'write_timeout' if isinstance(exc, TimeoutError) else 'write_error')
+                self._finish('cancelled' if reason == 'cancelled' else 'failed', reason)
+            await self.transport.close()
+            raise
 
     async def receive(self):
         self._check()
@@ -83,9 +103,10 @@ class _AccountedTransport:
             value = await asyncio.wait_for(self.transport.receive(),
                                            max(.001, (self.lifetime - self._elapsed()) / 1000))
         except asyncio.TimeoutError:
-            self._finish('failed', 'deadline')
+            reason = 'deadline' if self._elapsed() >= self.lifetime else 'read_timeout'
+            self._finish('failed', reason)
             await self.transport.close()
-            raise BudgetError('Streaming deadline expired') from None
+            raise BudgetError('Streaming receive deadline expired') from None
         if value is None:
             self._finish('failed', 'disconnect')
         return value
@@ -138,8 +159,30 @@ class _BudgetedFlux(DeepgramFluxAdapter):
 def make_accounted_flux(*, transport: FluxTransport, budget: StreamBudget,
                         capability: StreamCapability, session: str, generation: int,
                         current_generation: Callable[[], int], api_key: str,
+                        config: FluxConfig | None = None,
                         clock: Callable[[], float] = time.monotonic) -> DeepgramFluxAdapter:
     """Create an isolated fixture adapter; caller must inject a fake transport."""
     wrapped = _AccountedTransport(transport, budget, capability, session, generation,
                                   current_generation, clock)
-    return _BudgetedFlux(wrapped, session, generation, api_key)
+    return _BudgetedFlux(wrapped, session, generation, api_key, config=config or FluxConfig())
+
+
+def make_live_accounted_flux(*, limits, session: str, generation: int,
+                             current_generation: Callable[[], int], api_key: str,
+                             max_audio_ms: int, max_bytes: int, max_lifetime_ms: int,
+                             config: FluxConfig | None = None) -> DeepgramFluxAdapter:
+    """Prepare one live stream from existing consented limits; performs no I/O.
+
+    A live-scope allowance reservation is durable before the returned adapter
+    can connect. The default transport requires the one-use claim permit. Tests
+    must inject loopback endpoints and use mock-scope ``make_accounted_flux``.
+    """
+    from .websocket_transport import DeepgramWebSocketTransport
+    config = config or FluxConfig()
+    budget = LiveStreamBudget(limits)
+    capability = budget.reserve_live(session=session, generation=generation,
+        max_audio_ms=max_audio_ms, max_bytes=max_bytes, max_lifetime_ms=max_lifetime_ms,
+        destination=config.websocket_url(), model=config.model)
+    return make_accounted_flux(transport=DeepgramWebSocketTransport(),
+        budget=budget, capability=capability, session=session, generation=generation,
+        current_generation=current_generation, api_key=api_key, config=config)

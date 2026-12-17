@@ -1,5 +1,51 @@
 # Project plan
 
+## Phase 9.7.5 — real Flux transport, offline acceptance
+
+**Offline transport acceptance complete.** The existing locked
+`websockets==17.4` dependency is present in the Python 3.11 environment and
+supports Windows x64; its universal `py3-none-any` wheel is 212,900 bytes
+(Windows wheel 219,556 bytes), has no additional runtime requirements, and is
+BSD-3-Clause. No install or lockfile change was made. The project still needs
+a physical Raspberry Pi ARM64 test; the pure-Python wheel is compatible by
+metadata, not yet validated on-device. Upstream advisory
+GHSA-6m5v-9gmr-5665 covers memory exhaustion from more than 4,096 fragmented
+frames; 17.4 includes the fix.
+
+`DeepgramWebSocketTransport` uses verified TLS for WSS, no environment proxy,
+no redirects, bounded handshake/read/write/close operations, bounded message
+and queue sizes, and no reconnect or retry. A concrete connection requires a
+one-use permit returned from the durable streaming ledger claim. Mock permits
+are restricted to literal loopback IP addresses; live permits require the
+canonical Deepgram endpoint. Loopback tests exercise the actual client and
+accounted adapter, including PCM frames, Flux JSON mapping, redirect rejection,
+connection/read/write timeouts, cancellation, disconnect, duplicate claims,
+scope isolation, and a fake Groq/Fish turn behind the commitment gate. The
+production sequential dashboard pipeline is unchanged.
+
+The guarded full suite passes **490 tests, 3 skipped**; the focused transport,
+stream-budget, adapter and integrated acceptance set passes **59 tests**.
+Python compilation passes. A final 10-iteration local benchmark measured
+median transport construction **0.039 ms**, handshake **26.998 ms**, event
+receive plus adapter parsing **1.967 ms**, close **12.923 ms**, and
+cancellation-to-reader/socket cleanup **12.540 ms**. Event delivery to
+coordinator dispatch median was **0.094525 ms** (20 local events). CPU time
+median was **0.203 ms** per synthetic turn. `tracemalloc` peak was **364,782
+bytes**; process peak working set since start was **35,540,992 bytes**; PCM
+queue high water was **2,560 bytes**. These are
+synthetic loopback measurements, not provider latency, incremental RSS, or
+audible onset. Coordinator event-dispatch delay is also recorded numerically
+in the isolated accounted session and asserted in integration tests.
+
+The running dashboard was verified STOPPED, mock, `live_enabled=false`, manual
+capture, buffered playback, input 2/output 4/gain 4.0. Its budget endpoint has
+no attached allowances. No historical ledger was opened or written in this
+checkpoint; no ledger mutation was performed. The earlier historical live
+incident remains unresolved. Live Deepgram, provider account/privacy behavior,
+ARM64 runtime, real microphone streaming, billing semantics and provider-side
+cancellation remain unverified. A separate bounded live-test approval is
+required before any external connection.
+
 ## Phases 9.7.4.3B and 9.7.4.4 — integrated offline acceptance
 
 The isolated accounted Flux session, Groq serializer/parser, Fish WAV/PCM

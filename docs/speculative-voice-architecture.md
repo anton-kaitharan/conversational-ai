@@ -1,5 +1,71 @@
 # Olaf speculative voice architecture assessment
 
+## Phase 9.7.5 — concrete transport, loopback-only acceptance
+
+This current checkpoint supersedes earlier 9.7.3 statements that no concrete
+socket existed. `src/santa/speculation/websocket_transport.py` implements the
+isolated Flux WebSocket boundary with the pinned `websockets==17.4` asyncio
+client. The production sequential pipeline and dashboard do not call this
+adapter.
+
+The `DeepgramWebSocketTransport.connect()` method always refuses an unaccounted
+connection. The accounted adapter atomically claims the persisted stream
+reservation and receives a sealed one-use permit bound to the exact full URL,
+session, generation, model, audio bytes/duration and lifetime. Only then does
+the concrete transport consume that permit and attempt the handshake. Mock
+capabilities can reach only literal IP loopback WebSocket endpoints; live
+capabilities are issued only from already configured, explicitly enabled
+`LiveLimits` and are restricted to `wss://api.deepgram.com/v2/listen`. The mock
+transport has no default external endpoint. The live path was not executed.
+
+Transport behavior is bounded: TLS certificate validation uses the platform
+trust store, environment proxy discovery is disabled, redirects are rejected,
+compression is disabled, WebSocket message/queue/write sizes are capped, and
+handshake, read, write, operation and close deadlines are applied. There is no
+retry or automatic reconnect. A close timeout aborts the local socket. A
+cancelled write may already have handed bytes to the socket; local cancellation
+cannot retract them or guarantee provider billing stops. Ledger reservation
+remains consumed for failed or interrupted attempts. Numeric streaming
+metadata distinguishes accepted bytes from locally handed bytes and is not
+provider billing.
+
+The pinned dependency was already present and locked: `websockets==17.4`,
+Python 3.11, BSD-3-Clause, no additional runtime requirements; its
+`py3-none-any` wheel is 212,900 bytes and Windows x64 wheel is 219,556 bytes.
+It is pure Python and wheel metadata is platform-independent, but Raspberry Pi
+OS/ARM64 behavior remains unverified on device. Upstream advisory
+GHSA-6m5v-9gmr-5665 covers memory exhaustion from more than 4,096 fragmented
+frames; 17.4 includes the fix. No install or lockfile change occurred.
+
+Actual client acceptance used disposable SQLite ledgers and local loopback
+WebSocket servers under the repository offline network guard. Tests covered
+authorization headers with dummy values, binary PCM, Flux JSON events, timeout,
+redirect rejection, blocked send/receive, cancellation, disconnect, duplicate
+claim, scope separation and an integrated fake Groq/Fish result held behind the
+authoritative commitment gate. Ten synthetic iterations measured median
+transport construction **0.039 ms**, handshake **26.998 ms**, event receive and
+adapter parsing **1.967 ms**, close **12.923 ms**, and cancellation-to-reader/
+socket cleanup **12.540 ms**. Coordinator event delivery-to-dispatch median was
+**0.094525 ms** across 20 events. CPU median was **0.203 ms** per synthetic
+turn. `tracemalloc` peak was **364,782 bytes**, process peak working set since
+start **35,540,992 bytes**, and PCM buffering high water **2,560 bytes**. These
+are loopback results, not provider latency or audible onset.
+
+The guarded suite passed **490 tests, 3 skipped**; the focused transport set
+passed **59 tests**. The running dashboard was observed STOPPED/mock with
+`live_enabled=false`, manual capture, buffered playback, input 2/output 4 and
+gain 4.0; its API reports no attached allowances. No external provider call,
+allowance creation, dependency install, model download or historical-ledger
+write occurred. The historical Phase 9.6.3.1 incident remains unresolved.
+This is offline transport acceptance only, not live release readiness.
+
+The repository's Python socket guard is an opt-in test safeguard, not an OS
+firewall: it guards Python socket connection APIs within the test process but
+cannot constrain native networking or subprocesses that discard the guard's
+environment. The current tests additionally use loopback fixtures and inspect
+that external destinations are rejected before transport construction. It is
+not a sandbox against arbitrary trusted-process Python code.
+
 ## Integrated offline acceptance (Phases 9.7.4.3B and 9.7.4.4)
 
 The accounted Flux fixture and isolated coordinator now exercise real Groq and
@@ -113,7 +179,7 @@ tests/test_speculation_contracts.py
 scripts/benchmark_speculation.py
 ```
 
-The package is not imported by `CloudPipeline`, the dashboard, or provider clients. It has no concrete networking implementation, physical device access, durable-ledger access, or live-mode switch. `deepgram_flux.py` accepts only an injected transport; tests inject an in-memory fake. It maps documented provider events and bounds synthetic PCM16 bytes. It cannot open a socket. The required complete-response validator remains injected. Manual capture and the existing sequential path are untouched.
+The package remains isolated from `CloudPipeline`, the dashboard, and provider clients. `deepgram_flux.py` maps provider events and bounds PCM16 bytes; its transport is injected. The concrete transport and durable live-scope boundary are now documented in the Phase 9.7.5 section above. It has no physical device access, and it does not change the manual-capture sequential production path. The complete-response validator remains injected.
 
 ### Provider event mapping contract
 
@@ -131,7 +197,7 @@ The prototype normalizes provider events without inventing stability/confidence:
 | `Error` / malformed or unknown event / transport error | `ERROR` | Sanitized code only; fail closed and never commit draft audio. `Warning` increments numeric metadata and is not forwarded as transcript. |
 | Receive EOF / socket close | `CLOSED` | Cancels any private draft and fails the incomplete turn; no fallback is run from a missing final transcript. |
 
-`src/santa/speculation/deepgram_flux.py` implements this mapping against an injected fake transport only. Provider `sequence_id` duplicates and stale `turn_index` values are ignored; the adapter assigns a local monotonic contract sequence and keeps the coordinator's random turn ID/session generation local. It does not infer provider confidence when absent, and deliberately leaves `stability=None`. The currently documented `end_of_turn_confidence` is passed as confidence only on EOT-related events. The coordinator now treats an unexpected pre-EOT stream close as a terminal failure, cancelling the draft instead of leaving work alive. EOT arriving while a matching draft is synthesizing waits for that same draft; it does not launch a second one. A TurnResumed received first cancels the draft; subsequent final EOT uses separately reserved sequential fallback. Post-EOT events are ignored.
+`src/santa/speculation/deepgram_flux.py` implements this mapping over the injected transport. Loopback tests now exercise the concrete accounted WebSocket transport; provider `sequence_id` duplicates and stale `turn_index` values are ignored; the adapter assigns a local monotonic contract sequence and keeps the coordinator's random turn ID/session generation local. It does not infer provider confidence when absent, and deliberately leaves `stability=None`. The currently documented `end_of_turn_confidence` is passed as confidence only on EOT-related events. The coordinator treats an unexpected pre-EOT stream close as a terminal failure, cancelling the draft instead of leaving work alive. EOT arriving while a matching draft is synthesizing waits for that same draft; it does not launch a second one. A TurnResumed received first cancels the draft; subsequent final EOT uses separately reserved sequential fallback. Post-EOT events are ignored.
 
 ### Deepgram Flux protocol snapshot (official docs checked 2026-12-17)
 
@@ -144,7 +210,7 @@ The prototype normalizes provider events without inventing stability/confidence:
 - Flux `/v2/listen` does **not** accept the Nova `KeepAlive` text message; Deepgram documents WebSocket pings for connection management. This mock prototype schedules no pings. Client termination uses the documented `CloseStream` control; `ForceEndTurn` is used only when a caller explicitly finalizes the fixture stream. Neither local cancellation nor close guarantees provider-side work or billing stops.
 - `Warning` is informational; `Error` is a fatal Flux v2 event. Socket close without EOT is treated as failed turn. The adapter does not retry or reconnect.
 
-The adapter's `PCMFrameBuffer` has a configurable byte ceiling (64 KiB default). Full buffers raise `PCMBufferFull`; it never silently discards frames. Awaited fake writes provide backpressure. Cancellation clears unsent bytes, cancels tracked send/receive tasks, and closes the injected transport. Actual WebSocket write/read interruption, keepalive ping policy, close timeout and ARM64 runtime behavior still need a later transport-specific verification.
+The adapter's `PCMFrameBuffer` has a configurable byte ceiling (64 KiB default). Full buffers raise `PCMBufferFull`; it never silently discards frames. Awaited writes provide backpressure. Cancellation clears unsent bytes, cancels tracked send/receive tasks, and closes the transport. Local loopback tests verify actual client send/read interruption and bounded close behavior. Provider-side cancellation/billing, live endpoint behavior, and ARM64 runtime remain unverified.
 
 ## State and flow
 
@@ -399,29 +465,39 @@ incident remains a separate prerequisite before live traffic.
 ### 9.7.3 — Deepgram Flux mocked adapter and concurrency hardening
 
 **Offline checkpoint complete.** The protocol mapper accepts an injected fake
-transport only; it does not implement a socket. Tests exercise documented
+transport in this historical checkpoint; the real transport is added in
+Phase 9.7.5 below. Tests exercise documented
 `Connected` and `TurnInfo` fixtures, duplicate/stale events, transcript
 updates/revisions, eager/resumed/final events, errors, malformed messages,
 close, PCM framing/backpressure, cancellation and cleanup. Unexpected stream
 close cancels private speculative work and fails the turn without fallback or
-history mutation. Production dashboard and Groq batch STT are unchanged. No
-connection, dependency, ledger change or live request was made. The next step
-would require a separate production-transport/security review. The historical
-live incident continues to block new live tests.
+history mutation. Production dashboard and Groq batch STT are unchanged. At
+that checkpoint no connection, dependency, ledger change or live request was
+made. The historical live incident continues to block new live tests.
 
 ### 9.7.4 — Draft generation and private TTS buffering
 
-Connect stable interim eligibility to one speculative LLM request and complete response validation. Add a non-playable bounded TTS output sink. Run deterministic divergence, cancellation, privacy and budget tests. No audio before a one-use final-match commit.
+The isolated coordinator, private bounded TTS sink, durable final-capacity
+holds, request authorization and integrated fake Groq/Fish path are implemented
+and covered by the 9.7.4.3B/9.7.4.4 offline acceptance described above. They
+remain experimental and are not wired to production audio or the dashboard.
 
-### 9.7.5 — Shadow/opt-in dashboard mode
+### 9.7.5 — Real Flux WebSocket transport
+
+**Offline transport acceptance complete.** The concrete client is authorized
+through the existing durable stream reservation/capability boundary and was
+tested only against loopback fixtures. It remains isolated from production
+dashboard and sequential pipeline code. External provider use is not authorized.
+
+### 9.7.6 — Shadow/opt-in dashboard mode
 
 Expose numeric draft lifecycle/latency metrics and clear experimental status in the dashboard. Sequential mode stays default and can be restored immediately. No content persistence and no live execution by default.
 
-### 9.7.6 — Separately approved bounded live pilot
+### 9.7.7 — Separately approved bounded live pilot
 
 Only after the prior live incident is resolved, offline acceptance passes, dependency/security and ARM64 checks are complete, and the operator approves a fresh finite allowance. Start with one turn, then review cost, mismatch/waste, playback and cancellation before any larger test. Keep the old path available.
 
-### 9.7.7 — Acceptance or rollback
+### 9.7.8 — Acceptance or rollback
 
 Evaluate consecutive natural turns, hit/miss rate, transcription corrections, under-50-ms buffered handoff, actual EOT-to-audible-onset (if physically measured), provider spend, cancellation and resource stability. Promote only after operator review; otherwise remove/disable speculation and keep sequential as default.
 
@@ -436,6 +512,10 @@ Evaluate consecutive natural turns, hit/miss rate, transcription corrections, un
 - How will the UI communicate that a transcript is preliminary and that partial visitor speech is sent to cloud providers before the final turn?
 - The unexplained Phase 9.6.3 live-turn/STT-ledger incident remains unresolved. New live or speculative requests are blocked until separately reviewed and authorized.
 
-## Decision requested
+## Current checkpoint boundary
 
-Review the Deepgram-primary/Azure-alternative recommendation before a separate request to implement a mocked provider protocol adapter. The current offline contracts do not activate live execution. The Phase 9.6.3.1 incident remains unresolved, and real provider integration requires separate approval after that safety gate is resolved.
+Phase 9.7.5 is complete for offline loopback transport acceptance only. Keep
+the production sequential pipeline and dashboard live-disabled. The Phase
+9.6.3.1 incident remains unresolved. Any production wiring or live Deepgram
+request requires a separate implementation/release decision and explicit
+bounded operator authorization.

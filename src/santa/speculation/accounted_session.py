@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 from .accounted_flux import _BudgetedFlux
 from .contracts import CancellationToken, TranscriptEvent, TranscriptEventKind
@@ -26,6 +27,7 @@ class AccountedSpeculationSession:
         self._sequence = 0
         self._eot = False
         self._monitor: asyncio.Task | None = None
+        self.dispatch_metrics = {'events': 0, 'total_delay_ns': 0, 'max_delay_ns': 0}
 
     async def open(self) -> None:
         state = self.coordinator.state
@@ -57,6 +59,12 @@ class AccountedSpeculationSession:
             raise
 
     async def dispatch(self, event: TranscriptEvent) -> None:
+        received_at = self.stream.diagnostics.pop('last_event_received_monotonic_ns', None)
+        if isinstance(received_at, int) and received_at <= time.monotonic_ns():
+            delay_ns = time.monotonic_ns() - received_at
+            self.dispatch_metrics['events'] += 1
+            self.dispatch_metrics['total_delay_ns'] += delay_ns
+            self.dispatch_metrics['max_delay_ns'] = max(self.dispatch_metrics['max_delay_ns'], delay_ns)
         close_stream = False
         finalize = False
         async with self._lock:
