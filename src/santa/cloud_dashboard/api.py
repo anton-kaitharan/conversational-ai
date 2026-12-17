@@ -22,6 +22,7 @@ class AudioConfig(BaseModel):
     input_device: int | None = Field(default=None, ge=0)
     output_device: int | None = Field(default=None, ge=0)
     gain: float = Field(default=1.0, ge=.1, le=4)
+    cached_playback: bool = False
 
 
 def create_app(controller: SessionController | None = None) -> FastAPI:

@@ -1,5 +1,51 @@
 # Project plan
 
+## Phase 9.6.1 — Physical mock acceptance
+
+**PASS for the tested manual mock workflow**, with the limitations below. The
+operator confirmed speaking and clear, uninterrupted cached playback in ten
+consecutive dashboard-controlled turns. Realtek MME input 2/output 4 and gain
+4.0 were used. All ten captures were accepted, with zero reported clipped
+samples and dropped frames; all cached playbacks reported zero underruns.
+Processing times include the approximately 2.74-second cached playback.
+
+| Turn | Capture s | Gained RMS | Peak | Total s | Handoff s | Sample MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 4.224 | .04603 | .3583 | 3.265 | .344 | 62.0 |
+| 2 | 4.480 | .04324 | .3798 | 3.250 | .359 | 42.1 |
+| 3 | 6.528 | .03698 | .3442 | 3.281 | .391 | 40.9 |
+| 4 | 3.072 | .03772 | .3029 | 3.250 | .344 | 40.3 |
+| 5 | 2.752 | .03438 | .2397 | 3.234 | .328 | 40.2 |
+| 6 | 3.776 | .02236 | .1893 | 3.250 | .343 | 40.5 |
+| 7 | 3.648 | .03118 | .2708 | 3.250 | .328 | 40.8 |
+| 8 | 2.112 | .02781 | .2117 | 3.250 | .328 | 39.4 |
+| 9 | 2.432 | .02579 | .2109 | 3.219 | .313 | 42.1 |
+| 10 | 2.368 | .02113 | .1813 | 3.235 | .328 | 40.3 |
+
+Handoff is not audible onset and is timed from manual capture end. Measured
+total process CPU rose from 14.422 to 18.234 seconds between the first and last
+post-turn samples; that includes inter-turn listening, not isolated per-stage
+CPU. Listening and recording spot samples were 40.3/41.2 MiB and 0.062/0.016
+CPU seconds over two seconds; a separate cached playback sample peaked at
+42.9 MiB and used 0.172 CPU seconds over 3.38 seconds. These are samples, not
+proven process peaks or an endurance test. Isolated processing-stage CPU and
+browser memory were not measured.
+
+Reset and stop during capture, restart, silent-input rejection and subsequent
+recovery passed. A deliberate capture request during SPEAKING was rejected;
+cached playback completed, queued microphone input was discarded before
+cooldown, and listening resumed without an additional automatic turn. The
+operator confirmed one controlled silent capture; it was rejected at gained
+RMS .00287. The earlier two timed windows accepted signal despite the operator
+missing speech; they were excluded from the ten. Manual mock transcription is
+fixed test text and does not verify recognition. Cloud/live acceptance and
+automatic endpointing remain separate.
+
+Verification: the static frontend build and TypeScript passed. The applicable
+offline suite passed 308 tests on repeat; one local-model test was excluded.
+The first suite run had a Windows connection-abort error in the legacy
+cross-origin test; that test passed alone and in the repeated full suite.
+
 ## Phase 9.6.1 — Physical audio acceptance pending
 
 Operator-assisted check: Realtek MME input 2 and output 4; silence RMS 0.000767,

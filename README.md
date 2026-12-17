@@ -1,5 +1,21 @@
 # Conversational Santa
 
+## Phase 9.6.1 — Physical mock audio acceptance
+
+The operator confirmed ten consecutive manual mock turns and clear cached
+speaker playback using Realtek MME input 2, output 4 and gain 4.0. Capture and
+playback checks reported zero clipping, dropped frames and underruns. Recording
+requests were rejected during playback, queued microphone data was discarded,
+and listening resumed after cooldown. Reset and stop during recording, restart,
+and a controlled quiet-input rejection passed. The results apply to manual
+mock operation only; recognition, live cloud use and automatic endpointing
+were not tested. See `PROJECT_PLAN.md` for per-turn numeric measurements.
+
+For local playback in mock turns, stop the session, enable **Play the cached
+voice sample after each mock turn** in Audio setup and save settings. The sample
+is fixed local audio; no provider is contacted. The default remains silent mock
+playback, and manual capture remains the default.
+
 ## Phase 9.6.1 — Local audio-check preparation
 
 The operator subsequently confirmed microphone speech and clear cached speaker

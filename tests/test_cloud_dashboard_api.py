@@ -125,6 +125,19 @@ class CloudDashboardTests(unittest.TestCase):
                 self.assertEqual(self.client.post('/api/config', json={'gain': 1.0}, headers=self.headers).status_code, 409)
         finally: release.set()
 
+    def test_cached_mock_playback_uses_only_fixed_local_sample(self):
+        from santa.cloud_dashboard.controller import mock_providers
+        with patch('pathlib.Path.is_file', return_value=True), \
+             patch('pathlib.Path.stat', return_value=SimpleNamespace(st_size=4)), \
+             patch('pathlib.Path.read_bytes', return_value=b'wav!') as read, \
+             patch('santa.audio.cloud_runtime.SoundDevicePlayback') as player:
+            _, _, tts, playback = mock_providers(cached_playback=True, output_device=4)
+            result = tts.synthesize('Mock response', cancel=threading.Event())
+            self.assertEqual(result.wav, b'wav!')
+            self.assertIs(playback, player.return_value)
+            player.assert_called_once_with(4)
+            read.assert_called_once_with()
+
     def test_calibration_reports_numeric_results_without_audio_storage(self):
         from contextlib import nullcontext
         from santa.cloud_dashboard.audio_checks import AudioChecks

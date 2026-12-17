@@ -184,6 +184,7 @@ class CloudAudioSession:
             if self.state != State.SPEAKING:
                 raise RuntimeError("Playback is not active")
             self.endpoint.reset()
+            self._discard()
             self.last_playback_complete = self._clock()
             self._until = self.last_playback_complete + self.quiet_seconds
             self._quiet_samples = 0

@@ -106,6 +106,16 @@ class EndpointTests(unittest.TestCase):
         self.assertFalse(session.current(new))
         self.assertGreaterEqual(discard.call_count, 4)
 
+    def test_playback_completion_discards_buffered_input_before_cooldown(self):
+        discard = Mock()
+        session = CloudAudioSession(discard_audio=discard)
+        token = session.start()
+        session.state = State.SPEAKING
+        discard.reset_mock()
+        self.assertTrue(session.playback_complete(token))
+        discard.assert_called_once_with()
+        self.assertEqual(session.state, State.COOLDOWN)
+
     def test_stop_capture_and_repeated_cycles(self):
         session = CloudAudioSession()
         for _ in range(50):

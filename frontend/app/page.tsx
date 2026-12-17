@@ -11,7 +11,7 @@ type Status = { state: string; generation: number; rms: number; turns: number; h
   capture_diagnostics?: { rms: number; raw_rms: number | null; peak: number; clipping_percent: number; dropped_frames: number; duration_ms: number; rejection_reason?: string | null } | null;
   budget?: LiveBudget };
 type Device = { id: number; name: string; host_api: string };
-type Config = { input_device: number | null; output_device: number | null; gain: number };
+type Config = { input_device: number | null; output_device: number | null; gain: number; cached_playback: boolean };
 type ProviderStatus = { credentials_present_in_process: { groq: boolean; fish: boolean };
   allowed_configuration: boolean; note: string };
 type Diagnostics = { process_peak_mib: number | null; provider_status: string };
@@ -34,7 +34,7 @@ export default function Home() {
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState("");
   const [devices, setDevices] = useState<{ inputs: Device[]; outputs: Device[] }>({ inputs: [], outputs: [] });
-  const [config, setConfig] = useState<Config>({ input_device: null, output_device: null, gain: 1 });
+  const [config, setConfig] = useState<Config>({ input_device: null, output_device: null, gain: 1, cached_playback: false });
   const [providers, setProviders] = useState<ProviderStatus | null>(null);
   const [diagnostics, setDiagnostics] = useState<Diagnostics | null>(null);
   const [check, setCheck] = useState<AudioCheck>({state: "idle"});
@@ -108,6 +108,7 @@ export default function Home() {
         <label>Microphone<select value={config.input_device ?? ""} disabled={active} onChange={e => setConfig({ ...config, input_device: e.target.value === "" ? null : Number(e.target.value) })}><option value="">System default</option>{devices.inputs.map(d => <option key={d.id} value={d.id}>{d.name} · {d.host_api}</option>)}</select></label>
         <label>Speaker<select value={config.output_device ?? ""} disabled={active} onChange={e => setConfig({ ...config, output_device: e.target.value === "" ? null : Number(e.target.value) })}><option value="">System default</option>{devices.outputs.map(d => <option key={d.id} value={d.id}>{d.name} · {d.host_api}</option>)}</select></label>
         <label>Microphone gain <input type="number" min="0.1" max="4" step="0.1" disabled={active} value={config.gain} onChange={e => setConfig({ ...config, gain: Number(e.target.value) })}/></label>
+        <label><span><input type="checkbox" disabled={active || checking} checked={config.cached_playback} onChange={e => setConfig({...config, cached_playback: e.target.checked})} style={{width:"auto"}}/> Play the cached voice sample after each mock turn</span></label>
         <div className="controls"><button onClick={refresh}>Refresh devices</button><button className="primary" disabled={active || busy || checking} onClick={() => action("/api/config", config)}>Save settings</button></div>
         <div className="divider"/><h2>Local audio checks</h2><p>Save your selected devices first. Measure five seconds of silence, then five seconds of normal speech. Wait for “Recording” before speaking. No audio is saved or sent online.</p>
         <div className="controls"><button disabled={active || checking} onClick={() => runCheck("noise")}>Measure silence</button><button disabled={active || checking} onClick={() => runCheck("speech")}>Measure speech</button><button disabled={active || checking} onClick={() => runCheck("speaker")}>Play cached sample</button></div>

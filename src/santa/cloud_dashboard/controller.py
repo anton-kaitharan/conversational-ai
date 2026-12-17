@@ -18,7 +18,7 @@ from santa.audio.cloud_session import CloudAudioSession, State
 from santa.audio.endpoint import EndpointConfig
 
 
-def mock_providers(*, ledger=None, allowances=None):
+def mock_providers(*, ledger=None, allowances=None, cached_playback=False, output_device=None):
     """Mock providers optionally reserve explicitly authorized mock-only budgets."""
     def reserve(provider, input_units, output_units):
         if ledger is not None:
@@ -44,11 +44,22 @@ def mock_providers(*, ledger=None, allowances=None):
         def synthesize(self, text, *, cancel):
             if cancel.is_set(): raise RuntimeError('Cancelled')
             reserve('tts', len(text), 0)
-            return SimpleNamespace(wav=b'mock', first_audio_seconds=0.0)
+            if cached_playback:
+                from pathlib import Path
+                path = Path(__file__).resolve().parents[3] / '.cache' / 'fish-audio-validation' / 'fish_sample_1.wav'
+                if not path.is_file() or path.stat().st_size > 10 * 1024 * 1024:
+                    raise RuntimeError('Cached speaker sample unavailable')
+                wav = path.read_bytes()
+            else: wav = b'mock'
+            return SimpleNamespace(wav=wav, first_audio_seconds=0.0)
     class Playback:
         def play(self, wav, *, cancel): return time.monotonic()
         def stop(self): pass
-    return STT(), LLM(), TTS(), Playback()
+    if cached_playback:
+        from santa.audio.cloud_runtime import SoundDevicePlayback
+        playback = SoundDevicePlayback(output_device)
+    else: playback = Playback()
+    return STT(), LLM(), TTS(), playback
 
 
 class SessionController:
@@ -77,7 +88,7 @@ class SessionController:
         self._metrics: dict[str, Any] | None = None
         self._capture_diagnostics: dict[str, Any] | None = None
         self._history: deque[dict[str, str]] = deque(maxlen=16)
-        self._config = {'input_device': None, 'output_device': None, 'gain': 1.0}
+        self._config = {'input_device': None, 'output_device': None, 'gain': 1.0, 'cached_playback': False}
 
     def config(self) -> dict[str, Any]:
         with self._lock: return dict(self._config)
@@ -94,6 +105,8 @@ class SessionController:
             gain = updated['gain']
             if type(gain) not in (int, float) or not math.isfinite(gain) or not .1 <= gain <= 4:
                 raise ValueError('Gain must be between 0.1 and 4.0')
+            if type(updated['cached_playback']) is not bool:
+                raise ValueError('Cached playback must be true or false')
             if updated != self._config:
                 from santa.cloud_dashboard.audio_checks import AudioChecks
                 self.audio_checks = AudioChecks()
@@ -206,7 +219,8 @@ class SessionController:
         try:
             with SessionLock(), factory(device=self._config['input_device'], gain=self._config['gain']) as mic:
                 life = CloudAudioSession(config=EndpointConfig(min_rms=.0036), discard_audio=mic.discard_pending)
-                providers = self._providers or mock_providers(ledger=self._mock_ledger, allowances=self._mock_allowances)
+                providers = self._providers or mock_providers(ledger=self._mock_ledger, allowances=self._mock_allowances,
+                    cached_playback=self._config['cached_playback'], output_device=self._config['output_device'])
                 turn_generation: list[int | None] = [None]
                 def observe(role: str, text: str) -> None:
                     with self._lock:
