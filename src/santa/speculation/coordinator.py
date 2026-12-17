@@ -50,6 +50,7 @@ class _Turn:
     eot_received: bool = False
     reason_code: str | None = None
     last_sequence: int = -1
+    protection: str | None = None
 
 
 class SpeculationCoordinator:
@@ -127,7 +128,16 @@ class SpeculationCoordinator:
             if self._turn and not self._turn.completed:
                 raise RuntimeError("only one active turn is allowed")
             turn_id = secrets.token_hex(16)
-            self._turn = _Turn(turn_id, self._generation)
+            turn = _Turn(turn_id, self._generation)
+            if hasattr(self._budget, 'protect'):
+                # Only fake providers are supported by the durable adapter. Its
+                # estimator serializes JSON; NUL takes six bytes when escaped,
+                # giving a conservative bound for every valid Unicode scalar.
+                worst = self._llm.estimate_usage('\0' * self._max_transcript_chars,
+                                                 tuple(self._history))
+                self._budget.check_final_bounds(worst, self._max_response_chars)
+                turn.protection = await self._budget.protect(turn_id, self._generation)
+            self._turn = turn
             return turn_id, self._generation
 
     async def handle_event(self, event: TranscriptEvent) -> None:
@@ -146,6 +156,7 @@ class SpeculationCoordinator:
                 turn.status = TurnStatus.FAILED
                 turn.reason_code = event.error_code or "stt_error"
                 turn.completed = True
+                await self._release_protection(turn)
                 return
             if event.kind is TranscriptEventKind.CLOSED:
                 # A stream that closes before authoritative EOT cannot leave a
@@ -155,6 +166,7 @@ class SpeculationCoordinator:
                 turn.status = TurnStatus.FAILED
                 turn.reason_code = "stream_closed"
                 turn.completed = True
+                await self._release_protection(turn)
                 return
             if event.kind is TranscriptEventKind.CONNECTED:
                 return
@@ -193,6 +205,7 @@ class SpeculationCoordinator:
                     turn.status = TurnStatus.FAILED
                     turn.reason_code = "transcript_limit"
                     turn.completed = True
+                    await self._release_protection(turn)
                     return
                 draft = turn.draft
                 draft_matches = bool(
@@ -232,6 +245,7 @@ class SpeculationCoordinator:
                     and normalize_transcript(final_text)
                     == normalize_transcript(draft.source_transcript)
                     and draft.generation == self._generation):
+                await self._release_protection(turn)
                 turn.committed = True
                 turn.status = TurnStatus.COMMITTED
                 release_payload = (
@@ -332,6 +346,8 @@ class SpeculationCoordinator:
             turn.status = TurnStatus.FAILED
             turn.reason_code = f"fallback_{type(exc).__name__.lower()}"
             turn.completed = True
+        finally:
+            await self._release_protection(turn)
 
     async def _collect_llm(self, transcript: str, history: Sequence[ConversationTurn],
                            token: CancellationToken, turn_id: str,
@@ -373,7 +389,13 @@ class SpeculationCoordinator:
     async def _reserve_and_claim(self, request: BudgetRequest,
                                  token: CancellationToken) -> BudgetCapability:
         token.raise_if_cancelled()
-        capability = await self._budget.reserve(request)
+        turn = self._turn
+        if (turn is not None and turn.protection is not None
+                and request.turn_id == turn.turn_id
+                and request.operation_id.startswith(f'fallback-{turn.turn_id}:')):
+            capability = await self._budget.reserve_final(turn.protection, turn.generation, request)
+        else:
+            capability = await self._budget.reserve(request)
         # Reservation is conservatively consumed even if cancellation arrives
         # before submission. The capability is claimed once immediately before
         # invoking the fake provider boundary.
@@ -423,6 +445,11 @@ class SpeculationCoordinator:
             draft.task.cancel()
         draft.discard_audio()
 
+    async def _release_protection(self, turn: _Turn) -> None:
+        if turn.protection is not None:
+            await self._budget.release(turn.protection, turn.turn_id, turn.generation)
+            turn.protection = None
+
     def _is_current(self, turn: _Turn) -> bool:
         return self._turn is turn and turn.generation == self._generation
 
@@ -447,6 +474,7 @@ class SpeculationCoordinator:
             if turn:
                 turn.token.cancel("reset")
                 await self._cancel_draft(turn, "reset")
+                await self._release_protection(turn)
                 if turn.fallback_task and not turn.fallback_task.done():
                     turn.fallback_task.cancel()
                 if turn.eot_task and not turn.eot_task.done():
@@ -469,6 +497,7 @@ class SpeculationCoordinator:
             if turn:
                 turn.token.cancel("stop")
                 await self._cancel_draft(turn, "stop")
+                await self._release_protection(turn)
                 if turn.fallback_task and not turn.fallback_task.done():
                     turn.fallback_task.cancel()
                 if turn.eot_task and not turn.eot_task.done():

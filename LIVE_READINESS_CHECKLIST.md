@@ -1,5 +1,16 @@
 # Cloud dashboard live-readiness checklist
 
+## Phase 9.7.4.1B — offline capacity integration
+
+- [x] Isolated coordinator uses disposable mock-scope durable holds; it does
+  not authorize live transport or access the historical ledger.
+- [x] Speculation cannot consume held final capacity; final fallback converts
+  its held slots. Commit, stop, reset and terminal failures release unused holds.
+- [ ] Crash recovery is an explicit operator procedure after verifying the
+  original owner has stopped; uncertain ownership leaves the hold in place.
+- [ ] Actual provider transport integration and the historical live incident
+  remain unresolved. Live execution remains disabled.
+
 ## Phase 9.7.3 — mocked Flux protocol checkpoint
 
 - [x] Dashboard process was gracefully stopped from its owning terminal

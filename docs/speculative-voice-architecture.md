@@ -227,9 +227,29 @@ held provider slot and, in live scope, creates the existing one-use
 payload-bound capability in the same transaction. Release affects held slots
 only; converted requests are never refunded. Holds persist across process
 restart and need explicit lifecycle cleanup after stop/reset or draft commit.
-The coordinator is not wired to this API yet; callers must enforce session
-generation and turn ownership, decide when to release, and avoid treating a
-hold as a provider request. No historical ledger was changed.
+The isolated mock coordinator now manages turn ownership and releases; the
+production dashboard remains unconnected. No historical ledger was changed.
+
+The isolated coordinator now integrates these holds through
+`DurableMockBudget`, which only accepts mock allowances. Before beginning a
+turn it checks configured final bounds against the fake provider's serialized
+worst-case transcript estimate and response character/UTF-8 bounds, then
+holds both providers atomically. If speculative reservation is unavailable,
+the draft fails privately and the final hold is retained for EOT fallback.
+Successful draft commitment releases the unconsumed hold. Final fallback
+converts each held provider slot before its fake submission. Stop, reset,
+closed/error and fallback failure release remaining holds; consumption is
+never refunded. These bounds rely on the current fake JSON estimator and are
+not proof for a real provider payload or transport.
+
+Recovery is explicit and fail-closed: a restarted process does not release any
+holds automatically. Record the protection ID, turn and generation as
+operational metadata in a future controlled operator workflow. After verifying
+that the owning process has stopped and cannot resume, an authorized operator
+may call `BudgetLedger.release_final` with the exact identity; wrong identities
+fail, repeated release returns zero, and converted reservations stay consumed.
+If owner status or identity is uncertain, do not release. No process-liveness
+or distributed ownership proof is implemented by this offline prototype.
 
 The existing durable SQLite allowance ledger is unchanged. A Flux stream must
 reserve one live STT request and the maximum authorized connection/audio

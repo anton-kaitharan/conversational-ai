@@ -2,16 +2,25 @@
 
 ## Phase 9.7.4.1 — final-response capacity
 
+**9.7.4.1B offline integration:** the isolated coordinator can use
+`DurableMockBudget` with disposable SQLite allowances. A turn protects final
+LLM/TTS bounds before drafting; speculation consumes only unprotected capacity.
+EOT fallback converts the held provider slots; a hit or terminal cleanup
+releases unused holds. The adapter rejects live scope. No production wiring.
+Restart recovery is manual: retain the exact protection ID, generation and
+turn ID securely, verify the owning process has stopped and cannot resume, then
+call `release_final`; if ownership is uncertain leave the hold in place.
+Repeated release is harmless and converted reservations are never refunded.
+
 The SQLite ledger can atomically hold one LLM and one TTS allowance for a
 generation and turn. Ordinary reservations subtract held capacity before
 checking limits. Each final provider hold can be converted once into a durable
 reservation; live conversion creates the existing payload-bound capability
 in the same transaction. Releasing a hold never refunds converted reservations.
 Holds survive restart and require an explicit release after cancellation or
-successful speculative commitment. The ledger API is not wired into the
-experimental coordinator or production dashboard; callers must manage the
-generation/turn lifecycle and release holds on stop/reset. No live ledger was
-modified. Deepgram streaming accounting remains future work.
+successful speculative commitment. The isolated mock coordinator now manages
+the turn lifecycle; the production dashboard remains unconnected. No live ledger
+was modified. Deepgram streaming accounting remains future work.
 
 ## Phase 9.7 — Speculative voice execution (offline checkpoints)
 
