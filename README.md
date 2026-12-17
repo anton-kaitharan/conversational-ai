@@ -1,5 +1,38 @@
 # Conversational Santa
 
+## Phase 9.6.3 — Bounded live dashboard acceptance (PARTIAL PASS)
+
+One operator-approved greeting completed on the live Groq STT → Groq LLM →
+Fish Audio buffered path. The operator confirmed the reply was audible and
+answered appropriately. STT misrecognized the character name, so transcription
+accuracy did not fully pass. Measured capture-end-to-playback-handoff was
+**6.328 s**; total turn time was **13.437 s**. The handoff is not audible onset.
+Capture was **5.376 s**, with **0% clipping** and **0 dropped frames**. Fish
+audio was **44.1 kHz mono PCM**, **6.966 s**, with **0% clipping** and **0
+underruns**. Sampled combined worker/process peak was **75.57 MiB**.
+
+During preparation for the next requested prompt, the dashboard state changed
+without a capture being started from this operator session. It showed a
+different completed turn, and the durable ledger reported **STT 3/3 consumed**,
+**LLM 2/3**, and **Fish 2/3**. The trigger and the extra STT reservation cannot
+be attributed from retained operational metadata. The requested purple detail
+and recall test therefore did not pass acceptance; conversation-memory recall
+is unverified. No transcript or recording is retained here. No further live
+request was made. The session was stopped and provider mode returned to mock;
+input 2, output 4, and gain 4.0 remain configured. Do not resume live mode
+without a separately approved allowance and investigating the unexpected
+session/ledger transition.
+
+The ledger records STT input **18,880 ms**, estimated billable duration **31 s**;
+LLM reserved **1,975 request bytes / 1,024 completion tokens** and reports
+**426 input, 83 output, 15 reasoning tokens**; Fish reserved **199 characters /
+201 UTF-8 bytes**. Two LLM and two Fish turn metrics were observed. Estimated
+Groq cost from the ledger and reported token usage is approximately
+**$0.000447**; it is not provider billing. Fish Audio `s3-pro-free` cost was not
+estimated. One STT reservation is not paired with a visible completed pipeline,
+so provider-level success count is uncertain. Live readiness remains blocked
+by the exhausted STT allowance. See `LIVE_READINESS_CHECKLIST.md`.
+
 ## Phase 9.6.2 — Live transport preparation
 
 The dashboard can run the existing Groq STT → Groq LLM → Fish Audio pipeline

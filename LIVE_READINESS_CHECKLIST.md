@@ -1,5 +1,35 @@
 # Cloud dashboard live-readiness checklist
 
+## Phase 9.6.3 bounded live acceptance: PARTIAL PASS
+
+- [x] One approved greeting completed across Groq STT, Groq LLM and Fish Audio.
+- [x] Operator confirmed the spoken reply was audible and answered
+  appropriately.
+- [ ] Strict STT acceptance: the proper name was misrecognized.
+- [ ] Purple detail and memory-recall turns: not validated.
+- [ ] Turn/allowance accounting: unresolved extra dashboard turn and one
+  unmatched STT reservation observed; source unknown.
+- [x] Stopped the session and restored mock mode; microphone 2, speaker 4,
+  gain 4.0 preserved.
+- [ ] Live mode must remain disabled until this accounting/session transition
+  is investigated and any new allowance is explicitly authorized.
+
+Recorded ledger: STT **3/3** requests, 18,880 ms input and 31 estimated
+billable seconds (no requests remain); LLM **2/3** with 1,975 request bytes,
+1,024 reserved completion tokens and reported 426 input / 83 output / 15
+reasoning tokens; Fish **2/3** with 199 characters / 201 UTF-8 bytes. These are
+application accounting figures, not a provider invoice. One STT reservation is
+not paired with a visible completed downstream pipeline. No transcript or
+audio is persisted in this checklist.
+
+Greeting metrics: capture 5.376 s; STT startup/IPC 0.533 s, STT API 1.264 s,
+total STT 1.797 s; LLM API 0.781 s, total 1.141 s; Fish first audio 1.022 s,
+total 2.937 s; playback handoff 0.360 s; capture-end-to-handoff 6.328 s;
+total turn 13.437 s; sampled combined peak 75.57 MiB. No clipping, dropped
+frames, or underruns. Operator confirmed audible/appropriate reply. STT proper
+name mismatch means strict transcription acceptance failed. Handoff is not
+audible onset.
+
 ## Offline preparation: PASS
 
 - [x] Mock-only server is the default; live mode requires `--enable-live`, a

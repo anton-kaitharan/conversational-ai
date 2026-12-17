@@ -6,9 +6,22 @@ const units: Record<string, [string, string]> = {
   tts: ["Submitted characters", "UTF-8 bytes"],
 };
 
-export function BudgetPanel({ budget }: { budget: LiveBudget | null }) {
+export function BudgetPanel({ budget, providerExecutionObserved = false }: { budget: LiveBudget | null; providerExecutionObserved?: boolean }) {
+  const required = ["stt", "llm", "tts"] as const;
+  const complete = !!budget && required.every(provider => {
+    const allowance = budget.allowances[provider];
+    return allowance?.scope === "live" && allowance.provider === provider && allowance.remaining_requests > 0;
+  });
+  const readiness = !budget ? "Checking backend allowance status" : budget.error ?
+    "Unavailable · allowance ledger error" : !budget.live_enabled ?
+    "Disabled · live execution not enabled" : !budget.tracking ?
+    "Blocked · live allowance ledger unavailable" : !complete ?
+    "Blocked · one or more live allowances are missing or exhausted" :
+    providerExecutionObserved ?
+      "Live providers completed a turn · billing remains provider-side" :
+      "Enabled · live allowances bound · provider access not yet verified";
   return <section aria-label="Application allowances">
-    <div className="data-row"><span>Live provider readiness</span><strong>Disabled · not verified</strong></div>
+    <div className="data-row"><span>Live execution readiness</span><strong>{readiness}</strong></div>
     {!budget ? <p>Allowance status is unavailable.</p> : !budget.tracking ? <p>No live allowances configured.</p> :
       budget.error ? <p role="alert">{budget.error}</p> : Object.entries(budget.allowances).map(([provider, value]) => value ?
         <div key={provider}><div className="data-row"><span>{provider.toUpperCase()} requests</span>

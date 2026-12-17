@@ -8,6 +8,6 @@ export type Allowance = {
 };
 
 export type LiveBudget = {
-  tracking: boolean; live_enabled: false; allowances: Partial<Record<"stt" | "llm" | "tts", Allowance>>;
+  tracking: boolean; live_enabled: boolean; allowances: Partial<Record<"stt" | "llm" | "tts", Allowance>>;
   error?: string;
 };

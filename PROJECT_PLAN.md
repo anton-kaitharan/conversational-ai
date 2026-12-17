@@ -1,5 +1,37 @@
 # Project plan
 
+## Phase 9.6.3 — Bounded live dashboard acceptance (PARTIAL PASS)
+
+The first explicitly approved live greeting completed through Groq
+whisper-large-v3-turbo, Groq openai/gpt-oss-20b, and Fish Audio s3-pro-free.
+The operator confirmed the audible reply answered appropriately. STT
+misrecognized the character name; strict transcription acceptance failed.
+Measured stage values: 5.376 s capture; 0.533 s STT worker startup/IPC; 1.264 s
+STT API and 1.797 s total STT; 0.781 s LLM API and 1.141 s total LLM; 1.022 s
+Fish first audio and 2.937 s total TTS; 0.360 s playback handoff; **6.328 s**
+capture-end-to-handoff and **13.437 s** total. Sampled combined peak was
+75.57 MiB. Audio had no reported clipping, dropped frames, or underruns.
+Handoff does not measure audible onset.
+
+While preparing the next operator prompt, the dashboard showed a different
+completed conversation without a capture initiated from this automation
+session. The backend was at generation 2 with one turn. The durable ledger
+showed STT **3/3 requests**, **18,880 ms input / 31 estimated billable seconds**;
+LLM **2/3**, **1,975 serialized bytes / 1,024 tokens reserved**; Fish **2/3**,
+**199 characters / 201 bytes**. Reported LLM usage was 426 input, 83 output,
+and 15 reasoning tokens. The source of the additional turn and unmatched STT
+reservation is unknown. Only the first greeting has operator feedback; the
+purple detail and recall prompts were not validated. The memory-across-turns
+acceptance criterion remains unverified.
+
+No further provider calls were made. The session was stopped and mode set to
+mock, preserving input 2, output 4, and gain 4.0. The STT allowance is
+exhausted; do not enable live mode again without a new separately authorized
+allowance and resolving the unexpected state/ledger transition. The observed
+Groq cost estimate is approximately **$0.000447**, not actual provider billing;
+Fish cost was not estimated. Conversation content and audio are intentionally
+omitted from persistent documentation.
+
 ## Phase 9.6.2 — Live provider transport and dashboard integration
 
 **Offline backend acceptance: PASS.** The dashboard now has an opt-in live
