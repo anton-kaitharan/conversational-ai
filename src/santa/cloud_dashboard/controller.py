@@ -235,10 +235,23 @@ class SessionController:
                             try: b, r, _ = mic.read_with_diagnostics(timeout=0)
                             except TimeoutError: break
                             samples.extend(b); raw.extend(r)
-                        if len(samples) > 240000:
+                        over_limit = len(samples) > 240000
+                        if over_limit:
                             samples, raw = array.array('f'), array.array('f')
+                        count = len(samples)
+                        dropped = mic.dropped_frames - dropped_start
+                        rms = math.sqrt(sum(x*x for x in samples) / count) if count else 0.0
+                        raw_rms = math.sqrt(sum(x*x for x in raw) / len(raw)) if raw else 0.0
+                        duration_ms = count * 1000 // 16000
+                        reason = ('too_long' if over_limit else 'dropped_audio' if dropped else
+                                  'too_short' if duration_ms < 250 else 'too_quiet' if rms < .0036 else None)
+                        with self._lock:
+                            self._capture_diagnostics = {'rms': rms, 'raw_rms': raw_rms,
+                                'peak': max((abs(x) for x in samples), default=0.0),
+                                'clipping_percent': sum(abs(x) >= .999 for x in samples) * 100 / count if count else 0.0,
+                                'dropped_frames': dropped, 'duration_ms': duration_ms, 'rejection_reason': reason}
                         utterance = life.finish_manual(samples, raw_samples=raw,
-                            dropped_frames=mic.dropped_frames-dropped_start, capture_end=time.monotonic())
+                            dropped_frames=dropped, capture_end=time.monotonic())
                         samples, raw = array.array('f'), array.array('f')
                         if utterance:
                             with self._lock:

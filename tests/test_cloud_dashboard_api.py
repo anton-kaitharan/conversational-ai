@@ -90,6 +90,28 @@ class CloudDashboardTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: self.control.snapshot()['state'] == 'LISTENING'))
         self.assertEqual(self.client.post('/api/audio-check/speaker', json={}, headers=self.headers).status_code, 409)
 
+    def test_rejected_quiet_capture_reports_numeric_reason(self):
+        class QuietMic(FakeMic):
+            def read_with_diagnostics(self, timeout):
+                time.sleep(.003)
+                block = array.array('f', [.0001] * 1024)
+                return block, block, {'rms_after_gain': .0001}
+        control = SessionController(capture_factory=QuietMic)
+        try:
+            control.start()
+            self.assertTrue(wait_for(lambda: control.snapshot()['state'] == 'LISTENING'))
+            control.capture()
+            self.assertTrue(wait_for(lambda: control.snapshot()['state'] == 'CAPTURING'))
+            time.sleep(.04)
+            control.capture()
+            self.assertTrue(wait_for(lambda: bool(control.snapshot()['error'])))
+            d = control.snapshot()['capture_diagnostics']
+            self.assertEqual(d['rejection_reason'], 'too_quiet')
+            self.assertGreater(d['duration_ms'], 250)
+            self.assertLess(d['rms'], .0036)
+            self.assertEqual(d['dropped_frames'], 0)
+        finally: control.shutdown()
+
     def test_audio_check_prevents_session_start(self):
         started, release = threading.Event(), threading.Event()
         def check(*_):

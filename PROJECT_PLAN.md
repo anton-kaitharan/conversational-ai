@@ -2,6 +2,17 @@
 
 ## Phase 9.6.1 — Physical audio acceptance pending
 
+Operator-assisted check: Realtek MME input 2 and output 4; silence RMS 0.000767,
+speech RMS 0.004691, speech peak 0.0525, separation 15.7 dB, with no reported
+clipping or drops. The operator heard the cached sample clearly and without
+interruption. Two manual mock captures at gain 1.0 and 4.0 were rejected; their
+exact rejection causes were not recorded. After adding numeric rejection
+diagnostics and restarting, the operator confirmed two accepted physical mock
+captures at gain 4.0: 6.208 s / raw RMS 0.00533 / gained RMS 0.02133 / peak
+0.231 and 6.080 s / raw RMS 0.00338 / gained RMS 0.01351 / peak 0.141; both
+reported zero clipping and dropped frames. Mock text is not recognition. Ten
+physical turns, physical echo suppression and in-capture reset/stop remain pending.
+
 The operator deferred physical testing. The dashboard now provides locally
 owned silence/speech measurements and cached speaker playback, with no automatic
 gain changes. Device compatibility was queried without recording: current

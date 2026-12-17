@@ -2,6 +2,13 @@
 
 ## Phase 9.6.1 — Local audio-check preparation
 
+The operator subsequently confirmed microphone speech and clear cached speaker
+playback. Two physical mock turns were accepted at the operator-approved gain of
+4.0 with zero reported clipping or dropped frames. Two earlier attempts were
+rejected for an unrecorded cause; the dashboard now exposes numeric rejection
+diagnostics for future tests. Mock transcripts are not real speech recognition.
+Physical echo suppression and ten physical turns remain unverified.
+
 The operator deferred physical tests. Audio setup now offers separate five-second
 silence and speech measurements and playback of the cached Fish WAV. Checks
 require the session to be stopped, share its audio ownership lock, retain only

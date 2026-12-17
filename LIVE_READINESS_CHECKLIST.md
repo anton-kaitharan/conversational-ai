@@ -22,6 +22,8 @@ Live execution is disabled. This checklist does not authorize network requests.
 - [ ] Complete operator-assisted physical calibration, cached speaker listening,
   ten manual mock turns and reset/stop checks. Verify acoustic suppression and
   cooldown using actual playback; mock conversation playback is silent.
+  Calibration, clear cached playback and two accepted physical mock turns are
+  confirmed; the remaining checks are still open.
 - [ ] Obtain a new bounded live validation allowance before any live request.
 
 Application allowance accounting is not a guarantee of provider billing or
