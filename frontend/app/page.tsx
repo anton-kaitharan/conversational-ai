@@ -6,13 +6,21 @@ import { BudgetPanel } from "../components/BudgetPanel";
 import type { LiveBudget } from "../lib/budgets";
 
 type Entry = { role: string; text: string };
+type EngineCapabilities = { sequential: { available: boolean }; speculative_streaming: { available: boolean; experimental_mock_streaming_enabled: boolean; reason: string | null }; external_provider_execution_available: boolean; external_provider_execution_enabled: boolean };
+type MockAllowance = { scope: string; provider: string; max_requests: number; used_requests: number; remaining_requests: number; max_input: number; used_input: number; remaining_input: number; max_output: number; used_output: number; remaining_output: number };
 type Status = { state: string; generation: number; rms: number; turns: number; history: Entry[];
   metrics: { total?: number; capture_end_to_handoff?: number | null; stt_api?: number | null; llm_api?: number | null; tts_api?: number | null } | null; error: string; mock: boolean;
   capture_id?: string | null; capture_phase?: "idle" | "starting" | "capturing" | "finishing";
   capture_diagnostics?: { rms: number; raw_rms: number | null; peak: number; clipping_percent: number; dropped_frames: number; duration_ms: number; rejection_reason?: string | null } | null;
-  budget?: LiveBudget };
+  budget?: LiveBudget; mock_budget?: { mode: string; tracking: boolean; allowances: Partial<Record<"stt" | "llm" | "tts", MockAllowance>>; error?: string };
+  engine?: "sequential" | "speculative_streaming"; engine_options?: string[]; engine_capabilities?: EngineCapabilities;
+  streaming_connection?: string; interim_transcript?: string | null; authoritative_transcript?: string | null;
+  draft_status?: string; committed?: boolean; playback_status?: string; speculation?: Record<string, number | null>;
+  provider_attempts?: { stt?: number; llm?: number; tts?: number }; pcm_buffer_bytes?: number; pcm_peak_buffer_bytes?: number;
+  pcm_transport?: { status: string; accepted_bytes?: number; handed_bytes?: number; max_bytes?: number; elapsed_ms?: number } | null;
+  remaining_protected_capacity?: Record<string, Record<string, number>>; resource_cleanup?: string; stream_error?: string | null };
 type Device = { id: number; name: string; host_api: string };
-type Config = { input_device: number | null; output_device: number | null; gain: number; cached_playback: boolean; mode: "mock" | "live" };
+type Config = { input_device: number | null; output_device: number | null; gain: number; cached_playback: boolean; mode: "mock" | "live"; engine: "sequential" | "speculative_streaming" };
 type ProviderStatus = { credentials_present_in_process: { groq: boolean; fish: boolean };
   allowed_configuration: boolean; note: string };
 type Diagnostics = { process_peak_mib: number | null; provider_status: string };
@@ -21,7 +29,15 @@ type AudioCheck = { state: string; kind?: string; raw_rms?: number; rms?: number
   separation_db?: number; recommended_gain?: number; recommended_rms?: number; error?: string;
   audio?: { peak?: number; clipping_percent?: number; underruns?: number; duration_seconds?: number } };
 const initial: Status = { state: "CONNECTING", generation: 0, rms: 0, turns: 0, history: [], metrics: null, error: "", mock: true };
-const api = "http://127.0.0.1:8766";
+const api = typeof window !== "undefined" && !["3000", "3001"].includes(window.location.port)
+  ? window.location.origin
+  : `http://${typeof window === "undefined" ? "127.0.0.1" : window.location.hostname}:8766`;
+const eventsUrl = api.replace(/^http/, "ws") + "/api/events";
+const initialConfig: Config = { input_device: null, output_device: null, gain: 1, cached_playback: false, mode: "mock", engine: "sequential" };
+
+function displayMetric(value: number | null | undefined, digits = 0) {
+  return value === null || value === undefined || !Number.isFinite(value) ? "Unavailable" : value.toFixed(digits);
+}
 
 async function request<T>(path: string, body?: unknown): Promise<T> {
   const response = await fetch(api + path, body === undefined ? { cache: "no-store" } :
@@ -35,7 +51,8 @@ export default function Home() {
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState("");
   const [devices, setDevices] = useState<{ inputs: Device[]; outputs: Device[] }>({ inputs: [], outputs: [] });
-  const [config, setConfig] = useState<Config>({ input_device: null, output_device: null, gain: 1, cached_playback: false, mode: "mock" });
+  const [config, setConfig] = useState<Config>(initialConfig);
+  const [engineCapabilities, setEngineCapabilities] = useState<EngineCapabilities | null>(null);
   const [liveAvailable, setLiveAvailable] = useState(false);
   const [providers, setProviders] = useState<ProviderStatus | null>(null);
   const [diagnostics, setDiagnostics] = useState<Diagnostics | null>(null);
@@ -44,20 +61,23 @@ export default function Home() {
   const [eventMode, setEventMode] = useState(false);
   const [busy, setBusy] = useState(false);
   const active = !["STOPPED", "ERROR", "CONNECTING"].includes(status.state);
+  const canChangeEngine = connected && status.state === "STOPPED" && status.resource_cleanup === "released" && !busy;
+  const capabilities = status.engine_capabilities ?? engineCapabilities;
   const checking = ["starting", "recording", "playing"].includes(check.state);
   const refresh = useCallback(async () => { try { setDevices(await request("/api/devices")); } catch { setError("Could not enumerate audio devices."); } }, []);
   useEffect(() => {
     let stopped = false; let timer: ReturnType<typeof setTimeout> | undefined; let socket: WebSocket;
     function connect() {
-      socket = new WebSocket("ws://127.0.0.1:8766/api/events");
+      socket = new WebSocket(eventsUrl);
       socket.onopen = () => setConnected(true);
       socket.onmessage = event => { try { setStatus(JSON.parse(event.data) as Status); } catch { setError("Invalid status update."); } };
       socket.onclose = () => { setConnected(false); if (!stopped) timer = setTimeout(connect, 1500); };
       socket.onerror = () => socket.close();
     }
     connect(); void refresh();
-    void request<{ audio: Config; live_configuration: ProviderStatus; live_enabled: boolean }>("/api/config").then(data => {
+    void request<{ audio: Config; live_configuration: ProviderStatus; live_enabled: boolean; engine_capabilities: EngineCapabilities }>("/api/config").then(data => {
       setConfig(data.audio); setProviders(data.live_configuration); setLiveAvailable(data.live_enabled);
+      setEngineCapabilities(data.engine_capabilities);
     }).catch(() => setError("Could not load backend configuration."));
     void request<Diagnostics>("/api/diagnostics").then(setDiagnostics).catch(() => {});
     return () => { stopped = true; if (timer) clearTimeout(timer); socket.close(); };
@@ -75,6 +95,15 @@ export default function Home() {
   async function action(path: string, body: unknown = {}) {
     setBusy(true); setError("");
     try { await request(path, body); } catch (e) { setError(e instanceof Error ? e.message : "Operation failed"); }
+    finally { setBusy(false); }
+  }
+  async function selectEngine(engine: "sequential" | "speculative_streaming") {
+    if (!canChangeEngine) return;
+    setBusy(true); setError("");
+    try {
+      const saved = await request<Config>("/api/config", { engine });
+      setConfig(current => ({ ...current, ...saved }));
+    } catch (e) { setError(e instanceof Error ? e.message : "Engine selection failed"); }
     finally { setBusy(false); }
   }
   async function captureAction() {
@@ -107,7 +136,16 @@ export default function Home() {
         <p className="subtitle">A friendly conversation, one moment at a time.</p><span className="mock">{status.mock ? "MOCK MODE · NO CLOUD REQUESTS" : "LIVE MODE · AUDIO AND RESPONSES SENT TO PROVIDERS"}</span></div>
         <div className="status-orb" aria-live="polite"><span className="orb"><Snowflake size={38}/></span><strong>{status.state.replaceAll("_", " ")}</strong><small>Current state</small></div></section>
       <section className="content-grid"><div className="card conversation"><div className="card-heading"><div><p className="eyebrow">LIVE SESSION</p><h2>Conversation</h2></div><span className="pill">{status.turns} turns</span></div>
+        <div className="engine-picker"><label htmlFor="conversation-engine">Conversation engine</label><select id="conversation-engine" value={config.engine} disabled={!canChangeEngine} onChange={event => void selectEngine(event.target.value as Config["engine"])}>
+          <option value="sequential">Sequential</option><option value="speculative_streaming" disabled={!capabilities?.speculative_streaming.available}>Speculative streaming (experimental mock)</option></select>
+          <small>{config.engine === "speculative_streaming" ? "Experimental synthetic session · fake providers · no external provider execution." : capabilities?.speculative_streaming.available ? "Sequential is the default. The experimental mock engine is available from this explicitly enabled launcher." : capabilities?.speculative_streaming.reason ?? "Streaming availability is being checked with the backend."}</small>
+          {!canChangeEngine && <small>Engine changes require backend-confirmed STOPPED state and released resources.</small>}
+        </div>
         <div className="messages" aria-live="polite">{status.history.length === 0 ? <div className="empty"><MessageCircle size={28}/><p>Your conversation will appear here.</p><small>Start a session, then record a message.</small></div> : status.history.map((item, index) => <div key={index} className={`message ${item.role}`}><small>{item.role === "visitor" ? "VISITOR" : "OLAF"}</small><p>{item.text}</p></div>)}</div>
+        {config.engine === "speculative_streaming" && <section className="stream-card" aria-live="polite"><div className="card-heading"><strong>Experimental streaming · mock only</strong><span className="pill">{status.streaming_connection ?? "Unavailable"}</span></div>
+          <div className="stream-grid"><div><small>Microphone capture</small><strong>{status.capture_phase ?? "Unavailable"}</strong></div><div><small>Draft preparation</small><strong>{status.draft_status ?? "Unavailable"}</strong></div><div><small>Commitment</small><strong>{status.committed === undefined ? "Unavailable" : status.committed ? "Committed" : "Provisional"}</strong></div><div><small>Playback</small><strong>{status.playback_status ?? "Unavailable"}</strong></div></div>
+          {status.interim_transcript && <p><b>Provisional transcript:</b> {status.interim_transcript}</p>}{status.authoritative_transcript && <p><b>Authoritative transcript:</b> {status.authoritative_transcript}</p>}
+          <small>Only backend-committed turns appear above. This synthetic session does not capture physical microphone audio or play through speakers.</small></section>}
         <div className="controls">{!active ? <button className="primary" disabled={!connected || busy} onClick={() => action("/api/start")}><Snowflake size={18}/> Activate Olaf</button> : <button className="primary" disabled={!connected || busy || !["LISTENING", "CAPTURING"].includes(status.state) || status.capture_phase === "starting" || status.capture_phase === "finishing" || (status.state === "CAPTURING" && !status.capture_id)} onClick={captureAction}><Mic size={18}/> {status.capture_phase === "starting" ? "Starting recording…" : status.capture_phase === "finishing" ? "Finishing recording…" : status.state === "CAPTURING" ? "Finish recording" : "Start recording"}</button>}
           <button disabled={!active || busy} onClick={() => action("/api/reset")}><RotateCcw size={17}/> Reset</button><button disabled={!active || busy} onClick={() => action("/api/stop")}><Square size={15}/> Stop</button></div></div>
         <aside><div className="card"><p className="eyebrow">MICROPHONE</p><h3>Input level</h3><div className="meter" role="meter" aria-label="Microphone input level" aria-valuemin={0} aria-valuemax={1} aria-valuenow={Math.min(1, status.rms * 10)}><span style={{ width: `${Math.min(100, status.rms * 1000)}%` }}/></div><small>{active ? `RMS ${status.rms.toFixed(4)}` : "Available when active"}</small></div>
@@ -134,7 +172,37 @@ export default function Home() {
         {check.dropped_frames !== undefined && check.dropped_frames > 0 && <p role="alert">Audio frames were dropped; repeat the measurement.</p>}
         {check.separation_db !== undefined && <><p>Speech-to-noise separation {check.separation_db.toFixed(1)} dB · recommended gain {check.recommended_gain?.toFixed(2)} · suggested RMS {check.recommended_rms?.toFixed(5)}. Review before applying; RMS threshold is not changed.</p><button onClick={() => setConfig({...config, gain: Math.round((check.recommended_gain ?? 1)*10)/10})}>Use recommended gain in form</button></>}
         {check.audio && <p>Output peak {check.audio.peak?.toFixed(4)} · clipping {check.audio.clipping_percent?.toFixed(2)}% · underruns {check.audio.underruns} · duration {check.audio.duration_seconds?.toFixed(2)} s</p>}</div></section>}
-      {!eventMode && tab === "diagnostics" && <section className="card settings"><p className="eyebrow">SYSTEM DIAGNOSTICS</p><h1>Behind the conversation.</h1><div className="data-row"><span>Backend connection</span><strong>{connected ? "Connected" : "Disconnected"}</strong></div><div className="data-row"><span>Providers</span><strong>{diagnostics?.provider_status ?? "Not available"}</strong></div><div className="data-row"><span>Credential presence</span><strong>{providers ? `Groq: ${providers.credentials_present_in_process.groq ? "set" : "not set"} · Fish: ${providers.credentials_present_in_process.fish ? "set" : "not set"}` : "Not available"}</strong></div><div className="data-row"><span>Capture</span><strong>Manual</strong></div><div className="data-row"><span>Playback</span><strong>{status.mock ? "Buffered · mock audio" : status.metrics?.tts_api !== undefined ? "Buffered · Fish Audio synthesis completed; audibility operator-confirmed" : "Buffered · Fish Audio selected; not yet exercised"}</strong></div><div className="data-row"><span>Backend peak memory</span><strong>{diagnostics?.process_peak_mib != null ? `${diagnostics.process_peak_mib.toFixed(1)} MiB` : "Not measured"}</strong></div><div className="data-row"><span>Turn duration</span><strong>{status.metrics?.total !== undefined ? `${status.metrics.total.toFixed(2)} s` : "Not measured"}</strong></div><BudgetPanel budget={status.budget ?? null} providerExecutionObserved={!status.mock && status.metrics?.stt_api !== undefined && status.metrics?.llm_api !== undefined && status.metrics?.tts_api !== undefined}/><p>{providers?.note ?? "Configuration presence only; provider access and billing have not been checked."}</p></section>}
+      {!eventMode && tab === "diagnostics" && <section className="card settings diagnostics"><p className="eyebrow">SYSTEM DIAGNOSTICS</p><h1>Behind the conversation.</h1>
+        <div className="data-row"><span>Backend connection</span><strong>{connected ? "Connected" : "Disconnected"}</strong></div>
+        <div className="data-row"><span>Conversation engine</span><strong>{status.engine ?? config.engine}</strong></div>
+        <div className="data-row"><span>Sequential engine</span><strong>{capabilities?.sequential.available ? "Available" : "Unavailable"}</strong></div>
+        <div className="data-row"><span>Speculative streaming</span><strong>{capabilities?.speculative_streaming.available ? "Available · experimental" : "Unavailable"}</strong></div>
+        <div className="data-row"><span>Experimental mock streaming enabled</span><strong>{capabilities ? capabilities.speculative_streaming.experimental_mock_streaming_enabled ? "Yes" : "No" : "Unavailable"}</strong></div>
+        <div className="data-row"><span>External provider execution</span><strong>{capabilities ? capabilities.external_provider_execution_enabled ? "Enabled by backend" : "Disabled" : "Unavailable"}</strong></div>
+        <div className="data-row"><span>Provider configuration</span><strong>{diagnostics?.provider_status ?? "Not available"}</strong></div>
+        <div className="data-row"><span>Credential presence only</span><strong>{providers ? `Groq: ${providers.credentials_present_in_process.groq ? "set" : "not set"} · Fish: ${providers.credentials_present_in_process.fish ? "set" : "not set"}` : "Not available"}</strong></div>
+        <div className="data-row"><span>Capture / playback</span><strong>Manual · buffered</strong></div>
+        <div className="data-row"><span>Backend peak memory</span><strong>{diagnostics?.process_peak_mib != null ? `${diagnostics.process_peak_mib.toFixed(1)} MiB` : "Not measured"}</strong></div>
+        <div className="data-row"><span>Turn duration</span><strong>{status.metrics?.total !== undefined ? `${status.metrics.total.toFixed(2)} s` : "Not measured"}</strong></div>
+        {config.engine === "speculative_streaming" && <><h2>Streaming diagnostics · mock measurements</h2>
+          <div className="data-row"><span>Connection / microphone</span><strong>{status.streaming_connection ?? "Unavailable"} · {status.capture_phase ?? "Unavailable"}</strong></div>
+          <div className="data-row"><span>Eager / authoritative EOT events</span><strong>{displayMetric(status.speculation?.eager_end_of_turn_events)} / {displayMetric(status.speculation?.authoritative_end_of_turn_events)}</strong></div>
+          <div className="data-row"><span>Speculation hits / misses</span><strong>{displayMetric(status.speculation?.speculation_hits)} / {displayMetric(status.speculation?.speculation_misses)}</strong></div>
+          <div className="data-row"><span>Speculation hit rate</span><strong>{status.speculation && ((status.speculation.speculation_hits ?? 0) + (status.speculation.speculation_misses ?? 0)) > 0 ? `${((((status.speculation.speculation_hits ?? 0) / ((status.speculation.speculation_hits ?? 0) + (status.speculation.speculation_misses ?? 0))) * 100).toFixed(1))}%` : "Unavailable"}</strong></div>
+          <div className="data-row"><span>Cancelled drafts</span><strong>{displayMetric(status.speculation?.cancelled_drafts)}</strong></div>
+          <div className="data-row"><span>LLM / TTS attempts</span><strong>{displayMetric(status.provider_attempts?.llm)} / {displayMetric(status.provider_attempts?.tts)}</strong></div>
+          <div className="data-row"><span>PCM accepted / handed bytes</span><strong>{displayMetric(status.pcm_transport?.accepted_bytes)} / {displayMetric(status.pcm_transport?.handed_bytes)}</strong></div>
+          <div className="data-row"><span>PCM buffered current / peak</span><strong>{displayMetric(status.pcm_buffer_bytes)} / {displayMetric(status.pcm_peak_buffer_bytes)} bytes</strong></div>
+          <div className="data-row"><span>EOT to playback handoff</span><strong>{status.speculation?.eot_to_playback_handoff_ms == null ? "Unavailable" : `${displayMetric(status.speculation.eot_to_playback_handoff_ms, 3)} ms · mock timing`}</strong></div>
+          <div className="data-row"><span>Draft / commitment / playback</span><strong>{status.draft_status ?? "Unavailable"} / {status.committed === undefined ? "Unavailable" : status.committed ? "committed" : "provisional"} / {status.playback_status ?? "Unavailable"}</strong></div>
+          <div className="data-row"><span>Transport cleanup</span><strong>{status.resource_cleanup ?? "Unavailable"} · stream {status.pcm_transport?.status ?? "Unavailable"}</strong></div>
+          <div className="data-row"><span>Final protected capacity</span><strong>{status.remaining_protected_capacity ? `LLM ${status.remaining_protected_capacity.llm?.protected_requests ?? "unavailable"} req / TTS ${status.remaining_protected_capacity.tts?.protected_requests ?? "unavailable"} req held` : "Unavailable"}</strong></div>
+          {status.stream_error && <p role="alert">Sanitized stream error: {status.stream_error}</p>}
+          <p>Mock fixture measurements are synthetic and do not represent conversational latency, audible playback, or provider billing.</p>
+          <h2>Remaining mock allowances</h2>{status.mock_budget?.error && <p role="alert">{status.mock_budget.error}</p>}
+          {status.mock_budget?.tracking ? Object.entries(status.mock_budget.allowances).map(([name, allowance]) => allowance && <div key={name}><div className="data-row"><span>{name.toUpperCase()} mock requests</span><strong>{allowance.used_requests} / {allowance.max_requests} · {allowance.remaining_requests} remaining</strong></div><div className="data-row"><span>{name.toUpperCase()} input / output units</span><strong>{allowance.used_input} / {allowance.max_input} · {allowance.used_output} / {allowance.max_output}</strong></div></div>) : <p>Mock allowance measurements are unavailable.</p>}</>}
+        <BudgetPanel budget={status.budget ?? null} providerExecutionObserved={!status.mock && status.metrics?.stt_api !== undefined && status.metrics?.llm_api !== undefined && status.metrics?.tts_api !== undefined}/>
+        <p>{providers?.note ?? "Configuration presence only; provider access and billing have not been checked."}</p></section>}
       {(error || status.error) && <div className="alert" role="alert">{error || status.error}</div>}
     </main><footer>LOCAL CONTROL <span>·</span> {status.mock ? "MOCK PROVIDERS · NO CREDITS USED" : "LIVE PROVIDERS · APPLICATION ALLOWANCES APPLY"}</footer></div>;
 }

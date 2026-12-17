@@ -319,3 +319,16 @@ still blocks live execution.
 No live provider request, allowance creation, historical ledger modification,
 model load or dependency installation occurred. The loopback test guard is not
 an OS firewall or a sandbox for arbitrary trusted Python code.
+
+## Phase 9.7.6B — experimental dashboard (offline only)
+
+- [x] Explicit `--enable-mock-streaming` launcher injects the existing bridge, local Flux fixture and fake Groq/Fish transports; standard launch remains sequential-only.
+- [x] Both modes verified `live_enabled=false`; experimental fixture rejects all live options and uses an ephemeral disposable mock ledger.
+- [x] Backend capability API drives selector availability. Sequential remains default; engine switch requires STOPPED and released resources; backend rejects active-session switching.
+- [x] Browser acceptance against the exported frontend served by FastAPI: experimental mode selected; synthetic capture produced matching interim/authoritative text; exactly one committed history turn and playback callback; stop/resource release and switch back verified.
+- [x] Standard launcher reports speculative streaming unavailable with an actionable reason.
+- [x] Mock turn counts: one STT session, one LLM attempt, one TTS attempt; one speculation hit; one history update/playback. Synthetic handoff 109 ms, PCM peak queue 23,040 bytes; not representative of real conversation latency or audible onset.
+- [x] Focused tests **31 passed**; full offline regression **506 passed, 3 skipped**; frontend typecheck/build, compile, lock check and diff check passed.
+- [ ] Physical microphone/speaker acceptance, all real-provider execution, ARM64, sustained performance, and physical barge-in remain unverified/out of scope. No live execution is enabled.
+
+Chrome screenshots were inspected live; the available browser automation cannot save them as files. The local test network guard is not an OS-level firewall or a sandbox for arbitrary trusted Python/native code.

@@ -174,6 +174,8 @@ class SessionController:
         with self._lock:
             state = self._life.state.value if self._state == 'ACTIVE' and self._life else self._state
             streaming = dict(self._streaming_state)
+            speculative_available = self._streaming_factory is not None
+            live_available = self._live_factory is not None
             if self._config['engine'] == 'speculative_streaming' and state == State.TRANSCRIBING.value:
                 state = {'drafting': State.THINKING.value, 'draft_ready': State.SYNTHESIZING.value,
                          'committed': State.SPEAKING.value, 'complete': State.COOLDOWN.value}.get(
@@ -186,6 +188,16 @@ class SessionController:
                     'engine': self._config['engine'],
                     'engine_options': ['sequential'] + (['speculative_streaming']
                         if self._streaming_factory is not None else []),
+                    'engine_capabilities': {
+                        'sequential': {'available': True},
+                        'speculative_streaming': {'available': speculative_available,
+                            'experimental_mock_streaming_enabled': speculative_available,
+                            'reason': None if speculative_available else
+                                'Restart with the explicit mock streaming launcher option.'},
+                        'external_provider_execution_available': live_available,
+                        'external_provider_execution_enabled': bool(
+                            self._config['mode'] == 'live' and live_available),
+                    },
                     'capture_state': self._capture_phase,
                     'streaming_connection': streaming.get('streaming_connection', 'idle'),
                     'interim_transcript': streaming.get('interim_transcript'),
@@ -197,6 +209,7 @@ class SessionController:
                     'provider_attempts': streaming.get('provider_attempts', {'stt': 0, 'llm': 0, 'tts': 0}),
                     'pcm_buffer_bytes': streaming.get('pcm_buffer_bytes', 0),
                     'pcm_peak_buffer_bytes': streaming.get('pcm_peak_buffer_bytes', 0),
+                    'pcm_transport': streaming.get('pcm_transport'),
                     'remaining_protected_capacity': streaming.get('capacity', {}),
                     'stream_error': streaming.get('stream_error'),
                     'resource_cleanup': streaming.get('cleanup_status', 'released' if self._state == 'STOPPED' else 'owned')}

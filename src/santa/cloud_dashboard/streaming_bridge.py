@@ -118,6 +118,13 @@ class StreamingSessionBridge:
     def snapshot(self) -> dict[str, object]:
         state = self.coordinator.state
         runner = self.current_runner
+        pcm_transport = None
+        if runner is not None:
+            wrapped = runner.stream.transport
+            try:
+                pcm_transport = wrapped.budget.status(wrapped.capability.reservation_id)
+            except Exception:
+                pcm_transport = {'status': 'unavailable'}
         return {
             'streaming_connection': ('closed' if runner and runner.stream._transport_closed
                                     else 'connected' if runner and runner._reader is not None
@@ -131,6 +138,7 @@ class StreamingSessionBridge:
             'speculation': self.coordinator.telemetry,
             'pcm_buffer_bytes': runner.buffer_bytes if runner else 0,
             'pcm_peak_buffer_bytes': runner.peak_buffer_bytes if runner else 0,
+            'pcm_transport': pcm_transport,
             'provider_attempts': ({'stt': self._stt_attempts,
                                   'llm': self.coordinator.telemetry.get('speculative_llm_attempts', 0)
                                   + self.coordinator.telemetry.get('final_llm_attempts', 0),

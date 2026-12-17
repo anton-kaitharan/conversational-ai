@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
+from collections.abc import Callable, Sequence
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -11,10 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from santa.cloud_dashboard.controller import SessionController
 
-ORIGINS = {'http://127.0.0.1:3000', 'http://localhost:3000',
-           'http://127.0.0.1:3001', 'http://localhost:3001',
-           'http://127.0.0.1:8766', 'http://localhost:8766'}
-HOSTS = {'127.0.0.1:8766', 'localhost:8766', 'testserver'}
+DEV_PORTS = (3000, 3001)
 
 
 class AudioConfig(BaseModel):
@@ -34,13 +32,31 @@ class CaptureAction(BaseModel):
     capture_id: str | None = Field(default=None, pattern=r'^[0-9a-f]{32}$')
 
 
-def create_app(controller: SessionController | None = None) -> FastAPI:
+def create_app(controller: SessionController | None = None, *,
+               shutdown_hooks: Sequence[Callable[[], Any]] = (), port: int = 8766) -> FastAPI:
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError('Dashboard port must be between 1 and 65535')
     control = controller or SessionController()
+    origins = {f'http://{host}:{allowed_port}' for allowed_port in (*DEV_PORTS, port)
+               for host in ('127.0.0.1', 'localhost')}
+    hosts = {f'{host}:{port}' for host in ('127.0.0.1', 'localhost')} | {'testserver'}
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         yield
-        await asyncio.to_thread(control.shutdown)
+        try:
+            await asyncio.to_thread(control.shutdown)
+        finally:
+            failures = []
+            for hook in shutdown_hooks:
+                try:
+                    result = hook()
+                    if asyncio.iscoroutine(result):
+                        await result
+                except Exception as exc:
+                    failures.append(type(exc).__name__)
+            if failures:
+                raise RuntimeError('One or more local dashboard fixture resources failed to close')
 
     app = FastAPI(title='Olaf local control', lifespan=lifespan)
     app.state.control = control
@@ -48,18 +64,18 @@ def create_app(controller: SessionController | None = None) -> FastAPI:
     @app.middleware('http')
     async def security(request: Request, call_next):
         from starlette.responses import JSONResponse
-        if request.headers.get('host', '') not in HOSTS:
+        if request.headers.get('host', '') not in hosts:
             return JSONResponse({'detail': 'Invalid host'}, status_code=403)
         origin = request.headers.get('origin')
-        if origin is not None and origin not in ORIGINS:
+        if origin is not None and origin not in origins:
             return JSONResponse({'detail': 'Invalid origin'}, status_code=403)
-        if request.method not in ('GET', 'HEAD', 'OPTIONS') and (origin not in ORIGINS or
+        if request.method not in ('GET', 'HEAD', 'OPTIONS') and (origin not in origins or
                 not request.headers.get('content-type', '').lower().startswith('application/json')):
             return JSONResponse({'detail': 'Local origin and JSON required'}, status_code=403)
         response = await call_next(request)
         response.headers['Cache-Control'] = 'no-store'
         response.headers['X-Content-Type-Options'] = 'nosniff'
-        if origin in ORIGINS:
+        if origin in origins:
             response.headers['Access-Control-Allow-Origin'] = origin
             response.headers['Vary'] = 'Origin'
         return response
@@ -81,6 +97,7 @@ def create_app(controller: SessionController | None = None) -> FastAPI:
         return {'audio': control.config(), 'mode': control.config()['mode'], 'capture': 'manual', 'playback': 'buffered',
                 'engine': control.config()['engine'],
                 'engine_options': control.snapshot()['engine_options'],
+                'engine_capabilities': control.snapshot()['engine_capabilities'],
                 'providers': {'stt': 'Groq whisper-large-v3-turbo', 'llm': 'Groq openai/gpt-oss-20b',
                               'tts': 'Fish Audio s3-pro-free'},
                 'live_enabled': control._live_factory is not None, 'live_configuration': live_status}
@@ -145,12 +162,13 @@ def create_app(controller: SessionController | None = None) -> FastAPI:
 
     @app.websocket('/api/events')
     async def events(socket: WebSocket):
-        if socket.headers.get('host', '') not in HOSTS or socket.headers.get('origin') not in ORIGINS:
+        if socket.headers.get('host', '') not in hosts or socket.headers.get('origin') not in origins:
             await socket.close(code=1008); return
         await socket.accept()
         try:
             while True:
-                await socket.send_json({**control.snapshot(), 'budget': control.live_budget_status()})
+                await socket.send_json({**control.snapshot(), 'budget': control.live_budget_status(),
+                                        'mock_budget': control.budget_status()})
                 await asyncio.sleep(.5)
         except (WebSocketDisconnect, RuntimeError, OSError):
             pass

@@ -172,6 +172,25 @@ class StreamBudget:
         except sqlite3.Error:
             raise BudgetError('Streaming accounting unavailable') from None
 
+    def status(self, reservation: str) -> dict[str, int | str]:
+        """Return bounded numeric stream accounting, never payload or identity."""
+        if not isinstance(reservation, str) or not reservation:
+            raise BudgetError('Invalid streaming reservation')
+        try:
+            con = self.ledger._open()
+            try:
+                row = con.execute('SELECT status,accepted_bytes,handed_bytes,max_bytes,elapsed_ms '
+                                  'FROM streaming_sessions WHERE reservation_id=?',
+                                  (reservation,)).fetchone()
+                if row is None:
+                    raise BudgetError('Streaming reservation missing')
+                return dict(zip(('status', 'accepted_bytes', 'handed_bytes',
+                                 'max_bytes', 'elapsed_ms'), row))
+            finally:
+                con.close()
+        except sqlite3.Error:
+            raise BudgetError('Streaming accounting unavailable') from None
+
 
 class LiveStreamBudget(StreamBudget):
     """Live-scope stream adapter requiring the existing explicit LiveLimits permit."""

@@ -6,6 +6,7 @@ import asyncio
 import io
 import secrets
 import threading
+import time
 import unicodedata
 import wave
 from collections.abc import Callable, Sequence
@@ -54,6 +55,7 @@ class _Turn:
     reason_code: str | None = None
     last_sequence: int = -1
     protection: str | None = None
+    end_of_turn_monotonic_ns: int | None = None
 
 
 class SpeculationCoordinator:
@@ -128,11 +130,14 @@ class SpeculationCoordinator:
             'submitted_llm_completion_limit', 'submitted_tts_characters',
             'submitted_tts_utf8_bytes', 'speculation_hits', 'speculation_misses',
             'cancelled_drafts')}
+        self._metrics.update({'eager_end_of_turn_events': 0,
+                              'authoritative_end_of_turn_events': 0,
+                              'eot_to_playback_handoff_ms': None})
         self._draft_usage = {}
         self._wasted_drafts = set()
 
     @property
-    def telemetry(self) -> dict[str, int]:
+    def telemetry(self) -> dict[str, int | float | None]:
         """In-memory operational counts; no visitor content or billing claims."""
         with self._metrics_lock:
             result = dict(self._metrics)
@@ -287,10 +292,15 @@ class SpeculationCoordinator:
                 # A finalized word/segment does not establish whole-turn EOT.
                 return
             if event.kind is TranscriptEventKind.EAGER_END_OF_TURN:
+                with self._metrics_lock:
+                    self._metrics['eager_end_of_turn_events'] += 1
                 self._start_draft(turn, event.text or "")
                 return
             if event.kind is TranscriptEventKind.END_OF_TURN:
                 turn.eot_received = True
+                turn.end_of_turn_monotonic_ns = time.monotonic_ns()
+                with self._metrics_lock:
+                    self._metrics['authoritative_end_of_turn_events'] += 1
                 final_text = event.text or ""
                 if len(final_text) > self._max_transcript_chars:
                     await self._cancel_draft(turn, "transcript_limit")
@@ -670,6 +680,10 @@ class SpeculationCoordinator:
             return
         # Mark before transport await: duplicate EOT/callbacks cannot replay.
         turn.release_started = True
+        if turn.end_of_turn_monotonic_ns is not None:
+            elapsed_ms = max(0.0, (time.monotonic_ns() - turn.end_of_turn_monotonic_ns) / 1_000_000)
+            with self._metrics_lock:
+                self._metrics['eot_to_playback_handoff_ms'] = round(elapsed_ms, 3)
         try:
             await self._audio.handoff(tuple(frames), turn.token, turn.turn_id, draft_id)
             if turn.token.cancelled or not self._is_current(turn):

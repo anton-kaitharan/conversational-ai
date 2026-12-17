@@ -595,3 +595,43 @@ therefore the stock dashboard still lists sequential only. Frontend controls
 and streaming-state presentation are not part of this checkpoint. Python
 compileall, `uv lock --check`, and `git diff --check` passed. The only pytest
 warning was the guard plugin's existing assertion-rewrite warning.
+
+### Phase 9.7.6B — launcher and exported dashboard integration
+
+The normal `scripts/olaf_api.py` invocation remains sequential-only. The explicit
+`--enable-mock-streaming` option constructs the existing `SessionController`
+with an injected mock `StreamingSessionBridge`, ephemeral mock SQLite allowance
+ledger, synthetic in-memory microphone, local loopback Flux fixture, and fake
+Groq/Fish transports. It refuses live flags and externally supplied budgets.
+The fixture and temporary ledger are closed/removed through FastAPI lifespan
+shutdown. The optional `--port` supports side-by-side local testing. The
+synthetic source is paced as 1024 samples at 16 kHz (64 ms/block); it does not
+open a physical microphone.
+
+`/api/config` and `/api/status` report backend engine availability. The frontend
+selects Sequential by default and sends selection to FastAPI only when stopped
+and resources are released. Experimental transcript/draft fields remain
+visually separate from committed history. Streaming diagnostics show only
+backend-reported values and identify synthetic/mock scope. A standard launcher
+without the option exposes only Sequential and a restart reason for unavailable
+streaming.
+
+**Observed acceptance (2026-12-18):** Chrome loaded the static export from the
+mock launcher at port 8767, selected speculative streaming, activated and
+completed one synthetic manual turn. Matching provisional and authoritative
+transcripts reached one coordinator commitment. Fake provider attempts were
+LLM=1/TTS=1 (one local Flux stream), callback playback=1, committed history
+turn=1, speculation hit=1/miss=0. PCM accepted/handed=194,560 bytes, peak
+queue=23,040 bytes; EOT-to-playback-callback handoff=109 ms synthetic. The
+loopback stream closed and controller cleanup reported released. After stop,
+backend engine switch to Sequential succeeded. The standard launcher at port
+8768 reported speculative streaming unavailable, sequential only, and
+live-disabled. Full suite was 506 passed/3 skipped; frontend typecheck and
+static build passed. Browser screenshots were viewed but not saved as files by
+the available automation tool.
+
+This verifies the mock dashboard integration only. It does not test physical
+audio, real provider latency, provider-side cancellation/billing, live Flux,
+real TTS playback, or Raspberry Pi ARM64. The test network guard restricts
+supported Python socket paths to loopback during tests but cannot sandbox
+arbitrary trusted code or native extensions. Live execution stays disabled.
