@@ -1,6 +1,42 @@
 # Olaf speculative voice architecture assessment
 
-**Status:** isolated offline contract and mocked Deepgram Flux protocol adapter implemented; production integration and live provider test are not authorized.
+## Integrated offline acceptance (Phases 9.7.4.3B and 9.7.4.4)
+
+The accounted Flux fixture and isolated coordinator now exercise real Groq and
+Fish request builders through durable mock claims and injected fake responses.
+For a ready exact-match draft, one LLM and one TTS claim precede one playback;
+divergence after synthesis uses two of each, and divergence while the first
+claimed LLM is running uses two LLM and one TTS. Unused final holds are
+released on a hit; fallback converts protected slots. The actual serialized
+request is charged, and insufficient capacity prevents submission. The
+preflight bound accounts for JSON's 12-byte astral Unicode escape.
+
+`telemetry` exposes numeric in-memory claimed submission sizes, completion
+limits, reservation units, reported token usage, hit/miss, cancellation and
+wasted-draft counts. `capacity_snapshot` reports
+remaining and protected amounts from the mock ledger in one read transaction;
+remaining includes protection. STT accepted and handed PCM byte counts remain
+separately available in streaming session metadata. No telemetry is provider
+billing. Draft usage maps currently grow for the lifetime of a coordinator;
+bounded retention is a prerequisite for long-running production use.
+
+Five synthetic iterations per mode measured median EOT-to-fake-handoff of
+5.214 ms for a ready hit, 49.822 ms for divergence, and 51.986 ms without a
+draft. Maximum observed handoff was 5.645, 50.560 and 53.055 ms, respectively.
+The largest Python `tracemalloc` measurement was 1,022,903 bytes and the
+largest private PCM buffer was 160 bytes. This is not process peak memory,
+real provider latency, device handoff, or audible response latency. The ready
+hit meets the synthetic 50 ms coordination target only.
+
+One earlier regression unintentionally contacted Groq with a test-only key
+and received HTTP 401 when a captured endpoint default bypassed a test's
+loopback patch. The default was fixed. Later verification uses the opt-in
+Python socket guard in `tests/offline_guard/README.md`; it is not an OS firewall
+and cannot constrain native bypasses or subprocesses that remove its
+environment. Live provider integration and the unresolved historical
+live-turn incident remain outside offline acceptance.
+
+**Status:** Phases 9.7.4.3B and 9.7.4.4 offline acceptance complete (475 passed, 3 skipped). This remains a fake-transport integration; production provider integration and live provider testing are not authorized.
 **Reviewed:** 2026-12-17  
 **Current interaction default:** explicit manual capture followed by the sequential cloud pipeline.  
 **Live readiness:** blocked by the unresolved Phase 9.6.3.1 incident described in `PROJECT_PLAN.md` and `LIVE_READINESS_CHECKLIST.md`.

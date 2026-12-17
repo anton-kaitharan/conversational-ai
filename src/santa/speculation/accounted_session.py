@@ -58,6 +58,7 @@ class AccountedSpeculationSession:
 
     async def dispatch(self, event: TranscriptEvent) -> None:
         close_stream = False
+        finalize = False
         async with self._lock:
             if self._closed or self._eot:
                 return
@@ -73,7 +74,13 @@ class AccountedSpeculationSession:
             else:
                 if event.kind is TranscriptEventKind.END_OF_TURN:
                     self._eot = True
-                await self.coordinator.handle_event(event)
+                    finalize = True
+                else:
+                    await self.coordinator.handle_event(event)
+        # EOT can start final provider work; stop/reset must be able to acquire
+        # the session lock while that work waits on a fake transport.
+        if finalize:
+            await self.coordinator.handle_event(event)
         if close_stream:
             await self.stream.cancel()
             await self._stop_monitor()

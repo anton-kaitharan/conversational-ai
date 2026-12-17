@@ -1,5 +1,24 @@
 # Cloud dashboard live-readiness checklist
 
+## Phases 9.7.4.3B / 9.7.4.4 — offline integrated acceptance
+
+- [x] Accounted Flux fixture, exact Groq/Fish requests, durable mock claims and
+  commitment gate were exercised together on disposable SQLite ledgers.
+- [x] Hit: 1 LLM / 1 TTS / 1 playback. Divergence after synthesis: 2 / 2 / 1.
+  Divergence before TTS: 2 / 1 / 1. Resumed and constrained-capacity final
+  fallback, oversized final requests and pre-commit stream failures were tested.
+- [x] Mock dashboard reported STOPPED, mock mode and `live_enabled=false`;
+  historical ledger read-only table counts matched the previous snapshot.
+- [x] Guarded synthetic benchmark measured fake handoff, not audible latency.
+- [x] Full applicable offline regression suite: 475 passed, 3 skipped;
+  Python compilation and `git diff --check` passed.
+- [ ] The Python socket guard is not an OS firewall. Native bypass and
+  subprocesses that remove its environment remain outside its coverage.
+- [ ] A prior loopback regression accidentally reached Groq with a test-only
+  credential and received HTTP 401; the endpoint default was corrected.
+- [ ] Real-provider integration, bounded transport shutdown, production
+  telemetry retention and the historical live-turn incident remain open.
+
 ## Phase 9.7.4.3A — durable mock authorization
 
 - [x] Disposable mock reservations can be bound to exact request bytes and

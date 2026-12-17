@@ -1,5 +1,53 @@
 # Project plan
 
+## Phases 9.7.4.3B and 9.7.4.4 — integrated offline acceptance
+
+The isolated accounted Flux session, Groq serializer/parser, Fish WAV/PCM
+serializer, durable mock authorization and private-audio commit gate were
+exercised together using disposable SQLite allowances and fake transports.
+Matching drafts used one LLM and one TTS attempt; divergence after synthesis
+used two of each; divergence before synthesis used two LLM and one TTS attempt.
+Each successful case produced one authoritative playback and history entry.
+Resume, unavailable speculative capacity, an oversized final payload, stream
+failure at LLM/TTS/ready-buffer stages, concurrent holds and database lock
+failure are covered offline. Final holds are converted or released without
+refunding consumed reservations. The preflight now uses a 12-byte JSON escape
+per astral Unicode character for the actual Groq serializer.
+
+Numeric in-memory telemetry separates claimed submissions (serialized Groq
+bytes, completion-token limits, validated Fish characters/UTF-8 bytes) from
+reserved units and provider-reported fake token usage; it also records hits,
+misses and cancelled/wasted draft usage. Mock ledger capacity snapshots report remaining and held amounts;
+remaining includes held capacity, so subtract protected from remaining to
+obtain unprotected availability. STT accepted/handed bytes remain in numeric
+stream metadata. Provider billing and real device/network behavior remain
+unverified. Per-draft telemetry is in-memory and currently grows with session
+turns; a production retention bound remains required.
+
+The integrated synthetic benchmark used five iterations per mode: median
+EOT-to-fake-handoff 5.214 ms (ready hit), 49.822 ms (divergence) and 51.986 ms
+(no draft), with 160 bytes peak private PCM and 1,022,903 bytes Python
+`tracemalloc` peak. Maximum observed handoff was 5.645 / 50.560 / 53.055 ms,
+respectively. These are not process RSS, provider latency or audible onset.
+The hit path's synthetic handoff is below 50 ms; this does not represent a real
+conversation. Real live acceptance remains blocked by the unresolved Phase
+9.6.3.1 incident and requires separate authorization.
+
+Offline acceptance for these two phases is complete: the full guarded suite
+passes **475 tests** with **3 skipped**. Compilation and `git diff --check`
+pass. The skips are existing platform/optional checks. No external requests
+were made during this acceptance run.
+
+A prior regression run unintentionally reached Groq and received HTTP 401
+using a test-only credential because an endpoint default captured the remote
+URL before the loopback test patched it. No real credential was used. That
+default was corrected; subsequent verification used the opt-in Python socket
+guard documented in `tests/offline_guard/README.md`. The guard is not an OS
+firewall and does not cover native bypasses or subprocesses that discard its
+environment. The historical ledger's read-only table counts matched the prior
+snapshot: 3 allowances, 7 reservations, 7 bindings and 2 usage rows. Dashboard
+reported STOPPED, mock mode and live disabled.
+
 ## Phase 9.7.4.3A — durable mock request capabilities
 
 `MockAuthorization` attaches a one-use HMAC request binding to an already

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import secrets
 import threading
 import unicodedata
+import wave
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
@@ -77,6 +79,8 @@ class SpeculationCoordinator:
         max_response_chars: int = 8192,
         groq_config=None,
         groq_fake_transport=None,
+        fish_fake_transport=None,
+        fish_streaming: bool = False,
     ) -> None:
         if (max_buffer_bytes <= 0 or max_history_turns < 0 or pcm_frame_bytes <= 0
                 or max_transcript_chars <= 0 or max_response_chars <= 0):
@@ -106,8 +110,70 @@ class SpeculationCoordinator:
             groq_config.validate()
         self._groq_config = groq_config
         self._groq_fake = groq_fake_transport
+        if fish_fake_transport is not None and (not callable(fish_fake_transport) or groq_config is None):
+            raise ValueError('Fish mock mode requires validated Groq mock mode and a fake transport')
+        if type(fish_streaming) is not bool:
+            raise ValueError('Fish streaming selection must be boolean')
+        self._fish_fake = fish_fake_transport
+        self._fish_streaming = fish_streaming
         self._session_id = secrets.token_hex(16)
         self._pending_groq = {}
+        self._pending_fish = {}
+        self._metrics_lock = threading.Lock()
+        self._metrics = {name: 0 for name in (
+            'speculative_llm_attempts', 'final_llm_attempts', 'speculative_tts_attempts',
+            'final_tts_attempts', 'llm_request_bytes', 'reserved_completion_tokens',
+            'reported_input_tokens', 'reported_completion_tokens', 'reported_reasoning_tokens',
+            'tts_characters', 'tts_utf8_bytes', 'submitted_llm_request_bytes',
+            'submitted_llm_completion_limit', 'submitted_tts_characters',
+            'submitted_tts_utf8_bytes', 'speculation_hits', 'speculation_misses',
+            'cancelled_drafts')}
+        self._draft_usage = {}
+        self._wasted_drafts = set()
+
+    @property
+    def telemetry(self) -> dict[str, int]:
+        """In-memory operational counts; no visitor content or billing claims."""
+        with self._metrics_lock:
+            result = dict(self._metrics)
+            result['wasted_speculative_llm_attempts'] = sum(
+                self._draft_usage.get(draft, {}).get('llm', 0) for draft in self._wasted_drafts)
+            result['wasted_speculative_tts_attempts'] = sum(
+                self._draft_usage.get(draft, {}).get('tts', 0) for draft in self._wasted_drafts)
+            for field in ('llm_bytes', 'llm_tokens', 'tts_chars', 'tts_bytes'):
+                result[f'wasted_speculative_{field}'] = sum(
+                    self._draft_usage.get(draft, {}).get(field, 0) for draft in self._wasted_drafts)
+            return result
+
+    def _record_attempt(self, provider: str, final: bool, draft_id: str,
+                        inputs: int, outputs: int) -> None:
+        with self._metrics_lock:
+            self._metrics[f'{"final" if final else "speculative"}_{provider}_attempts'] += 1
+            if provider == 'llm':
+                self._metrics['submitted_llm_request_bytes'] += inputs
+                self._metrics['submitted_llm_completion_limit'] += outputs
+            else:
+                self._metrics['submitted_tts_characters'] += inputs
+                self._metrics['submitted_tts_utf8_bytes'] += outputs
+            if not final:
+                usage = self._draft_usage.setdefault(draft_id, {})
+                usage[provider] = usage.get(provider, 0) + 1
+
+    def _record_reservation(self, provider: str, final: bool, draft_id: str,
+                            inputs: int, outputs: int) -> None:
+        with self._metrics_lock:
+            if provider == 'llm':
+                self._metrics['llm_request_bytes'] += inputs
+                self._metrics['reserved_completion_tokens'] += outputs
+                fields = ('llm_bytes', 'llm_tokens')
+            else:
+                self._metrics['tts_characters'] += inputs
+                self._metrics['tts_utf8_bytes'] += outputs
+                fields = ('tts_chars', 'tts_bytes')
+            if not final:
+                usage = self._draft_usage.setdefault(draft_id, {})
+                usage[fields[0]] = usage.get(fields[0], 0) + inputs
+                usage[fields[1]] = usage.get(fields[1], 0) + outputs
 
     @property
     def history(self) -> tuple[ConversationTurn, ...]:
@@ -144,21 +210,23 @@ class SpeculationCoordinator:
             turn_id = secrets.token_hex(16)
             turn = _Turn(turn_id, self._generation)
             if hasattr(self._budget, 'protect'):
-                # Only fake providers are supported by the durable adapter. Its
-                # estimator serializes JSON; NUL takes six bytes when escaped,
-                # giving a conservative bound for every valid Unicode scalar.
+                # JSON's default ASCII escaping uses up to twelve bytes for an
+                # astral Unicode scalar (a surrogate pair), rather than six.
                 if self._groq_config is not None:
                     from santa.dialogue.groq import prepare_request, PROMPT
                     messages = [{'role': 'system', 'content': PROMPT}]
                     for old in self._history:
                         messages.extend([{'role': 'user', 'content': old.user_text},
                                          {'role': 'assistant', 'content': old.assistant_text}])
-                    messages.append({'role': 'user', 'content': '\0' * self._max_transcript_chars})
+                    messages.append({'role': 'user', 'content': '\U0010ffff' * self._max_transcript_chars})
                     _, size, tokens = prepare_request(self._groq_config, messages)
                     worst = BudgetUnits(input_bytes=size, completion_tokens=tokens)
                 else:
-                    worst = self._llm.estimate_usage('\0' * self._max_transcript_chars,
-                                                     tuple(self._history))
+                    candidates = [self._llm.estimate_usage(char * self._max_transcript_chars,
+                                                           tuple(self._history))
+                                  for char in ('\0', '\U0010ffff')]
+                    worst = BudgetUnits(input_bytes=max(x.input_bytes for x in candidates),
+                                        completion_tokens=max(x.completion_tokens for x in candidates))
                 self._budget.check_final_bounds(worst, self._max_response_chars)
                 turn.protection = await self._budget.protect(turn_id, self._generation)
             self._turn = turn
@@ -270,6 +338,8 @@ class SpeculationCoordinator:
                     == normalize_transcript(draft.source_transcript)
                     and draft.generation == self._generation):
                 await self._release_protection(turn)
+                with self._metrics_lock:
+                    self._metrics['speculation_hits'] += 1
                 turn.committed = True
                 turn.status = TurnStatus.COMMITTED
                 release_payload = (
@@ -277,6 +347,9 @@ class SpeculationCoordinator:
                     tuple(draft.audio_frames), draft.draft_id,
                 )
             else:
+                if turn.draft_attempted:
+                    with self._metrics_lock:
+                        self._metrics['speculation_misses'] += 1
                 await self._cancel_draft(turn, "draft_miss")
                 turn.status = TurnStatus.FALLBACK
                 fallback_task = asyncio.create_task(
@@ -297,6 +370,21 @@ class SpeculationCoordinator:
                 or len(transcript) > self._max_transcript_chars):
             return
         turn.draft_attempted = True
+        if self._groq_config is not None and self._fish_fake is not None:
+            # Do not start the LLM when final holds leave no capacity for a
+            # speculative provider pair. The snapshot is advisory: each actual
+            # reservation remains atomic and may still fail under concurrency.
+            try:
+                snapshot = self._budget.capacity_snapshot()
+                for provider in ('llm', 'tts'):
+                    capacity = snapshot[provider]
+                    if any(capacity[f'remaining_{unit}'] <= capacity[f'protected_{unit}']
+                           for unit in ('requests', 'input', 'output')):
+                        turn.reason_code = 'speculative_capacity_unavailable'
+                        return
+            except Exception:
+                turn.reason_code = 'speculative_capacity_unavailable'
+                return
         draft = SpeculativeDraft(turn_id=turn.turn_id, generation=turn.generation,
                                  source_transcript=transcript)
         turn.draft = draft
@@ -416,6 +504,7 @@ class SpeculationCoordinator:
         else:
             reservation = ledger.reserve(self._budget.allowances[BudgetProvider.LLM],
                 scope='mock', provider='llm', input_units=size, output_units=tokens)
+        self._record_reservation('llm', final, draft_id, size, tokens)
         request = MockRequest(self._session_id, turn.generation, turn_id, draft_id,
             'final' if final else 'speculative', 'llm', self._groq_config.model, URL, 'POST', body)
         authorization = MockAuthorization(ledger)
@@ -427,7 +516,10 @@ class SpeculationCoordinator:
             # unclaimed capability before any fake transport invocation.
             await asyncio.sleep(0)
             token.raise_if_cancelled()
-            boundary = MockTransport(authorization, self._groq_fake,
+            def fake_provider(req):
+                self._record_attempt('llm', final, draft_id, size, tokens)
+                return self._groq_fake(req)
+            boundary = MockTransport(authorization, fake_provider,
                 lambda session, generation, current_turn, current_draft:
                     session == self._session_id and generation == self._generation
                     and current_turn == turn_id and current_draft == draft_id
@@ -442,6 +534,12 @@ class SpeculationCoordinator:
                                          endpoint='http://127.0.0.1:1/mock-groq')
             result = await asyncio.to_thread(execute)
             token.raise_if_cancelled()
+            with self._metrics_lock:
+                for key, value in (('reported_input_tokens', result.input_tokens),
+                                   ('reported_completion_tokens', result.output_tokens),
+                                   ('reported_reasoning_tokens', result.reasoning_tokens)):
+                    if value is not None:
+                        self._metrics[key] += value
             if not result.validation.accepted:
                 raise ValueError('Groq response rejected by safety validation')
             return result.text
@@ -453,6 +551,8 @@ class SpeculationCoordinator:
 
     async def _collect_tts(self, text: str, token: CancellationToken,
                            turn_id: str, draft_id: str) -> tuple[list[bytes], int]:
+        if self._fish_fake is not None:
+            return await self._collect_fish(text, token, turn_id, draft_id)
         request = BudgetRequest(
             BudgetProvider.TTS, turn_id, f"{draft_id}:tts",
             BudgetUnits(characters=len(text), utf8_bytes=len(text.encode("utf-8"))),
@@ -469,6 +569,80 @@ class SpeculationCoordinator:
                 raise BufferError("audio_buffer_limit")
             frames.append(bytes(frame))
         return frames, total
+
+    async def _collect_fish(self, text: str, token: CancellationToken,
+                            turn_id: str, draft_id: str) -> tuple[list[bytes], int]:
+        """Bind validated text to a durable mock capability before fake synthesis."""
+        from santa.cloud_dashboard.mock_authorization import MockAuthorization, MockRequest, MockTransport
+        from santa.tts.fish_audio import ENDPOINT, MODEL_ID, VOICE_ID, serialize_tts_request
+        from santa.tts.fish_streaming import RATE
+        token.raise_if_cancelled()
+        turn = self._turn
+        if turn is None or turn.turn_id != turn_id or not self._is_current(turn):
+            raise asyncio.CancelledError('stale turn')
+        body = serialize_tts_request(text, VOICE_ID, streaming=self._fish_streaming, sample_rate=RATE)
+        inputs, outputs = len(text), len(text.encode('utf-8'))
+        final = draft_id == f'fallback-{turn_id}'
+        ledger = self._budget.ledger
+        if final:
+            reservation = ledger.convert_final(turn.protection, generation=turn.generation,
+                turn_id=turn_id, provider='tts', input_units=inputs, output_units=outputs, payload=body)
+        else:
+            reservation = ledger.reserve(self._budget.allowances[BudgetProvider.TTS],
+                scope='mock', provider='tts', input_units=inputs, output_units=outputs)
+        self._record_reservation('tts', final, draft_id, inputs, outputs)
+        # The voice is bound by the exact serialized payload, while the model
+        # is separately bound in the request metadata.
+        request = MockRequest(self._session_id, turn.generation, turn_id, draft_id,
+            'final' if final else 'speculative', 'tts', MODEL_ID, ENDPOINT, 'POST', body)
+        authorization = MockAuthorization(ledger)
+        capability = authorization.bind(reservation, request)
+        self._pending_fish[id(token)] = (authorization, capability, request)
+        try:
+            await asyncio.sleep(0)
+            token.raise_if_cancelled()
+            def fake_provider(req):
+                self._record_attempt('tts', final, draft_id, inputs, outputs)
+                return self._fish_fake(req)
+            boundary = MockTransport(authorization, fake_provider,
+                lambda session, generation, current_turn, current_draft:
+                    session == self._session_id and generation == self._generation
+                    and current_turn == turn_id and current_draft == draft_id
+                    and self._is_current(turn) and not token.cancelled)
+            output = await asyncio.to_thread(boundary.submit, capability, request)
+            token.raise_if_cancelled()
+            if self._fish_streaming:
+                chunks = (output,) if isinstance(output, bytes) else output
+                if not isinstance(chunks, (tuple, list)):
+                    raise ValueError('Invalid fake Fish PCM chunks')
+                assembled = bytearray()
+                for chunk in chunks:
+                    token.raise_if_cancelled()
+                    if not isinstance(chunk, bytes) or len(assembled) + len(chunk) > self._max_buffer_bytes:
+                        raise ValueError('Invalid or oversized fake Fish PCM')
+                    assembled.extend(chunk)
+                pcm = bytes(assembled)
+            else:
+                if not isinstance(output, bytes) or len(output) > self._max_buffer_bytes + 65536:
+                    raise ValueError('Invalid or oversized fake Fish WAV')
+                try:
+                    with wave.open(io.BytesIO(output), 'rb') as audio:
+                        if (audio.getnchannels() != 1 or audio.getsampwidth() != 2
+                                or audio.getframerate() != RATE or audio.getcomptype() != 'NONE'):
+                            raise ValueError('Unsupported fake Fish WAV format')
+                        expected = audio.getnframes() * 2
+                        pcm = audio.readframes(self._max_buffer_bytes // 2 + 1)
+                        if len(pcm) != expected:
+                            raise ValueError('Incomplete or oversized fake Fish WAV')
+                except (wave.Error, EOFError):
+                    raise ValueError('Invalid fake Fish WAV') from None
+            if not pcm or len(pcm) % self._pcm_frame_bytes or len(pcm) > self._max_buffer_bytes:
+                raise ValueError('Invalid or oversized fake Fish PCM')
+            return [pcm], len(pcm)
+        finally:
+            pending = self._pending_fish.pop(id(token), None)
+            if pending is not None:
+                pending[0].invalidate(pending[1], pending[2])
 
     async def _reserve_and_claim(self, request: BudgetRequest,
                                  token: CancellationToken) -> BudgetCapability:
@@ -523,15 +697,24 @@ class SpeculationCoordinator:
         if draft is None or draft.cancelled:
             return
         draft.cancelled = True
+        with self._metrics_lock:
+            self._metrics['cancelled_drafts'] += 1
+            self._wasted_drafts.add(draft.draft_id)
         draft.error_code = reason
         draft.token.cancel(reason)
         self._invalidate_groq(draft.token)
+        self._invalidate_fish(draft.token)
         if draft.task and not draft.task.done():
             draft.task.cancel()
         draft.discard_audio()
 
     def _invalidate_groq(self, token: CancellationToken) -> None:
         pending = self._pending_groq.get(id(token))
+        if pending is not None:
+            pending[0].invalidate(pending[1], pending[2])
+
+    def _invalidate_fish(self, token: CancellationToken) -> None:
+        pending = self._pending_fish.get(id(token))
         if pending is not None:
             pending[0].invalidate(pending[1], pending[2])
 
@@ -564,6 +747,7 @@ class SpeculationCoordinator:
             if turn:
                 turn.token.cancel("reset")
                 self._invalidate_groq(turn.token)
+                self._invalidate_fish(turn.token)
                 await self._cancel_draft(turn, "reset")
                 await self._release_protection(turn)
                 if turn.fallback_task and not turn.fallback_task.done():
@@ -588,6 +772,7 @@ class SpeculationCoordinator:
             if turn:
                 turn.token.cancel("stop")
                 self._invalidate_groq(turn.token)
+                self._invalidate_fish(turn.token)
                 await self._cancel_draft(turn, "stop")
                 await self._release_protection(turn)
                 if turn.fallback_task and not turn.fallback_task.done():

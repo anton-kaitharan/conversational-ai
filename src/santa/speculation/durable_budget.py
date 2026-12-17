@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import secrets
+import sqlite3
 
 from santa.cloud_dashboard.budget import BudgetError, BudgetLedger
 from .contracts import BudgetCapability, BudgetExhausted, BudgetProvider, BudgetRequest, BudgetScope
@@ -38,6 +39,32 @@ class DurableMockBudget:
 
     async def release(self, protection: str, turn_id: str, generation: int) -> None:
         self.ledger.release_final(protection, generation=generation, turn_id=turn_id)
+
+    def capacity_snapshot(self) -> dict[str, dict[str, int]]:
+        """Numeric mock allowance and protected capacity in one SQLite snapshot."""
+        try:
+            con = self.ledger._open()
+            try:
+                con.execute('BEGIN')
+                result = {}
+                exists = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='final_capacity'").fetchone()
+                for provider, ident in self.allowances.items():
+                    row = con.execute('SELECT max_requests-used_requests,max_input-used_input,max_output-used_output '
+                                      'FROM allowances WHERE id=? AND scope=? AND provider=?',
+                                      (ident, 'mock', provider.value)).fetchone()
+                    if row is None:
+                        raise BudgetError('Mock allowance missing')
+                    held = (con.execute('SELECT COUNT(*),COALESCE(SUM(input_units),0),COALESCE(SUM(output_units),0) '
+                            'FROM final_capacity WHERE allowance_id=? AND state=?', (ident, 'held')).fetchone()
+                            if exists else (0, 0, 0))
+                    result[provider.value] = dict(zip(('remaining_requests', 'remaining_input', 'remaining_output',
+                        'protected_requests', 'protected_input', 'protected_output'), (*row, *held)))
+                con.commit()
+                return result
+            finally:
+                con.close()
+        except sqlite3.Error:
+            raise BudgetError('Mock capacity snapshot unavailable') from None
 
     @staticmethod
     def _units(request: BudgetRequest) -> tuple[int, int]:
