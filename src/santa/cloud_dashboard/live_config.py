@@ -6,7 +6,16 @@ from typing import Mapping
 
 
 def configuration_status(environ: Mapping[str, str] | None = None) -> dict[str, object]:
-    env = os.environ if environ is None else environ
+    if environ is None:
+        # The dashboard's mock-default launch does not otherwise need provider
+        # configuration, but its operator panel should still report sanitized
+        # presence status from the project .env file. Loading never prints or
+        # returns values and does not construct a provider or submit a request.
+        from santa.config import load_dotenv
+        load_dotenv()
+        env = os.environ
+    else:
+        env = environ
     expected = {'GROQ_STT_MODEL': 'whisper-large-v3-turbo',
                 'GROQ_LLM_MODEL': 'openai/gpt-oss-20b',
                 'FISH_MODEL_ID': 's3-pro-free',
@@ -15,4 +24,4 @@ def configuration_status(environ: Mapping[str, str] | None = None) -> dict[str, 
             'credentials_present_in_process': {'groq': bool(env.get('GROQ_API_KEY', '').strip()),
                 'fish': any(env.get(key, '').strip() for key in ('FISH_API_KEY', 'FISH_AUDIO_API_KEY'))},
             'allowed_configuration': all(env.get(k, v).strip() == v for k, v in expected.items()),
-            'note': 'Process environment only; provider access and billing not checked.'}
+            'note': 'Configuration presence only; provider access and billing not checked.'}

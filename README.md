@@ -1,5 +1,98 @@
 # Conversational Santa
 
+## Phase 9.6.2 — Live transport preparation
+
+The dashboard can run the existing Groq STT → Groq LLM → Fish Audio pipeline
+behind an explicit server-side live opt-in. The default server remains
+**mock-only**: `uv run --no-sync python scripts/olaf_api.py` does not load
+provider clients, create live allowances, or contact providers. Its
+configuration-status endpoint reads `.env` only to report credential presence
+and compatible setting booleans; it never returns credential values. The web
+UI cannot select live mode unless the server was started with `--enable-live`
+and all three provider-specific live allowances were supplied; selecting live
+mode also requires an explicit browser confirmation.
+
+Dashboard live submissions (isolated STT and LLM, buffered Fish WAV and the
+experimental Fish PCM path) reserve against the durable SQLite ledger and
+claim a one-use, payload-bound capability at the HTTP transport immediately
+before submission. The transport checks provider, exact HTTPS destination,
+method, model and request payload, and refuses redirects. Unsupported or
+injected openers stay loopback-only. Failed and interrupted requests remain
+accounted. Mock allowances cannot authorize live calls. This is an application
+boundary for supported code paths, not a sandbox against arbitrary Python code
+running in the trusted process.
+
+No live allowance was created and no live cloud request was made for this
+checkpoint. Its sanitized status confirms the Groq and Fish credentials are
+present and configured provider IDs match; credential values were not
+returned. The local FastAPI service reports `STOPPED`, `mock=true`,
+`live_enabled=false`, manual capture and buffered playback. Existing physical
+mock audio behavior is unchanged: manual capture, gain 4.0 for the tested
+device configuration, dropped-frame rejection, microphone suppression and
+cooldown. Recheck device indices after reconnecting. Buffered WAV remains the
+dashboard default; experimental streaming remains optional.
+
+**Offline verification:** 318 tests passed; one local Silero model inference
+test was excluded by the offline test wrapper. Tests exercised actual provider
+request serialization through loopback fixtures, reservation claiming, two
+dashboard turns, conversation memory/reset, exhaustion, cancellation, worker
+cleanup, redirects and retry behavior. Frontend TypeScript validation and the
+Next.js 16.5.2 static build passed. Python compileall and `git diff --check`
+passed. The restarted FastAPI service returns HTTP 200 for `/`; it reports
+STOPPED, mock mode, live disabled, manual capture and buffered playback.
+Sanitized status confirms Groq/Fish credential presence and configured
+provider IDs without returning values. Loopback integration sampled combined
+parent/worker peaks around 90–97 MiB; this is not an idle dashboard
+measurement. No cloud endpoint was contacted, and the frontend lockfile is
+unchanged.
+
+### Proposed bounded live acceptance (not authorized or activated)
+
+For three operator-controlled turns, the proposed application allowances are:
+
+| Provider | Requests | Reserved input | Reserved output |
+| --- | ---: | ---: | ---: |
+| Groq STT | 3 | 45,000 ms captured audio | 45 billable seconds |
+| Groq LLM | 3 | 9,000 complete serialized request bytes | 1,536 completion tokens (512 each) |
+| Fish Audio | 3 | 600 validated characters | 2,400 UTF-8 bytes |
+
+These are application limits, not guaranteed provider billing ceilings. Groq
+lists Whisper Large v3 Turbo at $0.04/hour with a 10-second minimum per
+transcription; 45 billed seconds is about **$0.00050**. Groq lists GPT-OSS 20B
+at $0.17 per million input tokens and $0.36 per million output tokens. A
+conservative planning estimate treating each of 9,000 serialized input bytes
+as one token is $0.00204 input plus about $0.000553 for 1,536 output tokens.
+The byte limit cannot guarantee a token ceiling or monetary maximum. Fish says
+`s3-pro-free` is free to call, without latency or uptime guarantees. At the
+current listed rates, the estimated subtotal is about **$0.0031**, not a cap.
+[Groq STT pricing and minimum billing](https://console.groq.com/docs/speech-to-text),
+[Groq LLM pricing](https://console.groq.com/docs/model/openai/gpt-oss-20b),
+[Fish Audio pricing](https://fish.audio/text-to-speech-api/).
+
+After separately approving those limits, create each allowance from an
+interactive PowerShell terminal. Each command displays its limits and requires
+typing `AUTHORIZE LIVE`; it does not itself enable network access:
+
+```powershell
+$db = 'E:\CCE\Projects\IEDC - Robotic Santa\Coversational Santa\.cache\olaf-live-budget.sqlite3'
+uv run --no-sync python scripts/olaf_authorize_live.py --database $db --provider stt --requests 3 --input-units 45000 --output-units 45
+uv run --no-sync python scripts/olaf_authorize_live.py --database $db --provider llm --requests 3 --input-units 9000 --output-units 1536
+uv run --no-sync python scripts/olaf_authorize_live.py --database $db --provider tts --requests 3 --input-units 600 --output-units 2400
+```
+
+Only after those per-provider authorizations, live server startup takes this
+form (replace each placeholder with the ID printed by its authorization
+command and verify the current audio-device indices):
+
+```powershell
+uv run --no-sync python scripts/olaf_api.py --enable-live --live-budget-db $db --live-stt-allowance <STT_ID> --live-llm-allowance <LLM_ID> --live-tts-allowance <TTS_ID> --input-device <current-microphone-index> --output-device <current-speaker-index> --gain 4.0
+```
+
+That server preflight does not send a provider request. Live requests begin
+only after manual capture in the dashboard. No allowances have been created;
+live startup and provider execution still require separate explicit operator
+approval. Do not run with placeholder IDs.
+
 ## Phase 9.6.1 — Physical mock audio acceptance
 
 The operator confirmed ten consecutive manual mock turns and clear cached

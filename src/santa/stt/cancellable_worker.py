@@ -19,17 +19,15 @@ from santa.stt.process_memory import sample_combined_mib
 def _request_process(sender: Connection, config: GroqSTTConfig, wav: bytes, endpoint: str,
                      binding=None) -> None:
     try:
+        opener = None
         if binding is not None:
-            from pathlib import Path
-            from santa.cloud_dashboard.budget import BudgetLedger
-            from santa.cloud_dashboard.live_budget import stt_binding
-            ledger_path, capability, timeout = binding
-            BudgetLedger(Path(ledger_path), timeout_seconds=timeout).claim_bound(
-                capability, provider='stt', payload=stt_binding(wav, config, endpoint))
+            from santa.cloud_dashboard.bound_transport import BoundOpener
+            opener = BoundOpener(binding, 'stt', endpoint)
         import santa.stt.groq as provider
         provider.ENDPOINT = endpoint
         duration = audio_seconds(wav)
-        result = GroqSTT(config, Budget(1, duration + 0.001, 60)).transcribe(wav)
+        budget = Budget(1, duration + 0.001, 60)
+        result = (GroqSTT(config, budget, opener=opener) if opener else GroqSTT(config, budget)).transcribe(wav)
         sender.send(("ok", result))
     except BaseException:
         # Never serialize exception messages that could contain credentials.
@@ -85,7 +83,8 @@ class CancellableSTTWorker:
             reserve_audio = getattr(self.budget, 'reserve_audio', None)
             if callable(reserve_audio):
                 capability = reserve_audio(wav, self.config, self.endpoint)
-                binding = (str(self.budget.ledger.path), capability, self.budget.ledger.timeout_seconds)
+                binding = (str(self.budget.ledger.path), capability, self.budget.ledger.timeout_seconds,
+                           self.budget.remote_enabled)
             else:
                 self.budget.reserve(duration)
                 binding = None

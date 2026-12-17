@@ -176,8 +176,10 @@ def sanitized_http_error(exc: urllib.error.HTTPError) -> str:
     return f"Groq HTTP {exc.code}: {reason}; no retry made"
 
 
-def multipart(wav: bytes, config: GroqSTTConfig) -> tuple[bytes, str]:
-    boundary = "santa-" + secrets.token_hex(16)
+def multipart(wav: bytes, config: GroqSTTConfig, *, boundary: str | None = None) -> tuple[bytes, str]:
+    boundary = boundary or ("santa-" + secrets.token_hex(16))
+    if not re.fullmatch(r'santa-[0-9a-f]{32}', boundary):
+        raise GroqSTTError('Invalid multipart boundary')
     parts = []
     fields = {"model": config.model, "response_format": "json"}
     if config.language:
@@ -218,8 +220,8 @@ class GroqSTT:
         })
         if cancel is not None and cancel.is_set():
             raise GroqSTTError("Transcription cancelled")
-        from santa.cloud_dashboard.network_guard import require_loopback
-        require_loopback(request.full_url)
+        from santa.cloud_dashboard.bound_transport import require_authorized_destination
+        require_authorized_destination(request.full_url, self._open)
         self.budget.reserve(seconds)  # Failed attempts remain counted for this run.
         started = time.perf_counter()
         try:

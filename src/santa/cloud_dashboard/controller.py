@@ -65,7 +65,7 @@ def mock_providers(*, ledger=None, allowances=None, cached_playback=False, outpu
 class SessionController:
     """Microphone is owned by one worker. All visitor data remains in memory."""
     def __init__(self, *, capture_factory=None, providers=None, mock_ledger=None, mock_allowances=None,
-                 live_ledger=None, live_allowances=None):
+                 live_ledger=None, live_allowances=None, live_factory=None):
         from santa.cloud_dashboard.audio_checks import AudioChecks
         self.audio_checks = AudioChecks()
         self._lock = threading.RLock()
@@ -75,6 +75,7 @@ class SessionController:
             raise ValueError('Mock ledger may only wrap the built-in mock providers')
         self._mock_ledger, self._mock_allowances = mock_ledger, mock_allowances
         self._live_ledger, self._live_allowances = live_ledger, live_allowances
+        self._live_factory = live_factory
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._actions: queue.Queue[str] = queue.Queue(maxsize=4)
@@ -88,7 +89,7 @@ class SessionController:
         self._metrics: dict[str, Any] | None = None
         self._capture_diagnostics: dict[str, Any] | None = None
         self._history: deque[dict[str, str]] = deque(maxlen=16)
-        self._config = {'input_device': None, 'output_device': None, 'gain': 1.0, 'cached_playback': False}
+        self._config = {'input_device': None, 'output_device': None, 'gain': 1.0, 'cached_playback': False, 'mode': 'mock'}
 
     def config(self) -> dict[str, Any]:
         with self._lock: return dict(self._config)
@@ -107,6 +108,10 @@ class SessionController:
                 raise ValueError('Gain must be between 0.1 and 4.0')
             if type(updated['cached_playback']) is not bool:
                 raise ValueError('Cached playback must be true or false')
+            if updated['mode'] not in ('mock', 'live'):
+                raise ValueError('Unsupported provider mode')
+            if updated['mode'] == 'live' and self._live_factory is None:
+                raise RuntimeError('Live mode is not enabled for this server')
             if updated != self._config:
                 from santa.cloud_dashboard.audio_checks import AudioChecks
                 self.audio_checks = AudioChecks()
@@ -118,7 +123,8 @@ class SessionController:
             state = self._life.state.value if self._state == 'ACTIVE' and self._life else self._state
             return {'state': state, 'generation': self._generation, 'rms': self._rms,
                     'turns': self._turns, 'history': list(self._history), 'metrics': self._metrics,
-                    'capture_diagnostics': self._capture_diagnostics, 'error': self._error, 'mock': True}
+                    'capture_diagnostics': self._capture_diagnostics, 'error': self._error,
+                    'mock': self._config['mode'] == 'mock'}
 
     def budget_status(self) -> dict[str, Any]:
         if self._mock_ledger is None:
@@ -142,7 +148,7 @@ class SessionController:
                 if provider not in ('stt', 'llm', 'tts') or value['scope'] != 'live' or value['provider'] != provider:
                     raise BudgetError('Invalid allowance')
                 result[provider] = value
-            return {'tracking': True, 'live_enabled': False, 'allowances': result}
+            return {'tracking': True, 'live_enabled': self._live_factory is not None, 'allowances': result}
         except BudgetError:
             return {'tracking': True, 'live_enabled': False, 'error': 'Allowance ledger unavailable', 'allowances': {}}
 
@@ -219,8 +225,12 @@ class SessionController:
         try:
             with SessionLock(), factory(device=self._config['input_device'], gain=self._config['gain']) as mic:
                 life = CloudAudioSession(config=EndpointConfig(min_rms=.0036), discard_audio=mic.discard_pending)
-                providers = self._providers or mock_providers(ledger=self._mock_ledger, allowances=self._mock_allowances,
-                    cached_playback=self._config['cached_playback'], output_device=self._config['output_device'])
+                if self._config['mode'] == 'live':
+                    if self._live_factory is None: raise RuntimeError('Live mode is not enabled')
+                    providers = self._live_factory(self._config['output_device'])
+                else:
+                    providers = self._providers or mock_providers(ledger=self._mock_ledger, allowances=self._mock_allowances,
+                        cached_playback=self._config['cached_playback'], output_device=self._config['output_device'])
                 turn_generation: list[int | None] = [None]
                 def observe(role: str, text: str) -> None:
                     with self._lock:
@@ -296,8 +306,10 @@ class SessionController:
         except PipelineError as exc:
             from santa.cloud_dashboard.budget import BudgetError
             with self._lock:
-                self._error = ('Mock allowance missing, unavailable or exhausted.' if isinstance(exc.__cause__, BudgetError)
-                               else 'Session failed. Check the microphone and retry.')
+                self._error = (('Live' if self._config['mode'] == 'live' else 'Mock') +
+                               ' allowance missing, unavailable or exhausted.' if isinstance(exc.__cause__, BudgetError)
+                               else ('Provider request failed or timed out. Check connectivity and allowance.'
+                                     if self._config['mode'] == 'live' else 'Session failed. Check the microphone and retry.'))
                 self._state = 'ERROR'
         except Exception:
             with self._lock: self._error = 'Session failed. Check the microphone and retry.'; self._state = 'ERROR'

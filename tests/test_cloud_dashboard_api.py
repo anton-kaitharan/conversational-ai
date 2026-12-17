@@ -73,8 +73,32 @@ class CloudDashboardTests(unittest.TestCase):
         self.assertEqual(self.client.get('/api/status', headers={'Host': 'evil.example'}).status_code, 403)
         self.assertEqual(self.client.post('/api/config', json={'gain': 9}, headers=self.headers).status_code, 422)
         self.assertEqual(self.client.post('/api/config', json={'token': 'x'}, headers=self.headers).status_code, 422)
+        self.assertEqual(self.client.post('/api/config', json={'mode': 'live'}, headers=self.headers).status_code, 409)
+        self.assertTrue(self.control.snapshot()['mock'])
+        self.client.post('/api/config', json={'input_device': 2, 'output_device': 4, 'gain': 4.0}, headers=self.headers)
+        self.client.post('/api/config', json={'mode': 'mock'}, headers=self.headers)
+        self.assertEqual((self.control.config()['input_device'], self.control.config()['output_device'],
+                          self.control.config()['gain']), (2, 4, 4.0))
         self.assertEqual(self.client.post('/api/config', json={'gain': 1.0},
                          headers={'Origin': 'http://127.0.0.1:3001'}).status_code, 200)
+
+    def test_provider_status_loads_dotenv_without_returning_secrets(self):
+        import json
+        values = {'GROQ_API_KEY': 'never-print-groq-secret', 'FISH_API_KEY': 'never-print-fish-secret',
+                  'GROQ_STT_MODEL': 'whisper-large-v3-turbo', 'GROQ_LLM_MODEL': 'openai/gpt-oss-20b',
+                  'FISH_MODEL_ID': 's3-pro-free', 'FISH_VOICE_ID': '9008533e334c4452839ab9df2fe5a078'}
+        with patch.dict('os.environ', values), patch('santa.config.load_dotenv') as load:
+            response = self.client.get('/api/config')
+        self.assertEqual(response.status_code, 200)
+        load.assert_called_once()
+        body = response.json()
+        self.assertTrue(body['live_configuration']['credentials_present_in_process']['groq'])
+        self.assertTrue(body['live_configuration']['credentials_present_in_process']['fish'])
+        self.assertTrue(body['live_configuration']['allowed_configuration'])
+        serialized = json.dumps(body)
+        self.assertNotIn(values['GROQ_API_KEY'], serialized)
+        self.assertNotIn(values['FISH_API_KEY'], serialized)
+        self.assertFalse(body['live_enabled'])
 
     def test_reset_clears_recoverable_error(self):
         self.client.post('/api/start', json={}, headers=self.headers)
@@ -181,6 +205,13 @@ class CloudDashboardTests(unittest.TestCase):
         code = ("import sys; sys.path.insert(0, 'src'); import santa.cloud_dashboard.api; "
                 "assert not {'torch', 'faster_whisper', 'kokoro', 'onnxruntime'}.intersection(sys.modules)")
         subprocess.run([sys.executable, '-c', code], cwd=root, check=True, timeout=10)
+
+    def test_live_startup_requires_all_allowance_arguments(self):
+        root = Path(__file__).resolve().parents[1]
+        result = subprocess.run([sys.executable, str(root / 'scripts' / 'olaf_api.py'), '--enable-live'],
+                                cwd=root, capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('all three live allowance IDs', result.stderr)
 
     def test_reset_during_stt_prevents_later_provider_work(self):
         entered = threading.Event()

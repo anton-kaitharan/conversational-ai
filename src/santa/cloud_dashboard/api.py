@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field
@@ -23,6 +23,7 @@ class AudioConfig(BaseModel):
     output_device: int | None = Field(default=None, ge=0)
     gain: float = Field(default=1.0, ge=.1, le=4)
     cached_playback: bool = False
+    mode: Literal['mock', 'live'] = 'mock'
 
 
 def create_app(controller: SessionController | None = None) -> FastAPI:
@@ -67,10 +68,12 @@ def create_app(controller: SessionController | None = None) -> FastAPI:
     @app.get('/api/config')
     def config():
         from santa.cloud_dashboard.live_config import configuration_status
-        return {'audio': control.config(), 'mode': 'mock', 'capture': 'manual', 'playback': 'buffered',
+        live_status = configuration_status()
+        live_status['live_enabled'] = control._live_factory is not None
+        return {'audio': control.config(), 'mode': control.config()['mode'], 'capture': 'manual', 'playback': 'buffered',
                 'providers': {'stt': 'Groq whisper-large-v3-turbo', 'llm': 'Groq openai/gpt-oss-20b',
                               'tts': 'Fish Audio s3-pro-free'},
-                'live_enabled': False, 'live_configuration': configuration_status()}
+                'live_enabled': control._live_factory is not None, 'live_configuration': live_status}
 
     @app.get('/api/devices')
     def devices():
@@ -88,9 +91,10 @@ def create_app(controller: SessionController | None = None) -> FastAPI:
     @app.get('/api/diagnostics')
     def diagnostics():
         from santa.stt.process_memory import peak_working_set_mib
-        return {'process_peak_mib': peak_working_set_mib(), 'live_requests': 0,
+        return {'process_peak_mib': peak_working_set_mib(),
                 'budgets': 'Live use requires a separate authorized allowance',
-                'provider_status': 'Mock providers; live readiness unverified'}
+                'provider_status': ('Live mode selected; requests require allowances' if control.config()['mode'] == 'live'
+                                    else 'Mock providers; live readiness unverified')}
 
     @app.get('/api/budget')
     def budget():
@@ -124,7 +128,7 @@ def create_app(controller: SessionController | None = None) -> FastAPI:
 
     @app.post('/api/config')
     def set_config(body: AudioConfig):
-        try: return control.configure(body.model_dump())
+        try: return control.configure(body.model_dump(exclude_unset=True))
         except (RuntimeError, ValueError) as exc: raise HTTPException(409, str(exc)) from None
 
     @app.websocket('/api/events')

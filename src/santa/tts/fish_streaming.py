@@ -26,20 +26,18 @@ MAX_BYTES = 16 * 1024 * 1024
 def _fetch(events, key: str, voice: str, text: str, endpoint: str, binding=None) -> None:
     """Child emits bounded raw chunks; no exception or credential text leaves it."""
     try:
-        from santa.cloud_dashboard.network_guard import require_loopback
-        require_loopback(endpoint)
+        opener = _open
         if binding is not None:
-            from pathlib import Path
-            from santa.cloud_dashboard.budget import BudgetLedger
-            from santa.cloud_dashboard.live_budget import fish_binding
-            ledger_path, capability, timeout = binding
-            BudgetLedger(Path(ledger_path), timeout_seconds=timeout).claim_bound(
-                capability, provider='tts', payload=fish_binding(text, voice, MODEL_ID, streaming=True, endpoint=endpoint))
+            from santa.cloud_dashboard.bound_transport import BoundOpener
         body = json.dumps({"text": text, "reference_id": voice, "format": "pcm", "sample_rate": RATE}).encode()
+        if binding is not None:
+            opener = BoundOpener(binding, 'tts', endpoint)
+        from santa.cloud_dashboard.bound_transport import require_authorized_destination
+        require_authorized_destination(endpoint, opener)
         req = urllib.request.Request(endpoint, data=body, method="POST", headers={
             "Authorization": "Bearer " + key, "Content-Type": "application/json", "model": MODEL_ID,
         })
-        with _open(req, timeout=30) as response:
+        with opener(req, timeout=30) as response:
             content_type = response.headers.get("Content-Type", "").lower()
             if "json" in content_type or content_type.startswith("text/"):
                 raise ValueError("Unexpected response type")
@@ -143,7 +141,8 @@ class StreamingFish:
             reserve_fish = getattr(self._limits, 'reserve_fish', None)
             if callable(reserve_fish):
                 capability = reserve_fish(text, self._voice, MODEL_ID, streaming=True, endpoint=self._endpoint)
-                binding = (str(self._limits.ledger.path), capability, self._limits.ledger.timeout_seconds)
+                binding = (str(self._limits.ledger.path), capability, self._limits.ledger.timeout_seconds,
+                           self._limits.remote_enabled)
             else:
                 self._limits.reserve_tts(text)
                 binding = None

@@ -1,5 +1,55 @@
 # Project plan
 
+## Phase 9.6.2 — Live provider transport and dashboard integration
+
+**Offline backend acceptance: PASS.** The dashboard now has an opt-in live
+provider factory that reuses Groq whisper-large-v3-turbo, Groq
+openai/gpt-oss-20b, and Fish Audio s3-pro-free with the configured Olaf voice.
+Mock remains the default. Live selection is unavailable unless the service is
+started with explicit live enablement and valid, separate live-scope STT, LLM,
+and TTS allowance IDs. The existing manual capture and buffered TTS defaults
+are preserved; the experimental streaming provider path is also routed through
+the same guard but is not the dashboard default.
+
+**Transport boundary:** supported provider requests require a durable
+reservation bound to the actual submitted payload, then a one-use claim at
+the transport boundary immediately before HTTP submission. Provider, exact
+HTTPS destination, method, model, request data, and Fish format/sample rate are
+validated. STT multipart is parsed and reconstructed for exact payload
+comparison. Redirects are refused. Other/custom openers remain loopback-only;
+tests use local HTTP fixtures. Failed or interrupted attempts remain counted.
+This guards supported application paths, not arbitrary malicious Python code
+inside the trusted process.
+
+`scripts/olaf_authorize_live.py` performs interactive typed consent and creates
+additive allowances only; the server does not renew them. `scripts/olaf_api.py`
+is mock-only by default. `--enable-live` requires the live ledger and all three
+allowance IDs, validates configured credentials without printing them, and
+does not submit a request during startup. The dashboard requires confirmation
+before changing from mock to live. No live allowance was created or live cloud
+request made in this phase.
+
+**Verification:** the complete applicable offline suite passed **318 tests**;
+the one local Silero model-inference test was excluded by the suite wrapper.
+New loopback E2E tests verified full STT→LLM→buffered TTS, serialized payloads,
+two-turn conversation history/reset, reservation counts, exhaustion,
+cancellation during LLM and TTS, child cleanup, redirect rejection, no
+automatic retry, and exact streaming Fish PCM reservation. TypeScript check
+and Next.js 16.5.2 static build passed; Python compileall and `git diff
+--check` passed. The restarted FastAPI server on 127.0.0.1:8766 reports
+STOPPED, mock mode, live disabled, manual capture and buffered playback; static
+`/` returns HTTP 200. Its sanitized status confirms Groq/Fish credentials are
+present and configured model/voice IDs match without returning any values.
+Loopback E2E combined parent/worker sampled peak working sets were about
+**66–101 MiB** (not idle dashboard usage). No provider endpoints were
+contacted and the pnpm lockfile was not changed.
+
+Physical mock audio acceptance remains as recorded in Phase 9.6.1. Real
+provider recognition, LLM quality, Fish playback, costs, latency, and physical
+audibility remain unverified until separately authorized live testing.
+Proposed three-turn limits and cost-estimation assumptions are in README and
+`LIVE_READINESS_CHECKLIST.md`.
+
 ## Phase 9.6.1 — Physical mock acceptance
 
 **PASS for the tested manual mock workflow**, with the limitations below. The

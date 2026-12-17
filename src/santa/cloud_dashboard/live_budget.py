@@ -26,6 +26,7 @@ def fish_binding(text: str, voice: str, model: str, *, streaming: bool, endpoint
 class LiveSTTBudget:
     ledger: BudgetLedger
     allowance_id: str
+    remote_enabled: bool = False
 
     def reserve(self, seconds: float) -> str:
         billed = billed_seconds(seconds)
@@ -42,7 +43,9 @@ class LiveSTTBudget:
 
 class LiveLimits:
     """Adapter used only by explicitly authorized, isolated provider paths."""
-    def __init__(self, ledger: BudgetLedger, allowances: dict[str, str]):
+    def __init__(self, ledger: BudgetLedger, allowances: dict[str, str], *, remote_enabled: bool = False):
+        if type(remote_enabled) is not bool:
+            raise BudgetError('Invalid live execution setting')
         if set(allowances) != {'stt', 'llm', 'tts'}:
             raise BudgetError('All live allowances are required')
         for provider, ident in allowances.items():
@@ -50,8 +53,9 @@ class LiveLimits:
             if status['scope'] != 'live' or status['provider'] != provider:
                 raise BudgetError('Live allowance missing or mismatched')
         self.ledger = ledger
+        self.remote_enabled = remote_enabled
         self.allowances = dict(allowances)
-        self.stt = LiveSTTBudget(ledger, allowances['stt'])
+        self.stt = LiveSTTBudget(ledger, allowances['stt'], remote_enabled)
 
     def reserve_llm_values(self, input_bytes: int, output_tokens: int) -> str:
         return self.ledger.reserve(self.allowances['llm'], scope='live', provider='llm',
