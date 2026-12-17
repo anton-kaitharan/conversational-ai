@@ -1,0 +1,242 @@
+# Olaf speculative voice architecture assessment
+
+**Status:** isolated offline contract prototype implemented; production integration and live provider test are not authorized.  
+**Reviewed:** 2026-12-17  
+**Current interaction default:** explicit manual capture followed by the sequential cloud pipeline.  
+**Live readiness:** blocked by the unresolved Phase 9.6.3.1 incident described in `PROJECT_PLAN.md` and `LIVE_READINESS_CHECKLIST.md`.
+
+## Executive assessment
+
+Speculation is technically feasible only after Olaf has a real streaming STT source that emits revisable interim hypotheses and an explicit final-turn event. The current Groq STT adapter accepts a complete PCM WAV upload and returns one final transcript. It cannot drive a speculative LLM while the visitor is still speaking. Re-uploading overlapping audio chunks to the file endpoint would create repeated requests, duplicate billing, inconsistent context, and new cancellation/accounting failure modes; it is not a recommended substitute.
+
+The lowest-risk design is an isolated, opt-in orchestrator that starts at most one LLM draft from a provider-designated stable interim/utterance result. It may prepare a fully validated, bounded TTS audio buffer, but it must not play anything until the STT provider emits its final turn and normalized exact transcript matching succeeds. Any transcript divergence cancels and discards the draft and audio; the normal sequential path then handles the final transcript. Prefixes, confidence/stability values, or fuzzy similarity can decide whether to keep doing speculative work, but none can authorize playback.
+
+This can reduce the *post-EOT* wait if the final audio buffer is ready before the final transcript arrives. It does not reduce total provider work. A draft miss can spend LLM tokens and TTS characters for audio that is discarded. The conventional sequential path remains the production default and fallback. Deepgram Flux is selected as the primary target only for future mocked protocol-adapter work; Azure stable Speech is the alternative. This does not authorize a live adapter, package installation, dashboard wiring, provider switch, allowance, or live call. Malayalam, Indian-English quality, account privacy and exact Raspberry Pi OS compatibility remain caveats.
+
+## Current implementation and reusable pieces
+
+Inspection of the current repository found the following relevant boundaries:
+
+| Area | Existing implementation | Reuse and gap |
+| --- | --- | --- |
+| STT | `santa.stt.groq.GroqSTT` submits a complete WAV to Groq `/audio/transcriptions` and returns one final `Transcription`. | Keep for sequential/manual capture. Introduce a separate streaming STT protocol; do not change one-shot semantics to imitate streaming. |
+| LLM | `santa.dialogue.groq.Session` sends a bounded in-memory history to Groq chat completions using SSE. It excludes reasoning, validates and normalizes the completed response, and only accepts a successful completed answer. | Wrap behind a draft-generation interface with an explicit draft ID and cancellation token. Do not append speculative user/assistant entries to canonical history. |
+| Buffered TTS | `santa.tts.fish_audio` produces WAV after the entire validated text is known. | Safe fallback and default path; cannot overlap audio generation with speech capture. |
+| Experimental streaming TTS | `santa.tts.fish_streaming` streams PCM for a supplied complete text into bounded playback buffering. | Can prepare/stream draft audio to a private bounded buffer, but its current method also plays. A separate buffer-only sink/contract would be required before speculative use. |
+| Pipeline/session | `santa.audio.cloud_pipeline.CloudPipeline` sequences STT → LLM → TTS → playback. `CloudAudioSession` owns lifecycle states and generation checks. | Preserve sequential behavior. Add an independent coordinator rather than embedding speculative branches into this established path. |
+| Dashboard | `santa.cloud_dashboard.controller` implements manual capture with explicit generation-bound start/finish and one-use capture IDs; REST/WebSocket state is operational and content is not persisted. | Reuse only after the incident gate. Speculative draft telemetry must be safe metadata, not transcript content. |
+| Isolation/cancellation | STT and other network work use process isolation in relevant paths; session generation checks reject stale results. | Per-draft cancellation and cleanup need explicit ownership. Killing a client process does not prove provider-side processing or billing stopped. |
+| Budgets | SQLite allowances, atomic reservation, payload-bound one-use capabilities and `BoundOpener` protect supported outbound requests. | Every speculative STT/LLM/TTS submission requires its own reservation. A cancelled or discarded attempt remains charged to the application allowance. |
+| Safety | Complete LLM response validation, speech normalization, child-appropriate safeguards, no tools. | Validate the *complete* draft before TTS. Speculative text/audio remains private and cannot enter history or playback until commitment. |
+
+The incident ledger records a transport claim as an authorized submission attempt, not proof that a provider accepted or completed work. Phase 9.6.3.1 cannot be declared fixed by this proposal, and no new live run should be enabled until that investigation has an approved resolution and fresh bounded authorization.
+
+## Streaming STT feasibility
+
+Provider documentation below was checked on 2026-12-17. Pricing, quotas, model availability, SDK support, and preview status can change and must be rechecked before selection. Account-specific limits are not inferred from public documentation.
+
+| Provider | Interim and final semantics | Endpointing / cancellation | Pricing and limits (documented snapshot) | Python / Raspberry Pi ARM64 |
+| --- | --- | --- | --- | --- |
+| **Groq (current)** | The current Speech-to-Text documentation describes file transcription/translation, not an audio WebSocket with interim hypotheses. Current adapter is one-shot. | No streaming STT session to cancel. Existing process cancellation covers the client request path, not a provider-side billing guarantee. | `whisper-large-v3-turbo` is listed at $0.04/audio hour with a 10-second minimum billed length; current documented upload caps include 25 MB on Free and 100 MB on Dev. Account/model limits still apply. | Current implementation is standard-library HTTP and has no native model runtime; current hardware path is already used. No interim STT support is documented for this adapter. |
+| **Deepgram** | WebSocket `/v1/listen`; interim results use `is_final=false`, stable segments use `is_final=true`, and `speech_final=true` marks detected utterance endpoint. `is_final` is segment stability, not necessarily turn completion. | Configurable pause endpointing; docs suggest 300–500 ms for mid-thought pauses, while the documented default is 10 ms. `Finalize` flushes processed audio; `CloseStream` closes the streaming lifecycle. A close is client session control, not a promise that already processed work is unbilled. | Pricing is model/plan dependent. Official pricing snapshot lists Nova-3 monolingual streaming at $0.29/audio hour Pay-as-you-go and Flux English at $0.39/audio hour; per-project concurrency and feature add-ons apply. | WebSocket Python integration is documented, but official end-to-end Raspberry Pi OS/ARM64 support was not established in this review. Treat as **unverified** pending a supported-wheel check and Pi test. |
+| **AssemblyAI** | WebSocket streaming emits evolving turn transcripts, final turn (`end_of_turn`), and can expose a finalized `utterance` before the whole turn ends. Its docs explicitly describe this as useful for eager LLM inference. Replace interim text; do not append successive full-turn hypotheses. | Must explicitly send `Terminate`/disconnect; official guidance warns unclosed sessions can remain open and bill up to their session cap. Disconnect bounds the client session lifecycle but cannot be taken as proof that billing ceases at the instant local cancellation begins. | Current published prices: Realtime STT-3.7 $0.30/hour; Realtime-Agent $0.45/hour. Billing is based on WebSocket session duration, not only bytes/audio sent; explicit termination is important. Rate/concurrency details are plan-specific. | Python SDK and raw WebSocket examples are documented. A formal ARM64 compatibility guarantee was not found; Python dependency/wheel and Pi OS behavior remain **unverified**. |
+| **Google Cloud Speech-to-Text** | Bidirectional gRPC `StreamingRecognize`; can return interim and final results. Interim `stability` is a volatility estimate, not correctness confidence. `isFinal=true` means a segment will not be revised; a final result is guaranteed after request stream half-close. | Client can half-close/cancel the gRPC stream; endpoint/speech events should be evaluated with exact API version. The client cancellation call is not a provider billing guarantee. | Quotas vary by project/API generation and can be adjusted; documented limits include request/message and streaming constraints. Current V2 standard price page lists $0.016/min for the first published tier; verify API version, region, recognition model, and applicable tier. | Python client uses gRPC and generated client libraries. Exact Windows and Raspberry Pi OS ARM64 wheel/runtime compatibility was not verified in this assessment; verify before dependency approval. |
+| **Azure Speech** | Stable Speech-to-Text offers real-time transcription with intermediate recognition events and final recognized events. Python SDK supports single-shot and continuous recognition. | Continuous recognition can be stopped via SDK stop methods; cancellation events can also indicate direct cancellation or transport/protocol failure. Stop is not evidence that any provider-side billed work was reversed. | Quotas are tier/resource/region dependent; F0/S0 and concurrency values differ. Obtain current tenant-specific limits and pricing before choosing. | Official Python Speech SDK docs list Windows x64 and supported Linux x64/ARM64 distributions (including Debian 11/12); exact Raspberry Pi OS/Python wheel compatibility must still be checked. MAI-Transcribe-2-Streaming is documented as public preview without SLA and not recommended for production, so it is not the stable baseline. |
+
+Official references: [Groq speech-to-text and limits](https://console.groq.com/docs/speech-to-text); [Deepgram interim results and endpointing](https://developers.deepgram.com/docs/understand-endpointing-interim-results), [Deepgram endpointing](https://developers.deepgram.com/docs/endpointing), [Deepgram streaming API](https://developers.deepgram.com/reference/speech-to-text/listen-streaming), and [Deepgram pricing](https://deepgram.com/pricing); [AssemblyAI streaming quickstart](https://www.assemblyai.com/docs/streaming/getting-started/transcribe-streaming-audio), [message sequence](https://www.assemblyai.com/docs/streaming/message-sequence), and [pricing](https://www.assemblyai.com/pricing); [Google request types and streaming semantics](https://docs.cloud.google.com/speech-to-text/docs/v1/speech-to-text-requests), [quotas](https://docs.cloud.google.com/speech-to-text/docs/v1/quotas), and [pricing](https://cloud.google.com/speech-to-text/pricing); [Azure real-time STT overview](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/speech-to-text), [Python/platform requirements](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/quickstarts/setup-platform), [quotas](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/speech-services-quotas-and-limits), and [preview streaming model status](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe-2-streaming-realtime).
+
+### Feasibility conclusion
+
+1. **Groq remains the current provider for sequential mode**, but is not a documented source for live interim transcripts through the existing endpoint.
+2. **Deepgram Flux is the recommended English-first prototype candidate.** It documents streaming interim/final turn events, configurable end-of-turn and eager-end-of-turn signals, cancellation/resume events, keyterm prompting, and English coverage. These features are unusually aligned with Olaf's speculative gate. The known tradeoffs are English-only Flux language choices (Malayalam is not listed), usage/default data-retention controls that must be explicitly reviewed, and unverified official Raspberry Pi ARM64 Python packaging.
+3. **AssemblyAI Realtime-Agent is the runner-up for an English-first voice agent.** It documents full-turn transcript revisions, finalized utterance events for eager work, end-of-turn, keyterms, and a voice-agent model. It is billed while the WebSocket session is open, and the currently published 32-language list does not include Malayalam or a separate Indian-English locale. Opt-out/training and account plan requirements need review.
+4. **Azure stable Speech SDK is the strongest documented language/platform alternative** if English India plus Malayalam and ARM64 become near-term requirements. It supports real-time partial/final recognition and phrase lists; Python supports Windows x64 and specified Linux ARM64 distributions. Regional SKU availability, costs, exact Raspberry Pi image compatibility, and end-of-turn configuration still need a pilot.
+5. **Google Cloud STT and Amazon Transcribe are viable alternatives** with streaming, Indian English and Malayalam documented in supported language matrices. Google adds gRPC, cloud project/quota configuration and less voice-agent-specific turn signaling. AWS adds SigV4/event-stream or SDK plumbing and regional/feature-specific language caveats. AWS pricing may be attractive, but its docs say streamed content can be temporarily stored for service improvement; that policy needs review.
+
+The next implementation phase should keep adapters pluggable and use simulated events only. Provider selection remains subject to operator review, security/account and privacy checks, ARM64 package validation, the unresolved 9.6.3.1 incident, and new bounded authorization before any live run.
+
+## Pipeline variant comparison
+
+| Variant | Expected latency behavior | Complexity and reliability | API consumption and cancellation | Memory / measurement status |
+| --- | --- | --- | --- | --- |
+| **A. Optimized sequential**: Groq file STT → Groq LLM → Fish PCM streaming TTS → speaker | Every stage begins after the prior stage. Fish PCM can begin playback while Fish is still returning audio, but cannot overlap with visitor speech. Existing measured one-turn buffered baseline was **6.328 s capture-end to audio handoff**. A separate one-turn Fish PCM experiment was **3.953 s capture-end to handoff**, with handoff before complete TTS download. These are single non-comparable turns, not a median or target acceptance. | Lowest change risk; current sequential state/session and budget logic already exists. Streaming TTS's current path writes to playback and is not a speculative private buffer. | One STT, one LLM, one TTS request per accepted turn. Existing STT/LLM cancellation and TTS stream stop behavior remain; provider-side work/billing is not guaranteed to stop. | Reuses the existing stack. Existing physical mock pipeline peak was **75.57 MiB sampled**; one Fish streaming live run's combined peak was explicitly unknown due to a child telemetry gap. No new variant A benchmark is implied here. |
+| **B. Native streaming sequential**: streaming STT → final transcript → Groq LLM → Fish PCM streaming TTS → speaker | STT audio transmission and recognition occur during speaking; a final transcript should be available at/near EOT, so the post-EOT path starts directly with LLM. Likely lower post-EOT latency than one-shot upload, but stream setup, provider finalization, LLM, and TTS still occur sequentially after the final event. No Olaf end-to-end measurement exists. | Moderate change: adapter protocol, stream lifecycle, partial/final accumulation, session billing/timeout, explicit close, and reconnect behavior. No speculation means lower risk of answering an incomplete prompt. | One STT streaming session plus one LLM and one TTS request. The STT charge may depend on the entire connected session, including silence, not merely transmitted speech. Cancellation closes client resources, but does not assure provider billing reversal. | No local models; add one provider WebSocket/gRPC stream and buffers. Additional process/runtime memory is unmeasured. Prefer connect only for an explicit active session, with maximum session lifetime and watchdog. |
+| **C. Speculative streaming**: streaming STT → eligible interim/eager event → one speculative LLM → full safety validation → private bounded TTS buffer → final transcript exact-match commit → speaker | Can overlap LLM and TTS with the end of user speech. The under-50-ms EOT-to-audio-handoff target applies only when a safe, fully buffered, exact-match draft is already ready. This is a synthetic coordination target, not measured real latency. Real EOT-to-audio depends on event timing and draft readiness; misses fall back to sequential final processing. | Highest complexity: explicit draft state, strict matching, one-use audio commit, cancellation, stale IDs, rollback, non-playable TTS sink, and concurrency races. Exact matching protects against changed wording but misses can be frequent; no production hit rate has been measured. | Normal hit: one streaming STT + one speculative LLM + one speculative TTS. Miss: those costs remain consumed and fallback can add another LLM and TTS; worst case up to two LLM and two TTS attempts per turn under the one-draft design. Need allowances sized for misses. Provider cancellation does not promise billing stops. | Bounded audio bytes are small, but worker/process overhead is not known. Existing base-pipeline memory is not a speculative benchmark. Requires measured 10+ turn stability and wasted-request metrics before any live use. |
+
+**Recommendation:** first build and compare Variant B with deterministic streaming-STT fixtures; keep Variant A available. If latency remains unacceptable and transcript-final semantics prove reliable, test Variant C behind a disabled-by-default feature. Do not go directly to production speculation.
+
+## Isolated contract module implemented in Phase 9.7.0
+
+```text
+src/santa/speculation/
+  contracts.py       # STTStream, TranscriptEvent, LLMClient, TTSStream,
+                     # AudioTransport, CancellationToken and state/draft values
+  coordinator.py     # one-turn/one-draft coordinator, matcher, bounded buffer
+  fakes.py           # deterministic event, LLM, TTS and audio fakes
+tests/test_speculation_contracts.py
+scripts/benchmark_speculation.py
+```
+
+The package is not imported by `CloudPipeline`, the dashboard, or provider clients. It has no networking, physical device access, ledger access, dependency imports, or live-mode switch. Fakes exchange only synthetic event objects and PCM byte fixtures. The required complete-response validator is injected. The current provider selection is Deepgram Flux for later offline protocol mocking, with Azure as an alternative; no adapter exists. Manual capture and the existing sequential path are untouched.
+
+## State and flow
+
+`TurnSpeculationState` is an immutable metadata snapshot. Each turn has a unique `turn_id`, session generation, ordered event sequence and at most one random draft ID. Provider callbacks carry turn/generation/sequence; mismatch, duplicate sequence, post-EOT event, or stale generation is ignored. The production capture ID remains the responsibility of the existing capture lifecycle and is not yet wired into this prototype.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Listening
+    Listening --> Capturing: start turn / allocate generation and bounded queue
+    Capturing --> Drafting: stable interim or finalized utterance eligible
+    Drafting --> DraftReady: full LLM response validated / private TTS buffer complete
+    Drafting --> DraftCancelled: failure, divergence, stop, reset, budget or timeout
+    DraftReady --> AwaitFinal: keep audio private; never play yet
+    Drafting --> AwaitFinal: no draft available by EOT
+    AwaitFinal --> CommitCheck: final transcript event
+    CommitCheck --> Committed: normalized exact match + current IDs + safety + live budgets
+    CommitCheck --> SequentialFallback: mismatch, no draft, or unusable draft
+    Committed --> Playing: release only committed buffer
+    SequentialFallback --> ProcessingFinal: standard final transcript pipeline
+    Playing --> Cooldown: completion or bounded stop
+    Cooldown --> Listening: dispose stale input and rearm
+    Capturing --> Cancelled: stop/reset/device failure
+    Drafting --> Cancelled: stop/reset/device failure
+    Playing --> Cancelled: stop/reset
+```
+
+```mermaid
+sequenceDiagram
+    participant Mic as Capture adapter
+    participant STT as Streaming STT adapter
+    participant C as Turn coordinator
+    participant LLM as Existing validated LLM
+    participant TTS as Fish buffered/PCM adapter
+    participant Sink as Non-playable bounded audio buffer
+    participant Speaker as Playback adapter
+
+    Mic->>STT: bounded PCM frames for current generation
+    STT-->>C: interim(stability/finality metadata, revision)
+    C->>C: gate draft; at most one active draft
+    C->>LLM: speculative request with draft ID and durable reservation
+    LLM-->>C: complete response
+    C->>C: validate complete response and current IDs
+    C->>TTS: validated full response + durable reservation
+    TTS-->>Sink: bounded private WAV/PCM, not speaker
+    STT-->>C: final transcript + authoritative final event
+    C->>C: normalized exact equality + generation/draft/budget checks
+    alt exact match and current
+        C->>Sink: commit one-use buffer handle
+        Sink->>Speaker: play exactly once
+    else mismatch, stale, cancelled, or invalid
+        C->>Sink: discard buffer
+        C->>C: run normal sequential path on authoritative final
+    end
+```
+
+## Matching and safety rules
+
+- A provider final event, not a high interim stability score or endpoint timer guess, closes the STT transcript for matching.
+- Initial commit uses exact equality after a narrowly defined normalizer: Unicode NFC, whitespace collapse, case-folding, and punctuation/format normalization explicitly tested not to erase words. Do not remove negation, numbers, names, or semantic tokens. The allowed normalizer must be reviewed as a security rule.
+- A prefix extension may keep a draft running only when the final intent is not yet known and the budget policy permits it; it can never release audio. A transcript divergence cancels the draft. No edit-distance or similarity percentage authorizes commit.
+- Validate the complete model response before TTS. Do not stream unvalidated LLM fragments into audible playback. Do not expose hidden reasoning.
+- TTS-generated draft audio is private, bounded, and unplayable until a one-use commit token is consumed. Discarded audio cannot be reused by a later turn.
+- Only after successful commit/playback should the final user transcript and accepted assistant response be added to the ordinary in-memory conversation history, each exactly once. Speculative history is isolated and never affects the next turn.
+- Olaf has no tools. Any future side-effecting action would need its own post-final, explicit authorization gate; speculation must never invoke it.
+
+## Concurrency, cancellation, and ownership
+
+One coordinator actor owns turn transitions and serializes callbacks; provider work executes outside locks. Locks protect only short state snapshots and one-use token transitions, never network waits. Every worker owns its connection, cancellation token, queue, and cleanup; session stop/reset increments generation and cancels STT, LLM, TTS, and playback. Provider completions are accepted only if turn ID, generation, draft ID, and expected state still match.
+
+Each capture has one explicit start, one finalization, one final STT event, and one terminal outcome. Duplicate EOT/final events are idempotently rejected. Audio queue overflow, device loss, malformed frame, provider disconnect, timeout, or dropped capture frames cancels speculation and forbids submission/commit as applicable. Stop/reset closes provider sessions, stops speaker output, empties frame and PCM queues, discards draft buffers, and waits only within documented bounds. A local cancellation does not imply provider work or billing has stopped.
+
+## Budget and security model
+
+- Every speculative STT connection/session, LLM call, and TTS call needs a separate durable reservation in the correct live scope before submission. Existing mock allowances remain incapable of authorizing live requests. A live reservation is claimed once at the actual supported transport boundary and bound to exact provider, destination, model, and request payload.
+- Reserve conservatively. LLM reservation includes full serialized system prompt/history/current partial and maximum completion tokens. TTS reservation binds the exact validated response text, character and byte units. Streaming STT policy should budget session time, not only audio bytes, where the provider bills socket-open duration.
+- Reservations are never refunded for a failed, cancelled, divergent, or discarded draft. Provider usage/billing is separately reported from application allowance consumption. Before enabling speculation, operators must explicitly approve a higher test budget that accounts for expected misses and speculative waste.
+- Keep the strict approved endpoint allowlist, TLS verification, no redirects, no retries, no paid fallback, one-use capabilities, and no secrets in client payloads. The boundary protects supported application paths, not arbitrary malicious Python code executing in the trusted process.
+- Visitor audio, partial/final transcripts, prompts, generated responses, and audio buffers remain volatile in memory and are never written to logs, SQLite, analytics, crash dumps, or documentation. Durable storage contains only reservation/claim IDs, provider, units, numeric timing/status metadata and sanitized reason codes.
+- Speculative partial transcript is still transmitted to the selected LLM, and the generated answer text to the TTS provider. This increases disclosure surface and must be described to operators before consent.
+
+## Telemetry and resource estimate
+
+Record only operational numeric metadata keyed by random IDs: capture/draft IDs, generation, state/reason codes, provider stage, timestamps, queue high-water marks, buffer duration/bytes, cancellation reason, request counts, reserved/consumed units, response timing, provider-reported token usage, wasted draft count, audio underruns, sampled combined process memory and CPU. Never record transcript or response strings.
+
+Audio storage is linear and modest when bounded: 16 kHz mono PCM16 is 32 KB/s (about 96 KB for 3 s); 44.1 kHz mono PCM16 is 88.2 KB/s (about 265 KB for 3 s), before WAV/container overhead. These are calculated sizes, not process-memory measurements. Actual Python buffers, worker processes, WebSocket libraries, provider SDKs, and decoder/output buffers must be measured. The latest documented physical mock baseline sampled about 75.57 MiB combined peak for the existing pipeline, but it is not a speculative-mode measurement and does not include proof of cloud provider memory. A speculative worker may increase process overhead; quantify on the laptop and target ARM64 device before release.
+
+No local neural models, GPU, database beyond the existing budget ledger, or heavyweight orchestration runtime is required. Reuse bounded queues and existing process isolation. Do not maintain an always-open STT cloud session while idle unless an explicit cost/privacy review justifies it.
+
+## Offline test and benchmark plan
+
+Use deterministic fake STT/LLM/TTS/audio contracts and synthetic PCM. No HTTP/WebSocket transport is included, so there are no external endpoints to call. Tests assert coordinator/provider fakes only and do not access or create allowances. Implemented coverage:
+
+1. Exact normalized match commits one buffer exactly once.
+2. Final divergence discards draft and performs sequential processing of final transcript.
+3. Negation change (`do`/`don't`) always diverges; no similarity shortcut.
+4. Prefix continuation may hold a draft but cannot play it.
+5. Duplicate final event, duplicate callback, or repeated capture finish cannot duplicate provider work or playback.
+6. Stop/reset/session-generation change at every stage prevents subsequent provider work, history mutation, and audio release.
+7. Cooperative cancellation before LLM/TTS completion, reset while audio handoff is pending, and stale worker completion produce no playback/history leakage. This does not test a blocked network read or provider-side cancellation.
+8. Audio queue full, malformed/unaligned PCM, buffer cap, and playback underrun discard or fail safely.
+9. TTS or LLM validation failure, empty final transcript, unsafe output, incomplete stream, and invalid finish reason never commit.
+10. Durable budget and transport capability failure tests remain a later adapter/integration gate; this package cannot submit provider requests.
+11. Dashboard tabs, device loss, physical playback/cooldown, and capture controls are not connected or verified by this prototype.
+12. Conversation history includes only the committed final user/assistant turn once; reset clears it and drafts never mutate it.
+13. No transport exists here; destination/redirect/retry controls remain the responsibility of the already-tested production transport boundary.
+
+Benchmark the synthetic path only: wait until the mock response and PCM buffer are ready, inject exact EOT, and measure coordinator validation to fake `AudioTransport.handoff` completion. The latest 200-iteration run on this Windows host measured **p50 0.0129 ms, p95 0.0332 ms, max 0.0390 ms**. All iterations were below 50 ms. This is an in-process ready-buffer handoff benchmark only; it excludes microphone/EOT detection, real provider calls, budget reservation, IPC, playback API/device buffering, and audible onset. It is not conversational latency or a real audio measurement. Draft miss/waste, CPU/RAM at production scale, provider cancellation, and 10+ real turn stability remain unmeasured.
+
+## Proposed Phase 9.7 roadmap
+
+The approved Phase 9.7.0 checkpoint is complete: provider selection and
+offline contract prototyping. Provider network integration and production
+changes remain unapproved.
+
+### 9.7.0 — Provider selection and offline contract prototyping
+
+**Complete.** The weighted qualitative assessment selects Deepgram Flux as the
+primary future candidate and Azure stable Speech as the alternative. The
+provider-independent contracts and deterministic mock coordinator are
+implemented under `src/santa/speculation/`. Twenty-one new tests pass. A
+200-iteration ready-buffer synthetic benchmark measured p50 0.0129 ms, p95
+0.0332 ms, and max 0.0390 ms. No performance of a real provider, live
+cancellation, physical device, or production path was measured. The historical
+incident remains a separate prerequisite before live traffic.
+
+### 9.7.3 — Streaming STT adapter integration (separate approval required)
+
+If approved separately, implement a Deepgram Flux protocol adapter behind
+mocked/loopback transports first. Preserve the Groq batch adapter, make no
+external requests, and review dependency/platform footprint before installation.
+Keep the historical incident and live-authorization gate in force.
+
+### 9.7.4 — Draft generation and private TTS buffering
+
+Connect stable interim eligibility to one speculative LLM request and complete response validation. Add a non-playable bounded TTS output sink. Run deterministic divergence, cancellation, privacy and budget tests. No audio before a one-use final-match commit.
+
+### 9.7.5 — Shadow/opt-in dashboard mode
+
+Expose numeric draft lifecycle/latency metrics and clear experimental status in the dashboard. Sequential mode stays default and can be restored immediately. No content persistence and no live execution by default.
+
+### 9.7.6 — Separately approved bounded live pilot
+
+Only after the prior live incident is resolved, offline acceptance passes, dependency/security and ARM64 checks are complete, and the operator approves a fresh finite allowance. Start with one turn, then review cost, mismatch/waste, playback and cancellation before any larger test. Keep the old path available.
+
+### 9.7.7 — Acceptance or rollback
+
+Evaluate consecutive natural turns, hit/miss rate, transcription corrections, under-50-ms buffered handoff, actual EOT-to-audible-onset (if physically measured), provider spend, cancellation and resource stability. Promote only after operator review; otherwise remove/disable speculation and keep sequential as default.
+
+## Open questions and blockers
+
+- Which provider's final/interim semantics best fit Olaf's single-speaker, manual-device lifecycle and expected pause behavior?
+- Is AssemblyAI session-duration billing acceptable when the stream is open during listening silence? Can its stream be created only during an explicit active listening window without adding startup delay?
+- Can the selected SDK and TLS/WebSocket stack be supported and tested on the intended Raspberry Pi OS/ARM64 image without native or oversized dependencies?
+- What exact semantics should count as “stable interim” for draft initiation, while never authorizing playback?
+- How many draft misses and wasted LLM/TTS reservations can the operator budget tolerate?
+- Is there a compliant way to prebuffer Fish Audio PCM into a sink without opening speaker playback, or should speculative drafts use WAV synthesis only?
+- How will the UI communicate that a transcript is preliminary and that partial visitor speech is sent to cloud providers before the final turn?
+- The unexplained Phase 9.6.3 live-turn/STT-ledger incident remains unresolved. New live or speculative requests are blocked until separately reviewed and authorized.
+
+## Decision requested
+
+Review the Deepgram-primary/Azure-alternative recommendation before a separate request to implement a mocked provider protocol adapter. The current offline contracts do not activate live execution. The Phase 9.6.3.1 incident remains unresolved, and real provider integration requires separate approval after that safety gate is resolved.

@@ -115,3 +115,30 @@ Phase 9.6.2. Application caps do not guarantee provider billing caps or
 provider-side cancellation. No visitor audio or conversation text is stored in
 the ledger. The trusted Python process boundary is not a sandbox against
 arbitrary malicious code executing inside that process.
+
+## Phase 9.7.0 / 9.7.2 — offline provider assessment and contract prototype
+
+- [x] Compared Deepgram Flux, AssemblyAI, Google Cloud STT V2, and Azure
+  stable Speech using the approved weighted criteria, without assigning
+  unsupported numeric performance scores.
+- [x] Deepgram Flux selected only as the primary candidate for future mocked
+  protocol work; Azure stable Speech is the documented alternative. This is
+  not a production provider selection or live adapter authorization.
+- [x] Added isolated interfaces/fakes/coordinator under
+  `src/santa/speculation/`; production dashboard, provider clients, audio
+  adapters, and live ledger do not import or call this package.
+- [x] Offline tests cover exact EOT commitment, transcript/negation divergence,
+  prefix and final-segment handling, duplicate/stale events, absent stability
+  metadata, cancellation/reset/stop, buffer limits, response validation,
+  playback/history isolation, and fake provider failures.
+- [x] Synthetic ready-buffer handoff benchmark only. It is not conversational
+  latency, audible onset, provider performance, or live acceptance.
+- [ ] Historical Phase 9.6.3.1 turn/STT incident remains unresolved.
+- [ ] No provider adapter, dependency install, provider account authorization,
+  allowance creation, or external provider call is authorized.
+- [ ] Keep live execution disabled; keep sequential Groq STT and manual capture
+  unchanged. Any live adapter/pilot requires separate approval after prior
+  incident and release gates are cleared.
+
+No audio, transcript, response, key, or provider data was persisted by this
+prototype. Synthetic test strings and PCM are process-memory test fixtures.
