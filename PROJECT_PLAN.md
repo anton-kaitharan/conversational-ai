@@ -22,29 +22,28 @@ for discarded or cancelled drafts.
 **The Phase 9.6.3.1 live-turn/STT ledger incident remains unresolved and blocks
 any new live pilot.** Current work status:
 
-1. **Phase 9.7.0 — Provider selection and offline contract prototyping:**
-   complete. Its assessment and prototype work items are recorded as 9.7.1 and
-   9.7.2 below; neither changes production.
-2. **9.7.1 Streaming STT assessment:** complete. Weighted qualitative official
+1. **Phase 9.7.0 — Provider selection assessment:** complete. Weighted
+   qualitative official
    documentation comparison covers Groq, Deepgram, AssemblyAI, Google and
    Azure. Deepgram Flux is the primary candidate for future integration; Azure
    is the alternative. No measured provider ranking or production selection
    is claimed.
-3. **9.7.2 Offline contracts and mock coordinator:** complete. Isolated
-   standard-library interfaces, generation-bound one-draft coordinator,
-   conservative exact matcher, bounded synthetic PCM, injected full-response
-   validator, fakes and tests. Not imported by production.
-4. **9.7.3 Streaming STT provider integration:** proposed; separate approval
+2. **Phase 9.7.2 Offline contracts and mock coordinator:** complete. Isolated
+   standard-library interfaces, explicit Flux event mappings, generation-bound
+   one-draft coordinator, conservative exact matcher, bounded synthetic PCM,
+   injected full-response validator, mock-only budget capabilities, fakes and
+   tests. Not imported by production.
+3. **9.7.3 Streaming STT provider integration:** proposed; separate approval
    required before implementation. Begin with mocked protocol tests and a
    dependency/platform review. No live calls.
-5. **9.7.4 Speculative provider orchestration and private TTS buffering:**
+4. **9.7.4 Speculative provider orchestration and private TTS buffering:**
    proposed; complete-response validation, bounded non-playable audio and
    one-use final-match commitment.
-6. **9.7.5 Dashboard shadow mode:** proposed; numeric-only telemetry, sequential
+5. **9.7.5 Dashboard shadow mode:** proposed; numeric-only telemetry, sequential
    remains default and live execution remains disabled.
-7. **9.7.6 Separately approved bounded live pilot:** only after incident
+6. **9.7.6 Separately approved bounded live pilot:** only after incident
    resolution and all offline/security/platform gates pass.
-8. **9.7.7 Acceptance or rollback:** operator-reviewed real measurements;
+7. **9.7.7 Acceptance or rollback:** operator-reviewed real measurements;
    promote only if reliability, safety, cost and resource goals pass.
 
 Future provider adapters, production wiring, dashboard changes, dependencies,
@@ -52,11 +51,13 @@ allowance creation and live provider requests are not authorized by the offline
 prototype. The historical incident remains unresolved; live execution stays
 disabled and Groq sequential STT remains unchanged.
 
-**Offline verification (2026-12-17):** all **342 applicable regression tests
+**Offline verification (2026-12-17):** all **350 applicable regression tests
 passed; 3 skipped**. The repository's default pytest import mode collides on
 legacy same-named script/test modules; the complete suite passed with
-`--import-mode=importlib` and `PYTHONPATH=tests;src`. The 21 new contract tests
-are included. Python compilation and whitespace checks passed. Fresh-process
+`--import-mode=importlib` and `PYTHONPATH=tests;src`. The 29 speculative
+contract tests are included, covering explicit Flux event and fake-budget
+contracts.
+Python compilation and whitespace checks passed. Fresh-process
 import verification confirmed this package did not load Torch, Kokoro, Faster
 Whisper, ONNX Runtime, or SoundDevice. The synthetic ready-buffer benchmark is
 recorded in the architecture doc; it is not conversational latency. No API

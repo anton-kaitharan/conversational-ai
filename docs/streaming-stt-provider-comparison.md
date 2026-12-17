@@ -1,7 +1,7 @@
 # Streaming STT provider comparison for Olaf
 
 **Assessment date:** 2026-12-17  
-**Status:** official-doc assessment plus offline-only interface prototype; no provider adapter/package installed, provider account changed, allowance created, or live request made.  
+**Status:** official-doc assessment plus offline-only event, coordinator, and fake-budget contracts; no provider adapter/package installed, provider account changed, allowance created, or live request made.
 **Current production default:** Groq one-shot transcription in the existing sequential pipeline.  
 **Live blocker:** Phase 9.6.3.1 remains unresolved; live execution stays disabled.
 
@@ -45,6 +45,14 @@ make it less attractive for long listening sessions.
 No provider has been selected for production. Keep Groq batch STT as the
 current sequential fallback. Do not build a live adapter before the historical
 Phase 9.6.3.1 incident is resolved and a separate approval is granted.
+
+**Offline contract result:** the provider-neutral prototype names explicit
+speech-start, eager-end-of-turn, turn-resumed, segment-final, authoritative
+end-of-turn, error, and closed events. Deepgram event mapping is documented
+only; no parser or socket adapter exists. Fake reservations exercise separate
+STT session-duration, LLM full-input/completion, and TTS character/UTF-8-byte
+units with one-use claims. The fake adapter rejects live-scope requests. These
+fakes do not authorize or contact a provider.
 
 ## Exact candidate contracts from official documentation
 

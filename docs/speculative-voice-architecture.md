@@ -65,7 +65,7 @@ The next implementation phase should keep adapters pluggable and use simulated e
 
 **Recommendation:** first build and compare Variant B with deterministic streaming-STT fixtures; keep Variant A available. If latency remains unacceptable and transcript-final semantics prove reliable, test Variant C behind a disabled-by-default feature. Do not go directly to production speculation.
 
-## Isolated contract module implemented in Phase 9.7.0
+## Isolated contract module implemented in Phase 9.7.2
 
 ```text
 src/santa/speculation/
@@ -78,6 +78,22 @@ scripts/benchmark_speculation.py
 ```
 
 The package is not imported by `CloudPipeline`, the dashboard, or provider clients. It has no networking, physical device access, ledger access, dependency imports, or live-mode switch. Fakes exchange only synthetic event objects and PCM byte fixtures. The required complete-response validator is injected. The current provider selection is Deepgram Flux for later offline protocol mocking, with Azure as an alternative; no adapter exists. Manual capture and the existing sequential path are untouched.
+
+### Provider event mapping contract
+
+The prototype normalizes provider events without inventing stability/confidence:
+
+| Deepgram Flux event | Contract event | Coordinator behavior |
+|---|---|---|
+| `StartOfTurn` | `SPEECH_STARTED` | Observability/state cue only; never starts LLM/TTS. |
+| Flux `Update` transcript | `INTERIM` or `REVISION` | Replace the current hypothesis; a separate adapter decision is required to mark eligible. |
+| `EagerEndOfTurn` | `EAGER_END_OF_TURN` | Starts the single private draft. It is not authorization to play. |
+| `TurnResumed` | `TURN_RESUMED` | Cancels draft tasks and clears private response/audio immediately; later authoritative EOT uses sequential fallback. |
+| A provider-final segment, if exposed separately | `FINAL_SEGMENT` | Stores no authority to commit a whole turn. Flux `Update`/eager events must not be mislabeled as this. |
+| `EndOfTurn` | `END_OF_TURN` | Authoritative whole-turn transcript; exact normalized match is required to release a completed buffer. |
+| Provider error / socket close | `ERROR` / `CLOSED` | Fail or close the stream; never commit draft audio. |
+
+The mapping is documentation only; no Deepgram parser or connection exists. A provider adapter must preserve event order and assign monotonic sequence numbers. Missing stability remains `None`.
 
 ## State and flow
 
@@ -151,7 +167,7 @@ Each capture has one explicit start, one finalization, one final STT event, and 
 
 ## Budget and security model
 
-- Every speculative STT connection/session, LLM call, and TTS call needs a separate durable reservation in the correct live scope before submission. Existing mock allowances remain incapable of authorizing live requests. A live reservation is claimed once at the actual supported transport boundary and bound to exact provider, destination, model, and request payload.
+- Every speculative STT connection/session, LLM call, and TTS call needs a separate durable reservation in the correct live scope before submission. Existing mock allowances remain incapable of authorizing live requests. A live reservation is claimed once at the actual supported transport boundary and bound to exact provider, destination, model, and request payload. The prototype defines metadata-only `BudgetRequest`/`BudgetCapability` contracts and uses an atomic in-memory fake; this is not a durable authorization boundary.
 - Reserve conservatively. LLM reservation includes full serialized system prompt/history/current partial and maximum completion tokens. TTS reservation binds the exact validated response text, character and byte units. Streaming STT policy should budget session time, not only audio bytes, where the provider bills socket-open duration.
 - Reservations are never refunded for a failed, cancelled, divergent, or discarded draft. Provider usage/billing is separately reported from application allowance consumption. Before enabling speculation, operators must explicitly approve a higher test budget that accounts for expected misses and speculative waste.
 - Keep the strict approved endpoint allowlist, TLS verification, no redirects, no retries, no paid fallback, one-use capabilities, and no secrets in client payloads. The boundary protects supported application paths, not arbitrary malicious Python code executing in the trusted process.
@@ -179,27 +195,37 @@ Use deterministic fake STT/LLM/TTS/audio contracts and synthetic PCM. No HTTP/We
 7. Cooperative cancellation before LLM/TTS completion, reset while audio handoff is pending, and stale worker completion produce no playback/history leakage. This does not test a blocked network read or provider-side cancellation.
 8. Audio queue full, malformed/unaligned PCM, buffer cap, and playback underrun discard or fail safely.
 9. TTS or LLM validation failure, empty final transcript, unsafe output, incomplete stream, and invalid finish reason never commit.
-10. Durable budget and transport capability failure tests remain a later adapter/integration gate; this package cannot submit provider requests.
+10. Fake budget tests cover atomic concurrent exhaustion, request/provider binding, one-use claims, explicit rejection of live scope, LLM complete-input/output reservations, TTS characters/UTF-8 bytes, and STT session duration units. Durable SQLite reservation and real transport capability enforcement remain a later adapter/integration gate; this package cannot submit provider requests.
 11. Dashboard tabs, device loss, physical playback/cooldown, and capture controls are not connected or verified by this prototype.
 12. Conversation history includes only the committed final user/assistant turn once; reset clears it and drafts never mutate it.
 13. No transport exists here; destination/redirect/retry controls remain the responsibility of the already-tested production transport boundary.
 
-Benchmark the synthetic path only: wait until the mock response and PCM buffer are ready, inject exact EOT, and measure coordinator validation to fake `AudioTransport.handoff` completion. The latest 200-iteration run on this Windows host measured **p50 0.0129 ms, p95 0.0332 ms, max 0.0390 ms**. All iterations were below 50 ms. This is an in-process ready-buffer handoff benchmark only; it excludes microphone/EOT detection, real provider calls, budget reservation, IPC, playback API/device buffering, and audible onset. It is not conversational latency or a real audio measurement. Draft miss/waste, CPU/RAM at production scale, provider cancellation, and 10+ real turn stability remain unmeasured.
+Benchmark the synthetic path only: wait until the mock response and PCM buffer are ready, inject exact EOT, and measure coordinator validation to fake `AudioTransport.handoff` completion. The latest 200-iteration run on this Windows host measured **p50 0.0163 ms, p95 0.0326 ms, max 0.0917 ms**. All iterations were below 50 ms. This is an in-process ready-buffer handoff benchmark only; it excludes microphone/EOT detection, real provider calls, durable budget reservation, IPC, playback API/device buffering, and audible onset. It is not conversational latency or a real audio measurement. Draft miss/waste, CPU/RAM at production scale, provider cancellation, and 10+ real turn stability remain unmeasured.
 
 ## Proposed Phase 9.7 roadmap
 
-The approved Phase 9.7.0 checkpoint is complete: provider selection and
-offline contract prototyping. Provider network integration and production
-changes remain unapproved.
+The provider-selection assessment and the Phase 9.7.2 offline contract
+checkpoint are complete. Provider network integration and production changes
+remain unapproved.
 
-### 9.7.0 — Provider selection and offline contract prototyping
+### 9.7.0 — Provider selection assessment
 
 **Complete.** The weighted qualitative assessment selects Deepgram Flux as the
 primary future candidate and Azure stable Speech as the alternative. The
-provider-independent contracts and deterministic mock coordinator are
-implemented under `src/santa/speculation/`. Twenty-one new tests pass. A
-200-iteration ready-buffer synthetic benchmark measured p50 0.0129 ms, p95
-0.0332 ms, and max 0.0390 ms. No performance of a real provider, live
+assessment does not establish real-world accuracy or production readiness.
+
+### 9.7.2 — Offline contracts and mock coordinator
+
+**Complete.** Provider-independent contracts and a deterministic mock coordinator are
+implemented under `src/santa/speculation/`. The contract includes explicit
+speech-start, eager-EOT, turn-resumed, segment-final, authoritative-EOT, error
+and closed events; Deepgram's event mapping is documented but not implemented.
+The fake budget contract models separately reserved STT duration, complete LLM
+input/max completion, and validated TTS characters/UTF-8 bytes. The fake
+allowance rejects live scope. Twenty-nine
+focused tests pass. A
+200-iteration ready-buffer synthetic benchmark measured p50 0.0163 ms, p95
+0.0326 ms, and max 0.0917 ms. No performance of a real provider, live
 cancellation, physical device, or production path was measured. The historical
 incident remains a separate prerequisite before live traffic.
 

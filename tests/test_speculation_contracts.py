@@ -10,6 +10,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from santa.speculation import (
+    BudgetExhausted,
+    BudgetProvider,
+    BudgetRequest,
+    BudgetScope,
+    BudgetUnits,
     CancellationToken,
     SpeculationCoordinator,
     TranscriptEvent,
@@ -19,6 +24,7 @@ from santa.speculation import (
 )
 from santa.speculation.fakes import (
     FakeAudioTransport,
+    FakeBudgetAdapter,
     FakeLLMClient,
     FakeSTTStream,
     FakeTTSStream,
@@ -38,12 +44,14 @@ def make(*, response: str = "Ho, that sounds lovely!", frames: tuple[bytes, ...]
          max_buffer: int = 1024, llm: FakeLLMClient | None = None,
          tts: FakeTTSStream | None = None,
          audio: FakeAudioTransport | None = None,
+         budget: FakeBudgetAdapter | None = None,
          validator=lambda text: text.strip() if text.strip() else None):
     llm = llm or FakeLLMClient(response=response)
     tts = tts or FakeTTSStream(frames=frames)
     audio = audio or FakeAudioTransport()
     coordinator = SpeculationCoordinator(
         llm=llm, tts=tts, audio=audio, validate_response=validator,
+        budget=budget or FakeBudgetAdapter(),
         max_buffer_bytes=max_buffer,
     )
     return coordinator, llm, tts, audio
@@ -63,10 +71,128 @@ def test_exact_ready_draft_commits_once_and_enters_history_only_after_handoff():
         await c.handle_event(event(turn, gen, 2, Kind.END_OF_TURN, " hello   Olaf "))
         await c.handle_event(event(turn, gen, 3, Kind.END_OF_TURN, "hello Olaf"))
         assert len(llm.calls) == 1
+        assert [r.provider for r in c._budget.reserved] == [BudgetProvider.LLM, BudgetProvider.TTS]
+        assert len(c._budget.claimed) == 2
         assert len(audio.handoffs) == 1
         assert c.state.status is TurnStatus.COMPLETE
         assert len(c.history) == 1
         assert c.history[0].user_text == " hello   Olaf "
+    run(scenario())
+
+
+def test_explicit_eager_event_starts_one_draft_and_turn_resumed_cancels_it():
+    async def scenario():
+        gate = asyncio.Event()
+        llm = FakeLLMClient(response="synthetic response", gate=gate)
+        c, _, tts, audio = make(llm=llm)
+        turn, gen = await c.begin_turn()
+        await c.handle_event(event(turn, gen, 1, Kind.SPEECH_STARTED))
+        await c.handle_event(event(turn, gen, 2, Kind.EAGER_END_OF_TURN, "Hello Olaf"))
+        await asyncio.sleep(0)
+        await c.handle_event(event(turn, gen, 3, Kind.TURN_RESUMED))
+        gate.set()
+        await asyncio.sleep(0)
+        assert c.state.status is TurnStatus.LISTENING
+        assert c.state.draft_attempted
+        assert not tts.calls and not audio.handoffs
+        await c.handle_event(event(turn, gen, 4, Kind.END_OF_TURN, "Hello Olaf, how are you?"))
+        assert len(llm.calls) == 2  # cancelled draft plus separately reserved fallback
+        assert len(tts.calls) == 1 and len(audio.handoffs) == 1
+    run(scenario())
+
+
+def test_eot_waits_for_matching_inflight_draft_without_duplicate_provider_work():
+    async def scenario():
+        tts = FakeTTSStream(frame_delay=0.02)
+        c, llm, _, audio = make(tts=tts)
+        turn, gen = await c.begin_turn()
+        await c.handle_event(event(turn, gen, 1, Kind.EAGER_END_OF_TURN, "Hello Olaf"))
+        await tts.started.wait()
+        await c.handle_event(event(turn, gen, 2, Kind.END_OF_TURN, "Hello Olaf"))
+        # The authoritative event schedules completion of the existing draft.
+        await asyncio.wait_for(c._turn.eot_task, 0.5)
+        assert len(llm.calls) == 1 and len(tts.calls) == 1
+        assert len(audio.handoffs) == 1 and len(c.history) == 1
+    run(scenario())
+
+
+def test_fake_budget_is_atomic_provider_bound_and_one_use():
+    async def scenario():
+        limit = {BudgetProvider.STT: BudgetUnits(requests=1, audio_ms=15000,
+                                                 estimated_billable_ms=15000)}
+        budget = FakeBudgetAdapter(limits=limit)
+        request = BudgetRequest(BudgetProvider.STT, "turn-1", "stream-1",
+                                BudgetUnits(audio_ms=15000,
+                                            estimated_billable_ms=15000))
+        capability = await budget.reserve(request)
+        assert await budget.claim(capability, request)
+        assert not await budget.claim(capability, request)
+        forged = type(capability)(capability.capability_id)
+        assert not await budget.claim(forged, request)
+        with pytest.raises(BudgetExhausted, match="stt_allowance_exhausted"):
+            await budget.reserve(BudgetRequest(
+                BudgetProvider.STT, "turn-2", "stream-2",
+                BudgetUnits(audio_ms=1, estimated_billable_ms=1),
+            ))
+        # Reservations are spent even if a later caller is cancelled/fails.
+        assert len(budget.reserved) == 1 and len(budget.claimed) == 1
+    run(scenario())
+
+
+def test_concurrent_fake_budget_reservations_cannot_overspend():
+    async def scenario():
+        budget = FakeBudgetAdapter(limits={
+            BudgetProvider.LLM: BudgetUnits(requests=1, input_bytes=100,
+                                           completion_tokens=100),
+        })
+        def request(operation: str) -> BudgetRequest:
+            return BudgetRequest(BudgetProvider.LLM, "turn", operation,
+                                 BudgetUnits(input_bytes=10, completion_tokens=10))
+
+        results = await asyncio.gather(
+            budget.reserve(request("a")), budget.reserve(request("b")),
+            return_exceptions=True,
+        )
+        assert sum(not isinstance(result, Exception) for result in results) == 1
+        assert sum(isinstance(result, BudgetExhausted) for result in results) == 1
+        assert len(budget.reserved) == 1
+    run(scenario())
+
+
+def test_provider_budget_request_must_reserve_at_least_one_request():
+    with pytest.raises(ValueError, match="include request count"):
+        BudgetRequest(BudgetProvider.LLM, "turn", "operation",
+                      BudgetUnits(requests=0, input_bytes=20))
+
+
+def test_mock_budget_adapter_cannot_authorize_live_scope():
+    async def scenario():
+        budget = FakeBudgetAdapter()
+        request = BudgetRequest(
+            BudgetProvider.LLM, "turn", "live-operation",
+            BudgetUnits(input_bytes=10, completion_tokens=10),
+            scope=BudgetScope.LIVE,
+        )
+        with pytest.raises(BudgetExhausted, match="cannot_authorize_live"):
+            await budget.reserve(request)
+        assert not budget.reserved and not budget.claimed
+    run(scenario())
+
+
+def test_budget_exhaustion_fails_closed_before_mock_provider_submission():
+    async def scenario():
+        budget = FakeBudgetAdapter(limits={
+            BudgetProvider.LLM: BudgetUnits(requests=0),
+            BudgetProvider.TTS: BudgetUnits(requests=0),
+        })
+        c, llm, tts, audio = make(budget=budget)
+        turn, gen = await c.begin_turn()
+        await c.handle_event(event(turn, gen, 1, Kind.EAGER_END_OF_TURN, "synthetic"))
+        await asyncio.sleep(0)
+        await c.handle_event(event(turn, gen, 2, Kind.END_OF_TURN, "synthetic"))
+        assert not llm.calls and not tts.calls and not audio.handoffs
+        assert not budget.claimed
+        assert c.state.status is TurnStatus.FAILED
     run(scenario())
 
 
@@ -178,6 +304,25 @@ def test_reset_during_audio_handoff_cancels_without_history_or_leaked_frames():
     run(scenario())
 
 
+def test_reset_waits_for_audio_cleanup_without_holding_coordinator_lock():
+    async def scenario():
+        audio = FakeAudioTransport(stop_gate=asyncio.Event())
+        c, _, _, _ = make(audio=audio)
+        turn, _ = await c.begin_turn()
+        reset_task = asyncio.create_task(c.reset())
+        await asyncio.wait_for(audio.stop_started.wait(), .5)
+        acquired = await asyncio.wait_for(c._lock.acquire(), .1)
+        assert acquired
+        c._lock.release()
+        with pytest.raises(RuntimeError, match="stopped; reset"):
+            await c.begin_turn()
+        audio.stop_gate.set()
+        await asyncio.wait_for(reset_task, .5)
+        assert audio.stopped_turns == [turn]
+        await c.begin_turn()
+    run(scenario())
+
+
 def test_buffer_saturation_and_malformed_pcm_never_reach_audio():
     async def scenario():
         too_big = FakeTTSStream(frames=(b"\0" * 8,))
@@ -216,6 +361,14 @@ def test_stt_fake_is_bounded_and_transmits_only_supplied_synthetic_pcm():
     async def scenario():
         stream = FakeSTTStream("synthetic-turn", 4)
         token = CancellationToken()
+        budget = FakeBudgetAdapter()
+        request = BudgetRequest(
+            BudgetProvider.STT, "synthetic-turn", "synthetic-stream",
+            BudgetUnits(audio_ms=20, estimated_billable_ms=20),
+        )
+        capability = await budget.reserve(request)
+        assert await budget.claim(capability, request)
+        await stream.open(capability, token)
         await stream.send_audio(b"\0\0" * 160, token)
         assert stream.audio_bytes == 320
         expected = event("synthetic-turn", 4, 1, Kind.END_OF_TURN, "synthetic")
@@ -286,6 +439,7 @@ def test_response_text_limit_bounds_untrusted_stream_buffer():
         llm = FakeLLMClient(response="x " * 30)
         c = SpeculationCoordinator(
             llm=llm, tts=FakeTTSStream(), audio=FakeAudioTransport(),
+            budget=FakeBudgetAdapter(),
             validate_response=lambda text: text, max_response_chars=20,
         )
         turn, gen = await c.begin_turn()

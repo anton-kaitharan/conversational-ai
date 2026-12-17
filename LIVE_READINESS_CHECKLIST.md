@@ -129,10 +129,15 @@ arbitrary malicious code executing inside that process.
   adapters, and live ledger do not import or call this package.
 - [x] Offline tests cover exact EOT commitment, transcript/negation divergence,
   prefix and final-segment handling, duplicate/stale events, absent stability
-  metadata, cancellation/reset/stop, buffer limits, response validation,
-  playback/history isolation, and fake provider failures.
+  metadata, explicit Flux eager-EOT/resumed-turn mapping, cancellation/reset/stop,
+  buffer limits, response validation, playback/history isolation, fake provider
+  failures, and atomic one-use mock-scope budget reservations for STT/LLM/TTS
+  units. The fake allowance explicitly rejects live scope.
 - [x] Synthetic ready-buffer handoff benchmark only. It is not conversational
   latency, audible onset, provider performance, or live acceptance.
+- [x] Offline verification: **350 passed, 3 skipped**; **29** focused
+  speculative contract tests; compilation passed. Latest 200-iteration fake
+  handoff benchmark p50 **0.0163 ms**, p95 **0.0326 ms**, max **0.0917 ms**.
 - [ ] Historical Phase 9.6.3.1 turn/STT incident remains unresolved.
 - [ ] No provider adapter, dependency install, provider account authorization,
   allowance creation, or external provider call is authorized.

@@ -10,6 +10,12 @@ from dataclasses import dataclass, field
 
 from .contracts import (
     AudioTransport,
+    BudgetAdapter,
+    BudgetCapability,
+    BudgetExhausted,
+    BudgetProvider,
+    BudgetRequest,
+    BudgetUnits,
     CancellationToken,
     ConversationTurn,
     LLMClient,
@@ -35,6 +41,7 @@ class _Turn:
     status: TurnStatus = TurnStatus.LISTENING
     draft: SpeculativeDraft | None = None
     fallback_task: asyncio.Task[None] | None = field(default=None, repr=False)
+    eot_task: asyncio.Task[None] | None = field(default=None, repr=False)
     draft_attempted: bool = False
     committed: bool = False
     release_started: bool = False
@@ -59,6 +66,7 @@ class SpeculationCoordinator:
         llm: LLMClient,
         tts: TTSStream,
         audio: AudioTransport,
+        budget: BudgetAdapter,
         validate_response: Callable[[str], str | None],
         max_buffer_bytes: int = 512 * 1024,
         max_history_turns: int = 8,
@@ -72,6 +80,7 @@ class SpeculationCoordinator:
         self._llm = llm
         self._tts = tts
         self._audio = audio
+        self._budget = budget
         self._validate_response = validate_response
         self._max_buffer_bytes = max_buffer_bytes
         self._max_history_turns = max_history_turns
@@ -83,6 +92,7 @@ class SpeculationCoordinator:
         self._history: list[ConversationTurn] = []
         self._lock = asyncio.Lock()
         self._stopped = False
+        self._audio_cleanup_pending = 0
 
     @property
     def history(self) -> tuple[ConversationTurn, ...]:
@@ -112,7 +122,7 @@ class SpeculationCoordinator:
 
     async def begin_turn(self) -> tuple[str, int]:
         async with self._lock:
-            if self._stopped:
+            if self._stopped or self._audio_cleanup_pending:
                 raise RuntimeError("coordinator is stopped; reset before starting another turn")
             if self._turn and not self._turn.completed:
                 raise RuntimeError("only one active turn is allowed")
@@ -122,8 +132,7 @@ class SpeculationCoordinator:
 
     async def handle_event(self, event: TranscriptEvent) -> None:
         """Handle one event. EOT is the sole event that can commit audio."""
-        release_payload: tuple[_Turn, str, str, tuple[bytes, ...], str] | None = None
-        fallback_task: asyncio.Task[None] | None = None
+        finalize_now: tuple[_Turn, str] | None = None
         async with self._lock:
             turn = self._turn
             if (turn is None or self._stopped or event.generation != self._generation
@@ -140,6 +149,14 @@ class SpeculationCoordinator:
                 return
             if event.kind is TranscriptEventKind.CLOSED:
                 return
+            if event.kind is TranscriptEventKind.SPEECH_STARTED:
+                return
+            if event.kind is TranscriptEventKind.TURN_RESUMED:
+                await self._cancel_draft(turn, "turn_resumed")
+                if not turn.completed:
+                    turn.status = TurnStatus.LISTENING
+                    turn.reason_code = "turn_resumed"
+                return
             if event.kind in {TranscriptEventKind.INTERIM, TranscriptEventKind.REVISION}:
                 if turn.draft and normalize_transcript(event.text or "").startswith(
                     normalize_transcript(turn.draft.source_transcript)
@@ -154,7 +171,10 @@ class SpeculationCoordinator:
                     self._start_draft(turn, event.text or "")
                 return
             if event.kind is TranscriptEventKind.FINAL_SEGMENT:
-                # Finalized word/segment events do not establish whole-turn EOT.
+                # A finalized word/segment does not establish whole-turn EOT.
+                return
+            if event.kind is TranscriptEventKind.EAGER_END_OF_TURN:
+                self._start_draft(turn, event.text or "")
                 return
             if event.kind is TranscriptEventKind.END_OF_TURN:
                 turn.eot_received = True
@@ -166,32 +186,62 @@ class SpeculationCoordinator:
                     turn.completed = True
                     return
                 draft = turn.draft
-                if (draft and not draft.cancelled and draft.ready and turn.draft_attempted
-                        and normalize_transcript(final_text)
-                        == normalize_transcript(draft.source_transcript)
-                        and draft.generation == self._generation):
-                    turn.committed = True
-                    turn.status = TurnStatus.COMMITTED
-                    release_payload = (
-                        turn, final_text, draft.response_text or "",
-                        tuple(draft.audio_frames), draft.draft_id,
+                draft_matches = bool(
+                    draft and not draft.cancelled and turn.draft_attempted
+                    and normalize_transcript(final_text)
+                    == normalize_transcript(draft.source_transcript)
+                    and draft.generation == self._generation
+                )
+                if draft_matches and draft.task and not draft.task.done():
+                    # Keep the one in-flight draft. EOT waits for its bounded
+                    # private preparation instead of starting duplicate LLM/TTS.
+                    turn.eot_task = asyncio.create_task(
+                        self._finish_after_draft(turn, final_text, draft.task)
                     )
-                else:
-                    await self._cancel_draft(turn, "draft_miss")
-                    turn.status = TurnStatus.FALLBACK
-                    # Drop lock while sequential providers run so reset/stop can cancel.
-                    fallback_task = asyncio.create_task(
-                        self._sequential_fallback(turn, final_text)
-                    )
-                    turn.fallback_task = fallback_task
+                    return
+                finalize_now = (turn, final_text)
+        if finalize_now is not None:
+            await self._finalize_eot(*finalize_now)
+
+    async def _finish_after_draft(self, turn: _Turn, final_text: str,
+                                  draft_task: asyncio.Task[None]) -> None:
+        try:
+            await asyncio.shield(draft_task)
+        except asyncio.CancelledError:
+            return
+        await self._finalize_eot(turn, final_text)
+
+    async def _finalize_eot(self, turn: _Turn, final_text: str) -> None:
+        release_payload: tuple[_Turn, str, str, tuple[bytes, ...], str] | None = None
+        fallback_task: asyncio.Task[None] | None = None
+        async with self._lock:
+            if (not self._is_current(turn) or self._stopped or turn.completed
+                    or not turn.eot_received or turn.generation != self._generation):
+                return
+            draft = turn.draft
+            if (draft and not draft.cancelled and draft.ready and turn.draft_attempted
+                    and normalize_transcript(final_text)
+                    == normalize_transcript(draft.source_transcript)
+                    and draft.generation == self._generation):
+                turn.committed = True
+                turn.status = TurnStatus.COMMITTED
+                release_payload = (
+                    turn, final_text, draft.response_text or "",
+                    tuple(draft.audio_frames), draft.draft_id,
+                )
+            else:
+                await self._cancel_draft(turn, "draft_miss")
+                turn.status = TurnStatus.FALLBACK
+                fallback_task = asyncio.create_task(
+                    self._sequential_fallback(turn, final_text)
+                )
+                turn.fallback_task = fallback_task
         if release_payload is not None:
             await self._release(*release_payload)
         if fallback_task is not None:
             try:
                 await asyncio.shield(fallback_task)
             except asyncio.CancelledError:
-                # A reset cancels the child provider task. Do not turn that
-                # expected child cancellation into cancellation of the caller.
                 if not fallback_task.done():
                     raise
 
@@ -212,14 +262,16 @@ class SpeculationCoordinator:
         try:
             draft.token.raise_if_cancelled()
             response = await self._collect_llm(draft.source_transcript, history,
-                                               draft.token, draft.draft_id)
+                                               draft.token, turn.turn_id, draft.draft_id)
             draft.token.raise_if_cancelled()
             safe_response = self._validate_response(response)
             if (not safe_response or not safe_response.strip()
                     or len(safe_response) > self._max_response_chars):
                 draft.error_code = "response_rejected"
                 return
-            frames, size = await self._collect_tts(safe_response, draft.token, draft.draft_id)
+            frames, size = await self._collect_tts(
+                safe_response, draft.token, turn.turn_id, draft.draft_id
+            )
             draft.token.raise_if_cancelled()
             if self._is_current(turn) and not turn.completed and not draft.cancelled:
                 draft.response_text = safe_response
@@ -238,7 +290,7 @@ class SpeculationCoordinator:
             turn.token.raise_if_cancelled()
             history = tuple(self._history)
             response = await self._collect_llm(transcript, history, turn.token,
-                                               f"fallback-{turn.turn_id}")
+                                               turn.turn_id, f"fallback-{turn.turn_id}")
             turn.token.raise_if_cancelled()
             safe_response = self._validate_response(response)
             if (not safe_response or not safe_response.strip()
@@ -247,8 +299,9 @@ class SpeculationCoordinator:
                 turn.reason_code = "response_rejected"
                 turn.completed = True
                 return
-            frames, _ = await self._collect_tts(safe_response, turn.token,
-                                                f"fallback-{turn.turn_id}")
+            frames, _ = await self._collect_tts(
+                safe_response, turn.token, turn.turn_id, f"fallback-{turn.turn_id}"
+            )
             turn.token.raise_if_cancelled()
             if not frames:
                 turn.status = TurnStatus.FAILED
@@ -272,7 +325,12 @@ class SpeculationCoordinator:
             turn.completed = True
 
     async def _collect_llm(self, transcript: str, history: Sequence[ConversationTurn],
-                           token: CancellationToken, draft_id: str) -> str:
+                           token: CancellationToken, turn_id: str,
+                           draft_id: str) -> str:
+        usage = self._llm.estimate_usage(transcript, history)
+        request = BudgetRequest(BudgetProvider.LLM, turn_id,
+                                f"{draft_id}:llm", usage)
+        await self._reserve_and_claim(request, token)
         chunks: list[str] = []
         total_chars = 0
         async for chunk in self._llm.stream_response(transcript, history, token, draft_id):
@@ -285,7 +343,12 @@ class SpeculationCoordinator:
         return "".join(chunks)
 
     async def _collect_tts(self, text: str, token: CancellationToken,
-                           draft_id: str) -> tuple[list[bytes], int]:
+                           turn_id: str, draft_id: str) -> tuple[list[bytes], int]:
+        request = BudgetRequest(
+            BudgetProvider.TTS, turn_id, f"{draft_id}:tts",
+            BudgetUnits(characters=len(text), utf8_bytes=len(text.encode("utf-8"))),
+        )
+        await self._reserve_and_claim(request, token)
         frames: list[bytes] = []
         total = 0
         async for frame in self._tts.stream_pcm(text, token, draft_id):
@@ -297,6 +360,19 @@ class SpeculationCoordinator:
                 raise BufferError("audio_buffer_limit")
             frames.append(bytes(frame))
         return frames, total
+
+    async def _reserve_and_claim(self, request: BudgetRequest,
+                                 token: CancellationToken) -> BudgetCapability:
+        token.raise_if_cancelled()
+        capability = await self._budget.reserve(request)
+        # Reservation is conservatively consumed even if cancellation arrives
+        # before submission. The capability is claimed once immediately before
+        # invoking the fake provider boundary.
+        token.raise_if_cancelled()
+        if not await self._budget.claim(capability, request):
+            raise BudgetExhausted("budget_capability_invalid_or_reused")
+        token.raise_if_cancelled()
+        return capability
 
     async def _release(self, turn: _Turn, transcript: str, response: str,
                        frames: Sequence[bytes], draft_id: str) -> None:
@@ -352,6 +428,7 @@ class SpeculationCoordinator:
         return turn.draft.ready
 
     async def reset(self) -> None:
+        turn_to_stop: _Turn | None = None
         async with self._lock:
             turn = self._turn
             self._generation += 1
@@ -363,9 +440,19 @@ class SpeculationCoordinator:
                 await self._cancel_draft(turn, "reset")
                 if turn.fallback_task and not turn.fallback_task.done():
                     turn.fallback_task.cancel()
-                await self._audio.stop(turn.turn_id)
+                if turn.eot_task and not turn.eot_task.done():
+                    turn.eot_task.cancel()
+                turn_to_stop = turn
+                self._audio_cleanup_pending += 1
+        if turn_to_stop is not None:
+            try:
+                await self._audio.stop(turn_to_stop.turn_id)
+            finally:
+                async with self._lock:
+                    self._audio_cleanup_pending -= 1
 
     async def stop(self) -> None:
+        turn_to_stop: _Turn | None = None
         async with self._lock:
             self._stopped = True
             turn = self._turn
@@ -375,8 +462,17 @@ class SpeculationCoordinator:
                 await self._cancel_draft(turn, "stop")
                 if turn.fallback_task and not turn.fallback_task.done():
                     turn.fallback_task.cancel()
+                if turn.eot_task and not turn.eot_task.done():
+                    turn.eot_task.cancel()
                 turn.status = TurnStatus.CANCELLED
                 turn.reason_code = "stop"
                 turn.completed = True
-                await self._audio.stop(turn.turn_id)
+                turn_to_stop = turn
+                self._audio_cleanup_pending += 1
+        if turn_to_stop is not None:
+            try:
+                await self._audio.stop(turn_to_stop.turn_id)
+            finally:
+                async with self._lock:
+                    self._audio_cleanup_pending -= 1
 

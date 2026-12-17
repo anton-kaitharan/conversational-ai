@@ -12,9 +12,12 @@ from typing import AsyncIterator, Protocol, Sequence
 
 
 class TranscriptEventKind(str, Enum):
+    SPEECH_STARTED = "speech_started"
     INTERIM = "interim"
     FINAL_SEGMENT = "final_segment"
     REVISION = "revision"
+    EAGER_END_OF_TURN = "eager_end_of_turn"
+    TURN_RESUMED = "turn_resumed"
     END_OF_TURN = "end_of_turn"
     ERROR = "error"
     CLOSED = "closed"
@@ -47,11 +50,15 @@ class TranscriptEvent:
             if value is not None and (not math.isfinite(value) or not 0.0 <= value <= 1.0):
                 raise ValueError(f"{name} must be absent or in [0, 1]")
         if self.kind in {TranscriptEventKind.INTERIM, TranscriptEventKind.REVISION,
-                         TranscriptEventKind.FINAL_SEGMENT, TranscriptEventKind.END_OF_TURN}:
+                         TranscriptEventKind.FINAL_SEGMENT,
+                         TranscriptEventKind.EAGER_END_OF_TURN,
+                         TranscriptEventKind.END_OF_TURN}:
             if self.text is None:
                 raise ValueError(f"{self.kind.value} event requires text")
         if self.kind is TranscriptEventKind.END_OF_TURN and not self.text.strip():
             raise ValueError("end-of-turn transcript cannot be empty")
+        if self.kind is TranscriptEventKind.EAGER_END_OF_TURN and not self.text.strip():
+            raise ValueError("eager end-of-turn transcript cannot be empty")
         if self.error_code is not None and not re.fullmatch(r"[a-z0-9_]{1,64}", self.error_code):
             raise ValueError("error_code must be a sanitized lowercase code")
         if self.draft_eligible and self.kind not in {
@@ -97,6 +104,10 @@ class ConversationTurn:
 
 
 class STTStream(Protocol):
+    async def open(self, capability: "BudgetCapability",
+                   token: CancellationToken) -> None:
+        """Claim a pre-reserved STT session capability before connecting."""
+
     async def send_audio(self, pcm_frame: bytes, token: CancellationToken) -> None: ...
 
     def events(self) -> AsyncIterator[TranscriptEvent]: ...
@@ -105,6 +116,10 @@ class STTStream(Protocol):
 
 
 class LLMClient(Protocol):
+    def estimate_usage(self, transcript: str,
+                       history: Sequence[ConversationTurn]) -> "BudgetUnits":
+        """Include full prompt/history and maximum completion reservation."""
+
     def stream_response(
         self,
         transcript: str,
@@ -130,6 +145,92 @@ class AudioTransport(Protocol):
     ) -> None: ...
 
     async def stop(self, turn_id: str) -> None: ...
+
+
+class BudgetProvider(str, Enum):
+    """Provider categories are separate so speculative waste is measurable."""
+
+    STT = "stt"
+    LLM = "llm"
+    TTS = "tts"
+
+
+class BudgetScope(str, Enum):
+    MOCK = "mock"
+    LIVE = "live"
+
+
+@dataclass(frozen=True, slots=True)
+class BudgetUnits:
+    """Conservative units reserved before one provider submission.
+
+    Streaming STT reserves request count and estimated session/audio duration;
+    LLM reserves complete serialized input bytes and maximum output tokens;
+    TTS reserves validated characters and UTF-8 bytes. These application caps
+    do not guarantee provider billing ceilings.
+    """
+
+    requests: int = 1
+    audio_ms: int = 0
+    estimated_billable_ms: int = 0
+    input_bytes: int = 0
+    completion_tokens: int = 0
+    characters: int = 0
+    utf8_bytes: int = 0
+
+    def __post_init__(self) -> None:
+        values = (self.requests, self.audio_ms, self.estimated_billable_ms,
+                  self.input_bytes, self.completion_tokens, self.characters,
+                  self.utf8_bytes)
+        if any(value < 0 for value in values):
+            raise ValueError("budget units must be non-negative")
+
+
+@dataclass(frozen=True, slots=True)
+class BudgetRequest:
+    """Metadata-only request; it never holds transcript/audio/prompt content."""
+
+    provider: BudgetProvider
+    turn_id: str
+    operation_id: str
+    units: BudgetUnits
+    scope: BudgetScope = BudgetScope.MOCK
+
+    def __post_init__(self) -> None:
+        if not self.turn_id or not self.operation_id:
+            raise ValueError("budget request requires turn and operation identifiers")
+        if self.units.requests < 1:
+            raise ValueError("provider submission reservation must include request count")
+        if not any((self.units.requests, self.units.audio_ms,
+                    self.units.estimated_billable_ms, self.units.input_bytes,
+                    self.units.completion_tokens, self.units.characters,
+                    self.units.utf8_bytes)):
+            raise ValueError("budget request must reserve at least one unit")
+
+
+@dataclass(frozen=True, slots=True)
+class BudgetCapability:
+    """Opaque one-use capability, analogous to production transport grants."""
+
+    capability_id: str
+
+
+class BudgetAdapter(Protocol):
+    """Reserve and claim a provider-bound one-use request capability.
+
+    A production adapter must atomically persist reservations in the existing
+    SQLite ledger, bind them to provider/request metadata, and claim at the
+    transport boundary. This checkpoint injects only a deterministic fake.
+    """
+
+    async def reserve(self, request: BudgetRequest) -> BudgetCapability: ...
+
+    async def claim(self, capability: BudgetCapability,
+                    request: BudgetRequest) -> bool: ...
+
+
+class BudgetExhausted(RuntimeError):
+    """Fail-closed denial when the offline test allowance is exhausted."""
 
 
 class TurnStatus(str, Enum):

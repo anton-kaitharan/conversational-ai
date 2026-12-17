@@ -17,7 +17,9 @@ from santa.speculation import (  # noqa: E402
     TranscriptEvent,
     TranscriptEventKind,
 )
-from santa.speculation.fakes import FakeAudioTransport, FakeLLMClient, FakeTTSStream  # noqa: E402
+from santa.speculation.fakes import (  # noqa: E402
+    FakeAudioTransport, FakeBudgetAdapter, FakeLLMClient, FakeTTSStream,
+)
 
 
 async def run(iterations: int = 200) -> dict[str, float | int | str]:
@@ -29,6 +31,7 @@ async def run(iterations: int = 200) -> dict[str, float | int | str]:
             llm=llm,
             tts=FakeTTSStream(frames=(b"\0\0" * 160,)),
             audio=audio,
+            budget=FakeBudgetAdapter(),
             validate_response=lambda text: text.strip() or None,
         )
         turn_id, generation = await coordinator.begin_turn()
