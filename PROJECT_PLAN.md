@@ -1,5 +1,18 @@
 # Project plan
 
+## Phase 9.7.4.1 — final-response capacity
+
+The SQLite ledger can atomically hold one LLM and one TTS allowance for a
+generation and turn. Ordinary reservations subtract held capacity before
+checking limits. Each final provider hold can be converted once into a durable
+reservation; live conversion creates the existing payload-bound capability
+in the same transaction. Releasing a hold never refunds converted reservations.
+Holds survive restart and require an explicit release after cancellation or
+successful speculative commitment. The ledger API is not wired into the
+experimental coordinator or production dashboard; callers must manage the
+generation/turn lifecycle and release holds on stop/reset. No live ledger was
+modified. Deepgram streaming accounting remains future work.
+
 ## Phase 9.7 — Speculative voice execution (offline checkpoints)
 
 **Phases 9.7.0, 9.7.2, and 9.7.3 offline checkpoints complete.**

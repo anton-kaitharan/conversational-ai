@@ -219,6 +219,18 @@ Benchmark the synthetic path only: wait until the mock response and PCM buffer a
 
 ## Budget design for a future streaming adapter
 
+Final-response capacity is implemented in the existing `BudgetLedger` via
+`protect_final`, `convert_final`, and `release_final`. A `BEGIN IMMEDIATE`
+transaction protects one LLM and one TTS request together. Every ordinary
+reservation includes active holds in its limit check. Conversion consumes one
+held provider slot and, in live scope, creates the existing one-use
+payload-bound capability in the same transaction. Release affects held slots
+only; converted requests are never refunded. Holds persist across process
+restart and need explicit lifecycle cleanup after stop/reset or draft commit.
+The coordinator is not wired to this API yet; callers must enforce session
+generation and turn ownership, decide when to release, and avoid treating a
+hold as a provider request. No historical ledger was changed.
+
 The existing durable SQLite allowance ledger is unchanged. A Flux stream must
 reserve one live STT request and the maximum authorized connection/audio
 duration **before** opening the WSS connection, because streamed duration is

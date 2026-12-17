@@ -113,10 +113,16 @@ class BudgetLedger:
             con = self._open()
             try:
                 con.execute('BEGIN IMMEDIATE')
+                protected = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='final_capacity'").fetchone()
+                if protected:
+                    totals = con.execute('SELECT COALESCE(SUM(input_units),0),COALESCE(SUM(output_units),0),COUNT(*) '
+                        'FROM final_capacity WHERE allowance_id=? AND state=?', (ident, 'held')).fetchone()
+                else:
+                    totals = (0, 0, 0)
                 result = con.execute('UPDATE allowances SET used_requests=used_requests+1, '
                     'used_input=used_input+?, used_output=used_output+? WHERE id=? AND scope=? AND provider=? '
-                    'AND used_requests+1<=max_requests AND used_input+?<=max_input AND used_output+?<=max_output',
-                    (input_units, output_units, ident, scope, provider, input_units, output_units))
+                    'AND used_requests+1+?<=max_requests AND used_input+?+?<=max_input AND used_output+?+?<=max_output',
+                    (input_units, output_units, ident, scope, provider, totals[2], input_units, totals[0], output_units, totals[1]))
                 if result.rowcount != 1:
                     raise BudgetError('Allowance missing, mismatched or exhausted')
                 reservation = uuid.uuid4().hex
@@ -130,6 +136,107 @@ class BudgetLedger:
                 con.close()
         except sqlite3.Error:
             raise BudgetError('Could not reserve allowance') from None
+
+    def protect_final(self, *, scope: str, generation: int, turn_id: str,
+                      llm: tuple[str, int, int], tts: tuple[str, int, int]) -> str:
+        """Atomically hold one LLM and one TTS request without consuming them."""
+        if scope not in ('mock', 'live') or type(generation) is not int or generation < 0:
+            raise BudgetError('Invalid protection identity')
+        if not isinstance(turn_id, str) or not turn_id or len(turn_id) > 128:
+            raise BudgetError('Invalid protection identity')
+        if any(not isinstance(item, tuple) or len(item) != 3 for item in (llm, tts)):
+            raise BudgetError('Invalid protection amounts')
+        if any(not isinstance(item[0], str) or len(item[0]) != 32 or
+               any(type(v) is not int or v < 0 or v > 10**12 for v in item[1:])
+               for item in (llm, tts)):
+            raise BudgetError('Invalid protection amounts')
+        protection = uuid.uuid4().hex
+        try:
+            con = self._open()
+            try:
+                con.execute('BEGIN IMMEDIATE')
+                con.execute('CREATE TABLE IF NOT EXISTS final_capacity ('
+                    'protection_id TEXT NOT NULL, generation INTEGER NOT NULL, turn_id TEXT NOT NULL, '
+                    'allowance_id TEXT NOT NULL REFERENCES allowances(id), provider TEXT NOT NULL, '
+                    'input_units INTEGER NOT NULL, output_units INTEGER NOT NULL, state TEXT NOT NULL, '
+                    'PRIMARY KEY(protection_id,provider), UNIQUE(generation,turn_id,provider))')
+                for provider, (ident, inputs, outputs) in (('llm', llm), ('tts', tts)):
+                    row = con.execute('SELECT max_requests-used_requests,max_input-used_input,max_output-used_output '
+                        'FROM allowances WHERE id=? AND scope=? AND provider=?', (ident, scope, provider)).fetchone()
+                    held = con.execute('SELECT COUNT(*),COALESCE(SUM(input_units),0),COALESCE(SUM(output_units),0) '
+                        'FROM final_capacity WHERE allowance_id=? AND state=?', (ident, 'held')).fetchone()
+                    if row is None or any(need > available for need, available in zip(
+                            (1 + held[0], inputs + held[1], outputs + held[2]), row)):
+                        raise BudgetError('Final capacity unavailable')
+                    con.execute('INSERT INTO final_capacity VALUES (?,?,?,?,?,?,?,?)',
+                        (protection, generation, turn_id, ident, provider, inputs, outputs, 'held'))
+                con.commit()
+                return protection
+            except Exception:
+                con.rollback(); raise
+            finally: con.close()
+        except sqlite3.Error:
+            raise BudgetError('Could not protect final capacity') from None
+
+    def convert_final(self, protection: str, *, generation: int, turn_id: str,
+                      provider: str, input_units: int, output_units: int,
+                      payload: bytes) -> RequestCapability | str:
+        """Consume one held provider slot, atomically binding live payloads."""
+        if provider not in ('llm', 'tts') or type(generation) is not int or generation < 0:
+            raise BudgetError('Invalid final conversion')
+        if any(type(v) is not int or v < 0 or v > 10**12 for v in (input_units, output_units)):
+            raise BudgetError('Invalid final conversion')
+        if not isinstance(payload, bytes) or not payload or len(payload) > 20 * 1024 * 1024:
+            raise BudgetError('Invalid request payload')
+        secret = secrets.token_bytes(32)
+        digest = hmac.new(secret, provider.encode('ascii') + b'\0' + payload, hashlib.sha256).digest()
+        try:
+            con = self._open()
+            try:
+                con.execute('BEGIN IMMEDIATE')
+                row = con.execute('SELECT f.allowance_id,f.input_units,f.output_units,a.scope '
+                    'FROM final_capacity f JOIN allowances a ON a.id=f.allowance_id '
+                    'WHERE f.protection_id=? AND f.generation=? AND f.turn_id=? AND f.provider=? AND f.state=?',
+                    (protection, generation, turn_id, provider, 'held')).fetchone()
+                if row is None or input_units > row[1] or output_units > row[2]:
+                    raise BudgetError('Final protection missing, mismatched or insufficient')
+                con.execute('UPDATE allowances SET used_requests=used_requests+1,used_input=used_input+?,'
+                            'used_output=used_output+? WHERE id=?', (input_units, output_units, row[0]))
+                reservation = uuid.uuid4().hex
+                con.execute('INSERT INTO reservations VALUES (?,?,?,?,?)',
+                            (reservation, row[0], input_units, output_units, int(time.time())))
+                if row[3] == 'live':
+                    con.execute('CREATE TABLE IF NOT EXISTS request_bindings (reservation_id TEXT PRIMARY KEY '
+                                'REFERENCES reservations(id), digest BLOB NOT NULL, claimed INTEGER NOT NULL DEFAULT 0)')
+                    con.execute('INSERT INTO request_bindings (reservation_id,digest) VALUES (?,?)', (reservation, digest))
+                con.execute('UPDATE final_capacity SET state=? WHERE protection_id=? AND provider=?',
+                            ('converted', protection, provider))
+                con.commit()
+                return RequestCapability(reservation, secret) if row[3] == 'live' else reservation
+            except Exception:
+                con.rollback(); raise
+            finally: con.close()
+        except sqlite3.Error:
+            raise BudgetError('Could not convert final capacity') from None
+
+    def release_final(self, protection: str, *, generation: int, turn_id: str) -> int:
+        """Release only unused holds; converted reservations remain consumed."""
+        try:
+            con = self._open()
+            try:
+                con.execute('BEGIN IMMEDIATE')
+                exists = con.execute('SELECT 1 FROM final_capacity WHERE protection_id=? AND generation=? AND turn_id=?',
+                                     (protection, generation, turn_id)).fetchone()
+                if not exists: raise BudgetError('Final protection not found')
+                result = con.execute('UPDATE final_capacity SET state=? WHERE protection_id=? AND generation=? '
+                                     'AND turn_id=? AND state=?', ('released', protection, generation, turn_id, 'held'))
+                con.commit()
+                return result.rowcount
+            except Exception:
+                con.rollback(); raise
+            finally: con.close()
+        except sqlite3.Error:
+            raise BudgetError('Could not release final capacity') from None
 
     def reserve_bound(self, ident: str, *, provider: str, input_units: int,
                       output_units: int, payload: bytes) -> RequestCapability:
