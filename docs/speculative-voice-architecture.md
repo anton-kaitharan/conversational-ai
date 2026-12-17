@@ -219,6 +219,28 @@ Benchmark the synthetic path only: wait until the mock response and PCM buffer a
 
 ## Budget design for a future streaming adapter
 
+The offline `StreamBudget` and `make_accounted_flux` wrapper now use the
+existing ledger with **mock scope only**. `reserve` atomically charges one
+connection plus maximum audio milliseconds and maximum lifetime milliseconds;
+the record also has a byte cap, session/generation, fixed endpoint and model.
+An HMAC capability is claimed once immediately before the fake handshake.
+The accounted transport records accepted PCM16 bytes before each write and
+successful handed bytes after the write. `accepted_bytes * 1000 <=
+max_audio_ms * 32000` and the separate byte limit are integer checks. Failed or
+cancelled writes are conservatively accepted; no bytes are stored. A local
+monotonic deadline bounds the fake connection and a watchdog closes it.
+
+The whole reserved allowance remains spent after close, cancellation, failure
+or process interruption, including unused capacity. A process interruption can
+leave an open status; it cannot be replayed because the capability has been
+claimed. No inferred refund or provider-side cancellation is claimed. Estimated
+audio duration is accepted bytes / 32,000 seconds; local connection lifetime
+is separate, and future provider billing must use its own reported usage and
+current price. The unwrapped Flux fixture adapter remains unaccounted and must
+not be used as an authorized production transport. The wrapper does not
+establish a real WebSocket, and future live authorization needs a separately
+reviewed transport-bound capability and live-scope policy.
+
 Final-response capacity is implemented in the existing `BudgetLedger` via
 `protect_final`, `convert_final`, and `release_final`. A `BEGIN IMMEDIATE`
 transaction protects one LLM and one TTS request together. Every ordinary

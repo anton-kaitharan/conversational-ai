@@ -1,5 +1,27 @@
 # Project plan
 
+## Phase 9.7.4.2 — mock streaming accounting
+
+`StreamBudget` reserves one mock STT connection and the maximum audio and
+connection durations atomically in the existing SQLite ledger. A one-use
+capability binds the reservation to the session, generation, Flux destination
+and model. The offline wrapper checks raw PCM16 bytes before fake transport
+writes, records accepted bytes before the write and handed bytes after it,
+and rejects excess audio, stale generations and expired connections. At
+16 kHz mono PCM16, audio milliseconds are derived by integer comparison at
+32,000 bytes/second. No visitor content or credentials are stored.
+
+The complete reservation remains consumed even when less audio is sent or a
+connection fails. Accepted bytes include writes whose result is uncertain;
+handed bytes count only successful local fake writes. Connection lifetime is
+monotonic local elapsed time. Neither is provider-reported billing; estimates
+must use the current provider billing rules and account price. A process crash
+can leave status `connecting` or `open`; the reserved maximum remains consumed
+and no automatic refund or automatic reconnection occurs. The plain experimental
+Flux adapter remains available for protocol fixtures; only the explicitly
+accounted wrapper enforces these mock limits. A real transport must be separately
+designed, authorized and reviewed. No historical ledger or provider was touched.
+
 ## Phase 9.7.4.1 — final-response capacity
 
 **9.7.4.1B offline integration:** the isolated coordinator can use

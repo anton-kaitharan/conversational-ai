@@ -1,5 +1,15 @@
 # Cloud dashboard live-readiness checklist
 
+## Phase 9.7.4.2 — mock streaming accounting
+
+- [x] Disposable mock STT allowances reserve bounded audio and connection
+  duration before a one-use session-bound fake connection claim.
+- [x] Accounted fake transport checks PCM bytes, generation and monotonic
+  deadline and retains conservative accepted/handed metadata.
+- [ ] The unwrapped fixture adapter is not a production security boundary.
+  Real network transport, live scope, provider billing and crash recovery are
+  not enabled or verified. The historical live incident remains unresolved.
+
 ## Phase 9.7.4.1B — offline capacity integration
 
 - [x] Isolated coordinator uses disposable mock-scope durable holds; it does
