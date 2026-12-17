@@ -519,3 +519,39 @@ the production sequential pipeline and dashboard live-disabled. The Phase
 9.6.3.1 incident remains unresolved. Any production wiring or live Deepgram
 request requires a separate implementation/release decision and explicit
 bounded operator authorization.
+
+### Phase 9.7.6A.1 — Standalone runner lifecycle acceptance
+
+`StreamingSessionRunner` is an offline standalone owner around the existing
+accounted Flux stream and coordinator. It bounds PCM to a frame-count queue and
+owns the reader, writer, speculative draft, and terminal EOT/fallback tasks.
+Shutdown invalidates the turn through `AccountedSpeculationSession.stop()`,
+cancels local tasks, closes the transport, joins owned asyncio tasks with a
+bounded wait, and clears queued PCM. It does not claim that cancellation
+retracts a provider request already claimed/submitted on a worker thread; those
+reservations remain consumed, and late output cannot pass the invalidated
+generation/token checks.
+
+The runner reports success only after an authoritative EOT path reaches
+`complete`. A socket close before EOT remains a failed turn; cleanup does not
+overwrite that failure with a cancellation status. Pending EOT/fallback task
+exceptions are awaited and propagate to the caller. EOT commitment and stop
+are ordered by the existing coordinator/session lifecycle; duplicate EOT is
+covered by the coordinator's one-use release gate and integrated offline
+regression.
+
+**Verified offline:** 7 runner tests and 85 focused runner/Flux/budget/adapter/
+coordinator tests passed under the loopback-only test network guard. The runner
+tests use disposable SQLite ledgers, synthetic PCM, local WebSocket fixtures,
+and injected fake Groq/Fish transports. They verify cancellation during active
+Groq and Fish calls, cancellation while waiting for EOT commitment, late-result
+discard, consumed reservations, protected-hold release, disconnect before EOT,
+commit-task exception propagation, one matching-EOT playback/history commit,
+and cleanup of runner/coordinator tasks and socket. The test guard is not an OS
+firewall and cannot constrain arbitrary native code or malicious code in the
+trusted Python process.
+
+This checkpoint does not wire the runner into FastAPI or Next.js. Controller
+ownership, engine selection while stopped, REST/WebSocket state publication,
+and frontend acceptance remain required before any dashboard exposure.
+Production remains sequential, live-disabled, and unchanged.

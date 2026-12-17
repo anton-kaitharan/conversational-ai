@@ -779,9 +779,12 @@ class SpeculationCoordinator:
                     turn.fallback_task.cancel()
                 if turn.eot_task and not turn.eot_task.done():
                     turn.eot_task.cancel()
-                turn.status = TurnStatus.CANCELLED
-                turn.reason_code = "stop"
-                turn.completed = True
+                # Cleanup must not erase an already-recorded terminal result
+                # (notably a pre-EOT stream failure) as operator cancellation.
+                if not turn.completed:
+                    turn.status = TurnStatus.CANCELLED
+                    turn.reason_code = "stop"
+                    turn.completed = True
                 turn_to_stop = turn
                 self._audio_cleanup_pending += 1
         if turn_to_stop is not None:

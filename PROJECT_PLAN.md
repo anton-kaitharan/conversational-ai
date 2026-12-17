@@ -237,6 +237,34 @@ allowance creation and live provider requests are not authorized by the offline
 prototype. The historical incident remains unresolved; live execution stays
 disabled and Groq sequential STT remains unchanged.
 
+### Phase 9.7.6A.1 — Standalone asynchronous runner acceptance
+
+**Offline runner acceptance complete; dashboard/controller integration remains
+pending.** `StreamingSessionRunner` owns one bounded PCM queue, Flux reader and
+writer tasks, and the coordinator's draft/EOT/fallback tasks. Stop invalidates
+the generation, cancels local tasks, closes the accounted loopback transport,
+joins owned asyncio tasks within a bounded cleanup window, and drains pending
+PCM. A submitted fake provider operation cannot be retracted; its durable
+reservation remains consumed and late output is discarded after cancellation.
+A stream ending before authoritative EOT fails the turn without fallback
+playback or conversation-history updates. Cleanup preserves the terminal
+failure state.
+
+Offline verification: **7 runner tests passed**; **85 focused runner, Flux,
+budget, adapter, and coordinator tests passed** under the loopback-only network
+guard. Coverage includes the matching EOT race, cancellation during Groq and
+Fish, stop while awaiting the pending EOT commitment, pre-EOT disconnect,
+pending commit error propagation, stale generation and overflow. Existing
+integrated duplicate-EOT coverage asserts a single playback/history update.
+No live provider, physical audio, or dashboard controller was used. The full
+offline suite passed **497 tests, 3 skipped**; `compileall`, `uv lock --check`,
+and `git diff --check` passed. The only pytest warning is the existing
+assert-rewrite warning from explicitly loading the offline guard plugin.
+
+Remaining: wire the runner into the existing controller, add engine-switch and
+REST/WebSocket state mapping, and perform separate frontend acceptance. The
+sequential production pipeline is unchanged; live execution remains disabled.
+
 **Phase 9.7.3 safety state (2026-12-17):** the prior dashboard process was
 stopped through its original terminal session and restarted without live
 enablement arguments. The restarted server reports STOPPED, mock mode,

@@ -169,6 +169,35 @@ frames, or underruns. Operator confirmed audible/appropriate reply. STT proper
 name mismatch means strict transcription acceptance failed. Handoff is not
 audible onset.
 
+## Phase 9.7.6A.1 — standalone speculative runner: offline acceptance
+
+- [x] Matching authoritative EOT awaited the coordinator's pending commit
+  task; exactly one authorized Groq attempt, one Fish attempt, one playback,
+  and one history update were observed.
+- [x] Cancellation during active Groq and active Fish work completed locally
+  within the one-second test deadline. No uncommitted audio/history escaped;
+  submitted reservations stayed consumed, unused final holds were released,
+  and late fake-provider results were discarded.
+- [x] Stop while the runner awaited authoritative EOT commitment was bounded;
+  pending coordinator tasks and runner reader/writer tasks terminated and the
+  accounted loopback socket and queued PCM were cleaned up.
+- [x] A disconnect after eager EOT and before authoritative EOT failed the
+  turn, invalidated speculative work, performed no fallback, and produced no
+  playback/history update. No CloseStream was required after disconnect.
+- [x] Pending commit failure propagates through `wait_complete`; the runner
+  cleans resources and releases unused holds. Existing duplicate-EOT
+  integration coverage prevents duplicate playback/history.
+- [x] **85 focused** runner/Flux/budget/adapter/coordinator tests passed under
+  the offline loopback network guard; full offline suite: **497 passed, 3
+  skipped**. `uv lock --check`, Python compileall and `git diff --check` passed.
+- [ ] FastAPI controller and Next.js engine integration remain pending.
+- [ ] No live or physical speculative acceptance is claimed; the historical
+  Phase 9.6.3.1 incident remains unresolved and live execution stays disabled.
+
+Already-submitted provider operations are not remotely cancelled or unbilled
+by local stop. Their committed reservations remain consumed. The offline
+network guard covers Python socket APIs and is not an OS-level sandbox.
+
 ## Offline preparation: PASS
 
 - [x] Mock-only server is the default; live mode requires `--enable-live`, a
