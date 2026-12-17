@@ -1,5 +1,16 @@
 # Cloud dashboard live-readiness checklist
 
+## Phase 9.7.4.3A — durable mock authorization
+
+- [x] Disposable mock reservations can be bound to exact request bytes and
+  session/draft/provider metadata with a durable one-use HMAC capability.
+- [x] Atomic invalidation competes with claim; failed fake submissions remain
+  consumed. Live claim and mock claim retain distinct scope checks.
+- [ ] This isolated boundary is not integrated with speculative Groq/Fish
+  providers. Session owners must synchronize cancellation and invalidation.
+- [ ] The historical live-turn incident is unresolved; live execution remains
+  disabled. Trusted Python code is not sandboxed by this boundary.
+
 ## Phase 9.7.4.2B — offline accounted session
 
 - [x] Mock session requires an accounted Flux stream bound to the active turn

@@ -25,6 +25,15 @@ class RequestCapability:
     secret: bytes = field(repr=False)
 
 
+def capability_digest(capability: RequestCapability, provider: str, payload: bytes) -> bytes:
+    """Shared keyed request binding; the caller enforces its own scope."""
+    if (not isinstance(capability, RequestCapability) or not isinstance(capability.secret, bytes)
+            or len(capability.secret) != 32 or provider not in ('stt', 'llm', 'tts')
+            or not isinstance(payload, bytes) or not payload or len(payload) > 20 * 1024 * 1024):
+        raise BudgetError('Invalid request capability binding')
+    return hmac.new(capability.secret, provider.encode('ascii') + b'\0' + payload, hashlib.sha256).digest()
+
+
 class BudgetLedger:
     """Explicit allowance IDs, immutable limits, and append-only reservations."""
     def __init__(self, path: Path, *, timeout_seconds: float = 5.0):
@@ -189,7 +198,7 @@ class BudgetLedger:
         if not isinstance(payload, bytes) or not payload or len(payload) > 20 * 1024 * 1024:
             raise BudgetError('Invalid request payload')
         secret = secrets.token_bytes(32)
-        digest = hmac.new(secret, provider.encode('ascii') + b'\0' + payload, hashlib.sha256).digest()
+        digest = capability_digest(RequestCapability('', secret), provider, payload)
         try:
             con = self._open()
             try:
@@ -246,7 +255,7 @@ class BudgetLedger:
         reservation = self.reserve(ident, scope='live', provider=provider,
                                    input_units=input_units, output_units=output_units)
         secret = secrets.token_bytes(32)
-        digest = hmac.new(secret, provider.encode('ascii') + b'\0' + payload, hashlib.sha256).digest()
+        digest = capability_digest(RequestCapability(reservation, secret), provider, payload)
         try:
             con = self._open()
             try:
@@ -267,7 +276,7 @@ class BudgetLedger:
             raise BudgetError('Invalid request capability')
         if provider not in ('stt', 'llm', 'tts') or not isinstance(payload, bytes) or not payload or len(payload) > 20 * 1024 * 1024:
             raise BudgetError('Invalid request binding')
-        digest = hmac.new(capability.secret, provider.encode('ascii') + b'\0' + payload, hashlib.sha256).digest()
+        digest = capability_digest(capability, provider, payload)
         try:
             con = self._open()
             try:

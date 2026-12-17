@@ -219,6 +219,29 @@ Benchmark the synthetic path only: wait until the mock response and PCM buffer a
 
 ## Budget design for a future streaming adapter
 
+### Durable mock provider authorization
+
+`MockAuthorization.bind` attaches a keyed digest to an already committed
+mock-scope reservation. It binds reservation ID, scope, session identity and
+generation, turn, draft, speculative/final classification, provider, model,
+destination, operation and exact serialized payload. Only digest and state are
+persisted. The key remains in the returned capability. A SQLite immediate
+transaction claims or invalidates pending bindings once, and checks the
+reservation's mock scope/provider. `MockTransport` has no default transport:
+it requires an injected fake and a session-current validator, then claims
+before calling the fake without holding a database lock across that callback.
+The live `BoundOpener` continues to require live scope and does not accept
+mock capabilities. Keyed-digest computation is shared; enforcement is separate.
+
+Cancellation must call `invalidate` and coordinate generation changes with
+the session owner. If invalidation commits first, claim fails; if claim commits
+first, the attempt remains consumed, including if the fake fails. A callback
+that merely checks an in-memory generation without synchronized invalidation
+is not an atomic cross-process cancellation protocol. The API does not undo
+already submitted work, and trusted Python inside the process is not sandboxed.
+This checkpoint does not integrate Groq/Fish clients or coordinator provider
+calls; their current mock capabilities remain separate until a later phase.
+
 The offline `AccountedSpeculationSession` binds an accounted fake Flux stream
 to the coordinator's active turn and generation, rejecting the plain fixture
 adapter at its boundary. It forwards stream events and converts transport

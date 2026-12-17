@@ -1,5 +1,24 @@
 # Project plan
 
+## Phase 9.7.4.3A — durable mock request capabilities
+
+`MockAuthorization` attaches a one-use HMAC request binding to an already
+committed mock reservation in the existing SQLite database. The keyed binding
+covers the reservation ID, scope, session, generation, turn, draft, execution
+classification, provider, model, destination, operation and exact payload.
+Only the digest and state are stored. `MockTransport` requires an explicit
+fake callback and session validator; it claims before calling the fake. It has
+no default network transport. The live `BoundOpener` remains live-scope only.
+Cancellation invalidates a pending binding in an atomic transaction; a claim
+that wins first remains consumed. The session owner must coordinate generation
+changes with invalidation. This checkpoint does not connect the new boundary
+to Groq/Fish or the speculative coordinator, or implement a Python sandbox.
+No historical ledger or provider was accessed.
+
+Verification: **433 passed, 3 skipped** in the applicable full offline suite;
+**52 passed** in the mock/live budget and authorization focused set. Dashboard
+status reported STOPPED, mock mode and live execution disabled.
+
 ## Phase 9.7.4.2B — accounted mock stream lifecycle
 
 The isolated `AccountedSpeculationSession` requires the accounted Flux wrapper
