@@ -21,6 +21,19 @@ MODEL_ID = "s3-pro-free"
 MAX_AUDIO_BYTES = 16 * 1024 * 1024
 
 
+def serialize_tts_request(text: str, voice: str, *, streaming: bool = False,
+                          sample_rate: int = 44100) -> bytes:
+    """Build the exact Fish request body used for authorization and sending."""
+    if not isinstance(text, str) or not isinstance(voice, str):
+        raise ValueError('Fish request text and voice must be strings')
+    body = {'text': text, 'reference_id': voice, 'format': 'pcm' if streaming else 'wav'}
+    if streaming:
+        if type(sample_rate) is not int or sample_rate <= 0:
+            raise ValueError('Fish PCM sample rate must be positive')
+        body['sample_rate'] = sample_rate
+    return json.dumps(body).encode('utf-8')
+
+
 def configured_api_key() -> str:
     """Accept the project name and the common Fish Audio environment alias."""
     return os.environ.get("FISH_API_KEY", "").strip() or os.environ.get("FISH_AUDIO_API_KEY", "").strip()
@@ -99,7 +112,7 @@ class FishAudioClient:
         self._open = opener
 
     def synthesize(self, text: str) -> FishResult:
-        body = json.dumps({"text": text, "reference_id": self._voice, "format": "wav"}).encode("utf-8")
+        body = serialize_tts_request(text, self._voice)
         request = urllib.request.Request(ENDPOINT, data=body, method="POST", headers={
             "Authorization": f"Bearer {self._key}", "Content-Type": "application/json", "model": self._model,
         })

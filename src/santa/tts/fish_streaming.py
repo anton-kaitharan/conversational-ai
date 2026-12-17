@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import array
 import multiprocessing
 import queue
@@ -14,7 +13,7 @@ from dataclasses import dataclass
 from typing import Callable
 from urllib.parse import urlsplit
 
-from santa.tts.fish_audio import ENDPOINT, MODEL_ID, VOICE_ID, FishAudioClient, _open
+from santa.tts.fish_audio import ENDPOINT, MODEL_ID, VOICE_ID, FishAudioClient, _open, serialize_tts_request
 from santa.stt.process_memory import sample_combined_mib
 
 RATE = 44100
@@ -29,7 +28,7 @@ def _fetch(events, key: str, voice: str, text: str, endpoint: str, binding=None)
         opener = _open
         if binding is not None:
             from santa.cloud_dashboard.bound_transport import BoundOpener
-        body = json.dumps({"text": text, "reference_id": voice, "format": "pcm", "sample_rate": RATE}).encode()
+        body = serialize_tts_request(text, voice, streaming=True, sample_rate=RATE)
         if binding is not None:
             opener = BoundOpener(binding, 'tts', endpoint)
         from santa.cloud_dashboard.bound_transport import require_authorized_destination
