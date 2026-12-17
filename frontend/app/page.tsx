@@ -8,6 +8,7 @@ import type { LiveBudget } from "../lib/budgets";
 type Entry = { role: string; text: string };
 type Status = { state: string; generation: number; rms: number; turns: number; history: Entry[];
   metrics: { total?: number; capture_end_to_handoff?: number | null; stt_api?: number | null; llm_api?: number | null; tts_api?: number | null } | null; error: string; mock: boolean;
+  capture_id?: string | null; capture_phase?: "idle" | "starting" | "capturing" | "finishing";
   capture_diagnostics?: { rms: number; raw_rms: number | null; peak: number; clipping_percent: number; dropped_frames: number; duration_ms: number; rejection_reason?: string | null } | null;
   budget?: LiveBudget };
 type Device = { id: number; name: string; host_api: string };
@@ -76,6 +77,12 @@ export default function Home() {
     try { await request(path, body); } catch (e) { setError(e instanceof Error ? e.message : "Operation failed"); }
     finally { setBusy(false); }
   }
+  async function captureAction() {
+    const start = status.state === "LISTENING";
+    const body = start ? { action: "start", generation: status.generation } :
+      { action: "finish", generation: status.generation, capture_id: status.capture_id };
+    await action("/api/capture", body);
+  }
   async function toggleEventMode() {
     if (eventMode) {
       if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
@@ -101,7 +108,7 @@ export default function Home() {
         <div className="status-orb" aria-live="polite"><span className="orb"><Snowflake size={38}/></span><strong>{status.state.replaceAll("_", " ")}</strong><small>Current state</small></div></section>
       <section className="content-grid"><div className="card conversation"><div className="card-heading"><div><p className="eyebrow">LIVE SESSION</p><h2>Conversation</h2></div><span className="pill">{status.turns} turns</span></div>
         <div className="messages" aria-live="polite">{status.history.length === 0 ? <div className="empty"><MessageCircle size={28}/><p>Your conversation will appear here.</p><small>Start a session, then record a message.</small></div> : status.history.map((item, index) => <div key={index} className={`message ${item.role}`}><small>{item.role === "visitor" ? "VISITOR" : "OLAF"}</small><p>{item.text}</p></div>)}</div>
-        <div className="controls">{!active ? <button className="primary" disabled={!connected || busy} onClick={() => action("/api/start")}><Snowflake size={18}/> Activate Olaf</button> : <button className="primary" disabled={!connected || busy || !["LISTENING", "CAPTURING"].includes(status.state)} onClick={() => action("/api/capture")}><Mic size={18}/> {status.state === "CAPTURING" ? "Finish recording" : "Start recording"}</button>}
+        <div className="controls">{!active ? <button className="primary" disabled={!connected || busy} onClick={() => action("/api/start")}><Snowflake size={18}/> Activate Olaf</button> : <button className="primary" disabled={!connected || busy || !["LISTENING", "CAPTURING"].includes(status.state) || status.capture_phase === "starting" || status.capture_phase === "finishing" || (status.state === "CAPTURING" && !status.capture_id)} onClick={captureAction}><Mic size={18}/> {status.capture_phase === "starting" ? "Starting recording…" : status.capture_phase === "finishing" ? "Finishing recording…" : status.state === "CAPTURING" ? "Finish recording" : "Start recording"}</button>}
           <button disabled={!active || busy} onClick={() => action("/api/reset")}><RotateCcw size={17}/> Reset</button><button disabled={!active || busy} onClick={() => action("/api/stop")}><Square size={15}/> Stop</button></div></div>
         <aside><div className="card"><p className="eyebrow">MICROPHONE</p><h3>Input level</h3><div className="meter" role="meter" aria-label="Microphone input level" aria-valuemin={0} aria-valuemax={1} aria-valuenow={Math.min(1, status.rms * 10)}><span style={{ width: `${Math.min(100, status.rms * 1000)}%` }}/></div><small>{active ? `RMS ${status.rms.toFixed(4)}` : "Available when active"}</small></div>
           <div className="card"><p className="eyebrow">SESSION</p><h3>Ready when you are</h3><p>{status.mock ? "Manual recording is enabled. Mock transcripts do not recognize your words." : "Manual recording is enabled. Audio is sent to Groq and validated response text to Fish Audio."}</p>{status.capture_diagnostics && <p>Last capture: {status.capture_diagnostics.duration_ms} ms · raw RMS {status.capture_diagnostics.raw_rms?.toFixed(5)} · RMS {status.capture_diagnostics.rms.toFixed(5)} · peak {status.capture_diagnostics.peak.toFixed(4)} · clipping {status.capture_diagnostics.clipping_percent.toFixed(2)}% · dropped frames {status.capture_diagnostics.dropped_frames}{status.capture_diagnostics.rejection_reason && ` · rejected: ${status.capture_diagnostics.rejection_reason}`}</p>}<div className="divider"/><small>Audio and conversation remain in memory.</small></div></aside></section></>}

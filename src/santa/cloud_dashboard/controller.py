@@ -7,6 +7,7 @@ import io
 import queue
 import threading
 import time
+import uuid
 import wave
 from collections import deque
 from dataclasses import asdict
@@ -78,7 +79,7 @@ class SessionController:
         self._live_factory = live_factory
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
-        self._actions: queue.Queue[str] = queue.Queue(maxsize=4)
+        self._actions: queue.Queue[tuple[str, int, str | None]] = queue.Queue(maxsize=4)
         self._engine: CloudPipeline | None = None
         self._life: CloudAudioSession | None = None
         self._state = 'STOPPED'
@@ -88,11 +89,31 @@ class SessionController:
         self._rms = 0.0
         self._metrics: dict[str, Any] | None = None
         self._capture_diagnostics: dict[str, Any] | None = None
+        self._capture_id: str | None = None
+        self._capture_phase = 'idle'
+        self._operational_events: deque[dict[str, Any]] = deque(maxlen=96)
+        self._current_turn_id: str | None = None
         self._history: deque[dict[str, str]] = deque(maxlen=16)
         self._config = {'input_device': None, 'output_device': None, 'gain': 1.0, 'cached_playback': False, 'mode': 'mock'}
 
     def config(self) -> dict[str, Any]:
         with self._lock: return dict(self._config)
+
+    def _event(self, name: str, *, generation: int | None = None,
+               capture_id: str | None = None, reason: str | None = None) -> None:
+        """Append bounded operational metadata only; never accept conversation data."""
+        with self._lock:
+            event: dict[str, Any] = {
+                'at_unix_ms': time.time_ns() // 1_000_000,
+                'event': name,
+                'generation': self._generation if generation is None else generation,
+            }
+            ident = capture_id if capture_id is not None else self._current_turn_id
+            if ident is not None:
+                event['turn_id'] = ident
+            if reason is not None:
+                event['reason'] = reason
+            self._operational_events.append(event)
 
     def configure(self, values: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
@@ -124,7 +145,8 @@ class SessionController:
             return {'state': state, 'generation': self._generation, 'rms': self._rms,
                     'turns': self._turns, 'history': list(self._history), 'metrics': self._metrics,
                     'capture_diagnostics': self._capture_diagnostics, 'error': self._error,
-                    'mock': self._config['mode'] == 'mock'}
+                    'mock': self._config['mode'] == 'mock', 'capture_id': self._capture_id,
+                    'capture_phase': self._capture_phase, 'events': list(self._operational_events)}
 
     def budget_status(self) -> dict[str, Any]:
         if self._mock_ledger is None:
@@ -172,6 +194,9 @@ class SessionController:
             self._history.clear(); self._metrics = None; self._capture_diagnostics = None; self._turns = 0; self._error = ''
             self._generation += 1
             self._state = 'INITIALIZING'
+            self._capture_id = None; self._capture_phase = 'idle'
+            self._current_turn_id = None
+            self._event('session_started', generation=self._generation)
             self._thread = threading.Thread(target=self._run, daemon=True, name='olaf-dashboard-audio')
             self._thread.start()
             return self.snapshot()
@@ -182,14 +207,41 @@ class SessionController:
             self.audio_checks.start(kind, self._config)
             return {'status': 'started'}
 
-    def capture(self) -> dict[str, str]:
+    def capture(self, action: str, generation: int, capture_id: str | None = None) -> dict[str, str | int]:
         with self._lock:
             if self._state != 'ACTIVE' or not self._life or self._life.state not in (State.LISTENING, State.CAPTURING):
                 raise RuntimeError('Recording is unavailable in the current state')
-            if not self._actions.empty(): raise RuntimeError('An action is already pending')
-            try: self._actions.put_nowait('capture')
-            except queue.Full: raise RuntimeError('Too many pending actions') from None
-            return {'status': 'queued'}
+            if type(generation) is not int or generation != self._generation:
+                self._event('capture_rejected', reason='stale_generation')
+                raise RuntimeError('Dashboard session changed; refresh before recording')
+            if action == 'start':
+                if capture_id is not None or self._life.state != State.LISTENING or self._capture_phase != 'idle':
+                    self._event('capture_rejected', reason='start_not_available')
+                    raise RuntimeError('A recording is already active or starting')
+                ident = uuid.uuid4().hex
+                self._capture_id, self._capture_phase = ident, 'starting'
+                queued = ('capture_start', generation, ident)
+            elif action == 'finish':
+                if (self._life.state != State.CAPTURING or self._capture_phase != 'capturing' or
+                        not isinstance(capture_id, str) or capture_id != self._capture_id):
+                    self._event('capture_rejected', reason='finish_not_available')
+                    raise RuntimeError('This recording is no longer active; refresh the dashboard')
+                self._capture_phase = 'finishing'
+                ident = capture_id
+                queued = ('capture_finish', generation, ident)
+            else:
+                raise ValueError('Capture action must be start or finish')
+            try:
+                self._actions.put_nowait(queued)
+            except queue.Full:
+                self._capture_id = None
+                self._capture_phase = 'idle'
+                self._event('capture_rejected', generation=generation, capture_id=ident, reason='action_queue_full')
+                raise RuntimeError('Capture action queue is busy; retry after status refresh') from None
+            event_name = 'capture_start_requested' if action == 'start' else 'capture_finish_requested'
+            self._event(event_name, generation=generation, capture_id=ident)
+            return {'status': 'starting' if action == 'start' else 'finishing',
+                    'generation': generation, 'capture_id': ident}
 
     def reset(self) -> dict[str, str]:
         with self._lock:
@@ -197,9 +249,15 @@ class SessionController:
             if self._state != 'ACTIVE' or not engine: raise RuntimeError('No active session')
             self._generation += 1
             self._history.clear(); self._turns = 0; self._metrics = None; self._capture_diagnostics = None; self._error = ''
+            self._capture_id = None; self._capture_phase = 'idle'
+            self._current_turn_id = None
             engine.reset()
-            try: self._actions.put_nowait('reset')
+            while True:
+                try: self._actions.get_nowait()
+                except queue.Empty: break
+            try: self._actions.put_nowait(('reset', self._generation, None))
             except queue.Full: raise RuntimeError('Too many pending actions') from None
+            self._event('session_reset', generation=self._generation)
             return {'status': 'reset'}
 
     def stop(self) -> dict[str, str]:
@@ -208,6 +266,8 @@ class SessionController:
                 self._state = 'STOPPED'
                 return {'status': 'stopped'}
             self._generation += 1; self._history.clear(); self._state = 'STOPPING'; self._stop.set()
+            self._capture_id = None; self._capture_phase = 'idle'
+            self._event('session_stop_requested', generation=self._generation)
             engine = self._engine
         if engine: engine.stop()
         return {'status': 'stopping'}
@@ -247,14 +307,39 @@ class SessionController:
                 while not self._stop.is_set():
                     try: action = self._actions.get_nowait()
                     except queue.Empty: action = None
-                    if action == 'reset':
+                    if action is not None:
+                        action_name, action_generation, action_capture_id = action
+                    else:
+                        action_name, action_generation, action_capture_id = None, -1, None
+                    if action_name is not None and action_generation != self._generation:
+                        self._event('capture_action_discarded', generation=action_generation,
+                                    capture_id=action_capture_id, reason='stale_generation')
+                        continue
+                    if action_name == 'reset':
                         samples, raw, pending = array.array('f'), array.array('f'), array.array('f')
                         token = life.generation()
-                    elif action == 'capture' and life.state == State.LISTENING:
-                        mic.discard_pending(); dropped_start = mic.dropped_frames
-                        with self._lock: self._error = ''
-                        samples, raw = array.array('f'), array.array('f'); life.begin_manual()
-                    elif action == 'capture' and life.state == State.CAPTURING:
+                    elif action_name == 'capture_start':
+                        with self._lock:
+                            valid = (action_capture_id == self._capture_id and self._capture_phase == 'starting' and
+                                     life.state == State.LISTENING and action_generation == self._generation)
+                            if valid:
+                                mic.discard_pending(); dropped_start = mic.dropped_frames
+                                self._error = ''
+                                samples, raw = array.array('f'), array.array('f')
+                                life.begin_manual(); self._capture_phase = 'capturing'
+                        if valid:
+                            self._event('capture_started', generation=action_generation, capture_id=action_capture_id)
+                        else:
+                            self._event('capture_action_discarded', generation=action_generation,
+                                        capture_id=action_capture_id, reason='state_changed')
+                    elif action_name == 'capture_finish':
+                        with self._lock:
+                            valid = (action_capture_id == self._capture_id and self._capture_phase == 'finishing' and
+                                     life.state == State.CAPTURING and action_generation == self._generation)
+                        if not valid:
+                            self._event('capture_action_discarded', generation=action_generation,
+                                        capture_id=action_capture_id, reason='state_changed')
+                            continue
                         for _ in range(mic.pending_blocks()):
                             try: b, r, _ = mic.read_with_diagnostics(timeout=0)
                             except TimeoutError: break
@@ -277,17 +362,28 @@ class SessionController:
                         utterance = life.finish_manual(samples, raw_samples=raw,
                             dropped_frames=dropped, capture_end=time.monotonic())
                         samples, raw = array.array('f'), array.array('f')
+                        with self._lock:
+                            if action_generation == self._generation and self._capture_id == action_capture_id:
+                                self._capture_id = None; self._capture_phase = 'idle'
+                            self._current_turn_id = action_capture_id
+                        self._event('capture_finalized' if utterance else 'capture_rejected',
+                                    generation=action_generation, capture_id=action_capture_id,
+                                    reason='accepted' if utterance else (reason or 'rejected'))
                         if utterance:
                             with self._lock:
                                 self._capture_diagnostics = {'rms': utterance.rms, 'raw_rms': utterance.raw_rms,
                                     'peak': utterance.peak, 'clipping_percent': utterance.clipping_percent,
                                     'dropped_frames': utterance.dropped_frames, 'duration_ms': utterance.duration_ms}
                             with self._lock: turn_generation[0] = self._generation
-                            metrics = engine.run_turn(utterance, token, life.cancel)
+                            metrics = engine.run_turn(utterance, token, life.cancel, turn_id=action_capture_id,
+                                event_observer=lambda name, ident: self._event(name, generation=action_generation,
+                                                                              capture_id=ident))
                             if metrics:
                                 with self._lock:
                                     if turn_generation[0] == self._generation:
                                         self._turns += 1; self._metrics = asdict(metrics)
+                                        self._event('turn_completed', generation=action_generation,
+                                                    capture_id=action_capture_id)
                         else:
                             with self._lock: self._error = 'Recording was too short, quiet or had dropped audio.'
                     try: block, original, levels = mic.read_with_diagnostics(timeout=.2)
@@ -297,7 +393,11 @@ class SessionController:
                         samples.extend(block); raw.extend(original)
                         if len(samples) > 240000:
                             life.finish_manual(array.array('f')); samples, raw = array.array('f'), array.array('f')
-                            with self._lock: self._error = 'Recording exceeded 15 seconds and was discarded.'
+                            with self._lock:
+                                self._error = 'Recording exceeded 15 seconds and was discarded.'
+                                old_id = self._capture_id
+                                self._capture_id = None; self._capture_phase = 'idle'
+                            self._event('capture_rejected', capture_id=old_id, reason='maximum_duration')
                     elif life.state == State.COOLDOWN:
                         pending.extend(block)
                         while len(pending) >= 320:
@@ -311,10 +411,18 @@ class SessionController:
                                else ('Provider request failed or timed out. Check connectivity and allowance.'
                                      if self._config['mode'] == 'live' else 'Session failed. Check the microphone and retry.'))
                 self._state = 'ERROR'
+                self._capture_id = None; self._capture_phase = 'idle'
+                self._event('turn_failed', generation=self._generation, reason='pipeline_error')
         except Exception:
-            with self._lock: self._error = 'Session failed. Check the microphone and retry.'; self._state = 'ERROR'
+            with self._lock:
+                self._error = 'Session failed. Check the microphone and retry.'; self._state = 'ERROR'
+                self._capture_id = None; self._capture_phase = 'idle'
+                self._event('session_failed', generation=self._generation, reason='runtime_error')
         finally:
             with self._lock:
                 self._life = self._engine = None
                 self._rms = 0.0
+                self._capture_id = None; self._capture_phase = 'idle'
+                self._current_turn_id = None
                 if self._state != 'ERROR': self._state = 'STOPPED'
+                self._event('session_stopped', generation=self._generation)

@@ -94,7 +94,8 @@ class CloudPipeline:
             if callable(cancel):
                 cancel()
 
-    def run_turn(self, utterance: Any, generation: int, cancel: threading.Event) -> TurnMetrics | None:
+    def run_turn(self, utterance: Any, generation: int, cancel: threading.Event, *, turn_id: str | None = None,
+                 event_observer: Callable[[str, str | None], None] | None = None) -> TurnMetrics | None:
         if not self._turn.acquire(blocking=False):
             raise PipelineError("Another turn is still active")
         start = self.clock()
@@ -106,9 +107,16 @@ class CloudPipeline:
                 raise PipelineError('Dropped microphone frames; utterance rejected before submission')
             wav = encode_audio(utterance.samples)
             prepared = self.clock()
-            transcript = self.stt.transcribe(wav, cancel=cancel)
+            if event_observer: event_observer('stt_submission_started', turn_id)
+            try:
+                transcript = self.stt.transcribe(wav, cancel=cancel)
+            except Exception:
+                if event_observer: event_observer('stt_failed_or_cancelled', turn_id)
+                raise
+            if event_observer: event_observer('stt_response_received', turn_id)
             stt_end = self.clock()
             if not self.life.current(generation):
+                if event_observer: event_observer('stt_stale_result_discarded', turn_id)
                 return None
             if not transcript.text.strip():
                 raise PipelineError("Empty transcription")
@@ -116,9 +124,16 @@ class CloudPipeline:
                 self.transcript_observer(transcript.text)
             if not self.life.advance(generation, State.TRANSCRIBING, State.THINKING):
                 return None
-            reply = self.llm.respond(transcript.text, cancel=cancel)
+            if event_observer: event_observer('llm_submission_started', turn_id)
+            try:
+                reply = self.llm.respond(transcript.text, cancel=cancel)
+            except Exception:
+                if event_observer: event_observer('llm_failed_or_cancelled', turn_id)
+                raise
+            if event_observer: event_observer('llm_response_received', turn_id)
             llm_end = self.clock()
             if not self.life.current(generation):
+                if event_observer: event_observer('llm_stale_result_discarded', turn_id)
                 return None
             if reply.used_fallback:
                 raise PipelineError("Response validation rejected the generated reply")
@@ -126,23 +141,30 @@ class CloudPipeline:
                 self.response_observer(reply.text)
             if not self.life.advance(generation, State.THINKING, State.SYNTHESIZING):
                 return None
+            if event_observer: event_observer('tts_submission_started', turn_id)
             streaming = getattr(type(self.tts), "is_streaming", False) is True
-            if streaming:
-                audio = self.tts.synthesize_and_play(
-                    reply.text, cancel=cancel,
-                    on_start=lambda: self.life.advance(generation, State.SYNTHESIZING, State.SPEAKING),
-                    current=lambda: self.life.current(generation))
-                handoff = audio.handoff
-                finished = tts_end = self.clock()
-            else:
-                audio = self.tts.synthesize(reply.text, cancel=cancel)
-                tts_end = self.clock()
-                if not self.life.current(generation):
-                    return None
-                if not self.life.advance(generation, State.SYNTHESIZING, State.SPEAKING):
-                    return None
-                handoff = self.playback.play(audio.wav, cancel=cancel)
-                finished = self.clock()
+            try:
+                if streaming:
+                    audio = self.tts.synthesize_and_play(
+                        reply.text, cancel=cancel,
+                        on_start=lambda: self.life.advance(generation, State.SYNTHESIZING, State.SPEAKING),
+                        current=lambda: self.life.current(generation))
+                    handoff = audio.handoff
+                    finished = tts_end = self.clock()
+                else:
+                    audio = self.tts.synthesize(reply.text, cancel=cancel)
+                    tts_end = self.clock()
+                    if not self.life.current(generation):
+                        if event_observer: event_observer('tts_stale_result_discarded', turn_id)
+                        return None
+                    if not self.life.advance(generation, State.SYNTHESIZING, State.SPEAKING):
+                        return None
+                    handoff = self.playback.play(audio.wav, cancel=cancel)
+                    finished = self.clock()
+            except Exception:
+                if event_observer: event_observer('tts_or_playback_failed_or_cancelled', turn_id)
+                raise
+            if event_observer: event_observer('tts_audio_handed_off', turn_id)
             if not self.life.current(generation):
                 return None
             self.life.playback_complete(generation)

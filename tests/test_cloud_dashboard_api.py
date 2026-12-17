@@ -43,6 +43,25 @@ def wait_for(predicate, timeout=3):
     return False
 
 
+def start_capture(control):
+    state = control.snapshot()
+    result = control.capture('start', state['generation'])
+    if not wait_for(lambda: control.snapshot()['capture_phase'] == 'capturing'):
+        raise AssertionError(control.snapshot())
+    return result['capture_id']
+
+
+def finish_capture(control, capture_id):
+    state = control.snapshot()
+    return control.capture('finish', state['generation'], capture_id)
+
+
+def api_capture(client, control, action, capture_id=None):
+    state = control.snapshot()
+    return client.post('/api/capture', json={'action': action, 'generation': state['generation'],
+                        'capture_id': capture_id}, headers={'Origin': 'http://127.0.0.1:3000'})
+
+
 class CloudDashboardTests(unittest.TestCase):
     def setUp(self):
         self.control = SessionController(capture_factory=FakeMic)
@@ -56,10 +75,12 @@ class CloudDashboardTests(unittest.TestCase):
     def test_manual_capture_and_reset_with_mock_pipeline(self):
         self.assertEqual(self.client.post('/api/start', json={}, headers=self.headers).status_code, 200)
         self.assertTrue(wait_for(lambda: self.control.snapshot()['state'] == 'LISTENING'))
-        self.assertEqual(self.client.post('/api/capture', json={}, headers=self.headers).status_code, 200)
-        self.assertTrue(wait_for(lambda: self.control.snapshot()['state'] == 'CAPTURING'))
+        first = api_capture(self.client, self.control, 'start')
+        self.assertEqual(first.status_code, 200)
+        capture_id = first.json()['capture_id']
+        self.assertTrue(wait_for(lambda: self.control.snapshot()['capture_phase'] == 'capturing'))
         time.sleep(.04)
-        self.assertEqual(self.client.post('/api/capture', json={}, headers=self.headers).status_code, 200)
+        self.assertEqual(api_capture(self.client, self.control, 'finish', capture_id).status_code, 200)
         self.assertTrue(wait_for(lambda: self.control.snapshot()['turns'] == 1))
         result = self.control.snapshot()
         self.assertEqual([x['role'] for x in result['history']], ['visitor', 'olaf'])
@@ -124,10 +145,9 @@ class CloudDashboardTests(unittest.TestCase):
         try:
             control.start()
             self.assertTrue(wait_for(lambda: control.snapshot()['state'] == 'LISTENING'))
-            control.capture()
-            self.assertTrue(wait_for(lambda: control.snapshot()['state'] == 'CAPTURING'))
+            capture_id = start_capture(control)
             time.sleep(.04)
-            control.capture()
+            finish_capture(control, capture_id)
             self.assertTrue(wait_for(lambda: bool(control.snapshot()['error'])))
             d = control.snapshot()['capture_diagnostics']
             self.assertEqual(d['rejection_reason'], 'too_quiet')
@@ -195,6 +215,62 @@ class CloudDashboardTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: self.control.snapshot()['state'] == 'STOPPED'))
         self.assertEqual(self.control.snapshot()['rms'], 0.0)
 
+    def test_manual_capture_requires_explicit_single_use_start_finish(self):
+        self.client.post('/api/start', json={}, headers=self.headers)
+        self.assertTrue(wait_for(lambda: self.control.snapshot()['state'] == 'LISTENING'))
+        started = api_capture(self.client, self.control, 'start')
+        self.assertEqual(started.status_code, 200)
+        capture_id = started.json()['capture_id']
+        self.assertEqual(len(capture_id), 32)
+        duplicate_start = api_capture(self.client, self.control, 'start')
+        self.assertEqual(duplicate_start.status_code, 409)
+        self.assertTrue(wait_for(lambda: self.control.snapshot()['capture_phase'] == 'capturing'))
+        time.sleep(.04)
+        wrong = api_capture(self.client, self.control, 'finish', '0' * 32)
+        self.assertEqual(wrong.status_code, 409)
+        finished = api_capture(self.client, self.control, 'finish', capture_id)
+        self.assertEqual(finished.status_code, 200)
+        duplicate_finish = api_capture(self.client, self.control, 'finish', capture_id)
+        self.assertEqual(duplicate_finish.status_code, 409)
+        self.assertTrue(wait_for(lambda: self.control.snapshot()['turns'] == 1))
+        events = self.control.snapshot()['events']
+        turn_events = [event for event in events if event.get('turn_id') == capture_id]
+        self.assertEqual(sum(event['event'] == 'capture_finalized' for event in turn_events), 1)
+        self.assertEqual(sum(event['event'] == 'turn_completed' for event in turn_events), 1)
+        self.assertNotIn('text', str(turn_events))
+
+    def test_stale_generation_and_websocket_reconnect_cannot_start_capture(self):
+        self.client.post('/api/start', json={}, headers=self.headers)
+        self.assertTrue(wait_for(lambda: self.control.snapshot()['state'] == 'LISTENING'))
+        old_generation = self.control.snapshot()['generation']
+        started = api_capture(self.client, self.control, 'start')
+        self.assertEqual(started.status_code, 200)
+        capture_id = started.json()['capture_id']
+        self.assertTrue(wait_for(lambda: self.control.snapshot()['capture_phase'] == 'capturing'))
+        with self.client.websocket_connect('/api/events', headers=self.headers) as socket:
+            self.assertEqual(socket.receive_json()['state'], 'CAPTURING')
+        # Reconnecting is observational; only an explicit start may capture.
+        self.assertEqual(self.control.snapshot()['capture_phase'], 'capturing')
+        self.assertEqual(self.control.snapshot()['turns'], 0)
+        self.control.reset()
+        self.assertTrue(wait_for(lambda: self.control.snapshot()['generation'] != old_generation))
+        response = self.client.post('/api/capture', json={'action': 'finish', 'generation': old_generation,
+            'capture_id': capture_id}, headers=self.headers)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(self.control.snapshot()['capture_phase'], 'idle')
+        self.assertEqual(self.control.snapshot()['turns'], 0)
+
+    def test_concurrent_capture_start_has_only_one_winner(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.client.post('/api/start', json={}, headers=self.headers)
+        self.assertTrue(wait_for(lambda: self.control.snapshot()['state'] == 'LISTENING'))
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(api_capture, self.client, self.control, 'start') for _ in range(2)]
+            responses = [future.result() for future in futures]
+        self.assertEqual(sorted(response.status_code for response in responses), [200, 409])
+        self.assertTrue(wait_for(lambda: self.control.snapshot()['capture_phase'] == 'capturing'))
+        self.assertEqual(sum(event['event'] == 'capture_started' for event in self.control.snapshot()['events']), 1)
+
     def test_websocket_rejects_untrusted_origin(self):
         with self.assertRaises(WebSocketDisconnect):
             with self.client.websocket_connect('/api/events', headers={'Origin': 'https://evil.example'}):
@@ -224,9 +300,8 @@ class CloudDashboardTests(unittest.TestCase):
         try:
             control.start()
             self.assertTrue(wait_for(lambda: control.snapshot()['state'] == 'LISTENING'))
-            control.capture()
-            self.assertTrue(wait_for(lambda: control.snapshot()['state'] == 'CAPTURING'))
-            time.sleep(.04); control.capture()
+            capture_id = start_capture(control)
+            time.sleep(.04); finish_capture(control, capture_id)
             self.assertTrue(entered.wait(2))
             control.reset()
             self.assertTrue(wait_for(lambda: control.snapshot()['state'] == 'LISTENING'))
@@ -247,9 +322,8 @@ class CloudDashboardTests(unittest.TestCase):
         try:
             control.start()
             self.assertTrue(wait_for(lambda: control.snapshot()['state'] == 'LISTENING'))
-            control.capture()
-            self.assertTrue(wait_for(lambda: control.snapshot()['state'] == 'CAPTURING'))
-            time.sleep(.04); control.capture()
+            capture_id = start_capture(control)
+            time.sleep(.04); finish_capture(control, capture_id)
             self.assertTrue(wait_for(lambda: bool(control.snapshot()['error'])))
             stt.transcribe.assert_not_called(); llm.respond.assert_not_called(); tts.synthesize.assert_not_called()
         finally:
@@ -265,8 +339,8 @@ class CloudDashboardTests(unittest.TestCase):
             try:
                 control.start()
                 self.assertTrue(wait_for(lambda: control.snapshot()['state'] == 'LISTENING'))
-                control.capture(); self.assertTrue(wait_for(lambda: control.snapshot()['state'] == 'CAPTURING'))
-                time.sleep(.04); control.capture()
+                capture_id = start_capture(control)
+                time.sleep(.04); finish_capture(control, capture_id)
                 self.assertTrue(wait_for(lambda: control.snapshot()['turns'] == 1))
                 control.reset()
                 for ident in ids.values(): self.assertEqual(ledger.status(ident)['used_requests'], 1)

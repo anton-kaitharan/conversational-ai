@@ -1,5 +1,32 @@
 # Cloud dashboard live-readiness checklist
 
+## Phase 9.6.3.1 unexpected live turn: NOT CLEARED
+
+- [x] Preserved and inspected historical SQLite data read-only.
+- [x] STT: 3 reservations / 3 claimed; LLM: 2 / 2; Fish: 2 / 2.
+- [x] The second STT claim (05:26:05Z, 3,328 ms, 10 billed seconds) has no
+  later LLM/TTS reservation. The ledger proves a claimed transport attempt,
+  not provider completion.
+- [x] Third STT claim (05:27:25Z, 10,176 ms) is followed by LLM at 05:27:27Z
+  and Fish at 05:27:28Z, aligned with the alternate one-turn UI snapshot.
+- [ ] Cause of the extra capture and unmatched STT attempt remains unknown:
+  ledger lacks HTTP result, turn/capture correlation, generation and failure/
+  cancellation reason. Operator action versus stale/duplicate UI action is
+  not proven.
+- [x] Offline capture guard now requires explicit generation-bound start and
+  one-use finish ID; stale/duplicate actions are rejected; reconnect does not
+  initiate recording; reset/stop invalidate queued capture work.
+- [ ] Historical incident is not proven fixed. Keep live mode disabled.
+- [x] Safe state: STOPPED, mock mode, input 2, output 4, gain 4.0.
+- [ ] STT allowance exhausted (3/3); no additional request is permitted under
+  the historical authorization.
+
+Historical reservation and claim records remain unmodified. Future operational
+events are bounded in-memory metadata only; transcripts, audio and response
+text are never put in this event stream. Offline regression: **321 passed, 3
+skipped**; frontend typecheck, static build, compileall and whitespace check
+passed. No physical retest or cloud request was made.
+
 ## Phase 9.6.3 bounded live acceptance: PARTIAL PASS
 
 - [x] One approved greeting completed across Groq STT, Groq LLM and Fish Audio.

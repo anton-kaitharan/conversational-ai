@@ -1,5 +1,52 @@
 # Conversational Santa
 
+## Phase 9.6.3.1 — Unexpected live turn investigation
+
+The historical live SQLite ledger was inspected read-only. It contains three
+STT reservations and two each for LLM and Fish; **all seven capabilities are
+marked claimed**. The claims occurred at the local HTTP transport boundary,
+which records an authorized submission attempt, not provider success. Numeric
+records show:
+
+| UTC time | Stage | Reserved input | Reserved output | Downstream record |
+| --- | --- | ---: | ---: | --- |
+| 2026-12-17 05:12:34 | STT | 5,376 ms | 10 billed seconds | LLM + Fish followed |
+| 2026-12-17 05:12:36 | LLM | 996 bytes | 512 tokens | Fish followed |
+| 2026-12-17 05:12:37 | Fish | 102 chars / 104 bytes | — | completed greeting observed |
+| 2026-12-17 05:26:05 | STT | 3,328 ms | 10 billed seconds | no LLM/Fish reservation |
+| 2026-12-17 05:27:25 | STT | 10,176 ms | 11 billed seconds | LLM + Fish followed |
+| 2026-12-17 05:27:27 | LLM | 979 bytes | 512 tokens | Fish followed |
+| 2026-12-17 05:27:28 | Fish | 97 chars / 97 bytes | — | different one-turn response observed |
+
+Thus the unpaired STT reservation was a claimed STT submission attempt with no
+later-stage reservation. The historical ledger does not retain HTTP status,
+provider result, capture/turn ID, controller generation, or cancellation/failure
+reason; it cannot establish whether that STT response failed, timed out, was
+cancelled, or became stale. The later STT→LLM→Fish sequence aligns in time with
+the alternate one-turn dashboard snapshot. The source of those captures
+(operator action, duplicated/stale UI action, or other cause) is unproven.
+No transcript/audio was added to persistent records.
+
+**Guard improvement:** manual capture now has explicit `start` and `finish`
+actions bound to the current backend generation and a random one-use capture
+ID. Duplicate starts, duplicate/wrong finishes, stale-generation actions,
+reconnect-only activity, and capture during provider work/playback are rejected.
+Reset drains queued old-generation actions; stop invalidates the capture ID.
+The frontend disables controls during start/finish handoff and sends the
+capture ID only for finish. A bounded in-memory operational event list records
+timestamps, generation, random turn ID, stage and sanitized reason codes—no
+conversation content or credentials. This fix has offline coverage but does
+not prove it caused or resolves the historical incident until retested.
+
+The service was left **STOPPED / mock** with input 2, output 4, gain 4.0. The
+historical STT allowance is exhausted; no ledger records were changed and no
+cloud requests were made during this investigation. Do not resume live mode
+without separate authorization and investigating the session/ledger transition.
+
+**Offline verification:** full suite **321 passed, 3 skipped**; frontend
+typecheck and Next.js 16.5.2 static production build passed; compileall and
+`git diff --check` passed. No physical or live-provider retest was performed.
+
 ## Phase 9.6.3 — Bounded live dashboard acceptance (PARTIAL PASS)
 
 One operator-approved greeting completed on the live Groq STT → Groq LLM →

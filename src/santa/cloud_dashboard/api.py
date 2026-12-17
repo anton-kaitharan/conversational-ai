@@ -26,6 +26,13 @@ class AudioConfig(BaseModel):
     mode: Literal['mock', 'live'] = 'mock'
 
 
+class CaptureAction(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    action: Literal['start', 'finish']
+    generation: int = Field(ge=0)
+    capture_id: str | None = Field(default=None, pattern=r'^[0-9a-f]{32}$')
+
+
 def create_app(controller: SessionController | None = None) -> FastAPI:
     control = controller or SessionController()
 
@@ -118,7 +125,9 @@ def create_app(controller: SessionController | None = None) -> FastAPI:
     def start(): return operation('start')
 
     @app.post('/api/capture')
-    def capture(): return operation('capture')
+    def capture(body: CaptureAction):
+        try: return control.capture(body.action, body.generation, body.capture_id)
+        except (RuntimeError, ValueError) as exc: raise HTTPException(409, str(exc)) from None
 
     @app.post('/api/reset')
     def reset(): return operation('reset')

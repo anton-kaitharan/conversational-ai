@@ -327,6 +327,30 @@ class PipelineTests(unittest.TestCase):
                 if which in ("stt", "empty"): self.llm.respond.assert_not_called()
                 if which in ("stt", "empty", "llm", "unsafe"): self.tts.synthesize.assert_not_called()
 
+    def test_operational_stage_events_are_correlated_without_content(self):
+        token, cancel = self.ready()
+        events = []
+        result = self.pipeline.run_turn(self.utterance, token, cancel, turn_id='a' * 32,
+            event_observer=lambda name, turn_id: events.append((name, turn_id)))
+        self.assertIsNotNone(result)
+        self.assertEqual([name for name, _ in events], [
+            'stt_submission_started', 'stt_response_received',
+            'llm_submission_started', 'llm_response_received',
+            'tts_submission_started', 'tts_audio_handed_off'])
+        self.assertTrue(all(turn_id == 'a' * 32 for _, turn_id in events))
+        self.assertNotIn('Hello Olaf', repr(events))
+
+    def test_operational_events_mark_unmatched_stt_attempt(self):
+        token, cancel = self.ready()
+        self.stt.transcribe.side_effect = TimeoutError()
+        events = []
+        with self.assertRaises(PipelineError):
+            self.pipeline.run_turn(self.utterance, token, cancel, turn_id='b' * 32,
+                event_observer=lambda name, turn_id: events.append((name, turn_id)))
+        self.assertEqual([name for name, _ in events], ['stt_submission_started', 'stt_failed_or_cancelled'])
+        self.llm.respond.assert_not_called()
+        self.tts.synthesize.assert_not_called()
+
     def test_reset_at_each_provider_prevents_followup(self):
         for stage in ("stt", "llm", "tts"):
             with self.subTest(stage=stage):

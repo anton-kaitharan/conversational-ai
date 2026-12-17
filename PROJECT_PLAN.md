@@ -1,5 +1,40 @@
 # Project plan
 
+## Phase 9.6.3.1 — Unexpected live turn investigation
+
+**Incident root cause: unresolved.** Read-only inspection found STT reservations
+at 05:12:34Z (5,376 ms), 05:26:05Z (3,328 ms), and 05:27:25Z (10,176 ms). All
+three are transport-claimed. The first and third are followed by LLM/Fish
+claims; the middle one has no downstream reservation. All seven total claims
+(STT 3, LLM 2, Fish 2) are one-use claims. Claim means the supported transport
+was authorized to attempt submission, not that the provider accepted or
+completed it. The alternate one-turn dashboard snapshot aligns with the final
+full chain. Ledger schema retains only numeric reservations/claims/usage and
+timestamps, not response status, capture ID, generation or cancellation reason;
+therefore the unmatched attempt and initiating interaction cannot be
+reconstructed conclusively. Operator action, duplicated/stale capture control,
+or cancelled/failed STT remain hypotheses.
+
+**Offline fix:** dashboard capture changed from a state-dependent toggle to
+explicit start/finish actions bound to backend generation and one-use random
+capture IDs. Duplicate starts, finishes, wrong IDs and stale generations fail
+closed. Reset drains queued old-generation actions; stop invalidates pending
+capture. WebSocket reconnect is observational. A bounded in-memory operational
+event list records timestamp, generation, random turn ID, provider-stage
+transition and sanitized failure reason, without conversation content. Mock
+tests validate duplicate, concurrent and stale requests, but this does not
+prove historical causality or physical/live acceptance.
+
+The running service was stopped and returned to mock mode; device 2/output 4,
+gain 4.0 remain selected. No historical ledger mutation or external request
+occurred. **Live must remain disabled**; the historical STT allowance is
+exhausted. Review `LIVE_READINESS_CHECKLIST.md`.
+
+Verification: **321 automated tests passed, 3 skipped**. Frontend typecheck,
+Next.js static production build, Python compileall, and diff whitespace check
+passed. No provider request or physical audio validation was part of this
+investigation.
+
 ## Phase 9.6.3 — Bounded live dashboard acceptance (PARTIAL PASS)
 
 The first explicitly approved live greeting completed through Groq

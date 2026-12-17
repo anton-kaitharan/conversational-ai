@@ -20,7 +20,7 @@ from santa.dialogue.groq import Config
 from santa.stt.cancellable_worker import CancellableSTTWorker
 from santa.stt.groq import GroqSTTConfig, GroqSTTError
 from santa.tts.fish_audio import MODEL_ID, VOICE_ID
-from test_cloud_dashboard_api import FakeMic, wait_for
+from test_cloud_dashboard_api import FakeMic, wait_for, start_capture, finish_capture
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -193,10 +193,9 @@ class LiveLoopbackPipelineTests(unittest.TestCase):
                 self.assertTrue(wait_for(lambda: control.snapshot()['state'] == 'LISTENING'))
                 import time
                 for index in (1, 2):
-                    control.capture()
-                    self.assertTrue(wait_for(lambda: control.snapshot()['state'] == 'CAPTURING'))
+                    capture_id = start_capture(control)
                     time.sleep(.04)
-                    control.capture()
+                    finish_capture(control, capture_id)
                     self.assertTrue(wait_for(lambda: control.snapshot()['turns'] == index, timeout=15), control.snapshot()['error'])
                     self.assertTrue(wait_for(lambda: control.snapshot()['state'] == 'LISTENING', timeout=5))
                 self.assertEqual([path for path, _ in Handler.requests], ['/stt', '/llm', '/tts'] * 2)
