@@ -2129,3 +2129,11 @@ uv run --no-sync python scripts/santa_stt.py transcribe artifacts/voice_comparis
 ```
 
 The five operator phrases and three complete Mock-TTS conversations remain pending. No live spoken phrase or full conversation is claimed by this phase.
+
+### Experimental streaming controller status
+
+The FastAPI controller has an opt-in, mock-only speculative engine when a
+caller injects an accounted loopback stream factory and fake provider
+transports. The regular `uv run --no-sync python scripts/olaf_api.py` startup
+remains sequential and does not expose the experimental engine. This backend
+checkpoint made no live requests and does not change the existing frontend.

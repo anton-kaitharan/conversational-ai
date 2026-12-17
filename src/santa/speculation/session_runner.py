@@ -35,7 +35,11 @@ class StreamingSessionRunner:
         self._turn_id = stream.turn_id
         self._generation = stream.generation
         self.event_kinds: list[str] = []
+        self.interim_transcript: str | None = None
+        self.authoritative_transcript: str | None = None
         self.task_results: dict[str, str] = {}
+        self._queue_bytes = 0
+        self._peak_buffer_bytes = 0
 
     @property
     def turn_id(self) -> str:
@@ -47,11 +51,11 @@ class StreamingSessionRunner:
 
     @property
     def buffer_bytes(self) -> int:
-        return self._queue.qsize() * self.frame_bytes
+        return self._queue_bytes
 
     @property
     def peak_buffer_bytes(self) -> int:
-        return getattr(self, '_peak_buffer_bytes', 0)
+        return self._peak_buffer_bytes
 
     async def start(self) -> None:
         if self._reader or self._closed:
@@ -67,15 +71,35 @@ class StreamingSessionRunner:
             raise RuntimeError('stale streaming generation')
         if not isinstance(pcm, bytes) or not pcm or len(pcm) % 2 or len(pcm) > self.frame_bytes:
             raise ValueError('PCM must be non-empty, aligned and at most one 80 ms frame')
-        if len(pcm) != self.frame_bytes:
-            raise ValueError('PCM submission must contain exactly one 80 ms frame')
         try:
             self._queue.put_nowait(pcm)
         except asyncio.QueueFull:
             self._error = 'audio_queue_overflow'
             await self.stop(reason='audio_queue_overflow')
             raise RuntimeError('streaming audio queue is full; turn was cancelled') from None
-        self._peak_buffer_bytes = max(self.peak_buffer_bytes, self._queue.qsize() * self.frame_bytes)
+        self._queue_bytes += len(pcm)
+        self._peak_buffer_bytes = max(self.peak_buffer_bytes, self._queue_bytes)
+
+    async def submit_pcm_backpressured(self, pcm: bytes, *, generation: int,
+                                       timeout: float = 5.0) -> None:
+        """Wait within a bound for queue capacity when submitting a captured clip."""
+        if self._closed or self._finishing:
+            raise RuntimeError('streaming runner is not accepting audio')
+        if generation != self._generation:
+            raise RuntimeError('stale streaming generation')
+        if (not isinstance(pcm, bytes) or not pcm or len(pcm) % 2
+                or len(pcm) > self.frame_bytes):
+            raise ValueError('PCM must be non-empty, aligned and at most one 80 ms frame')
+        try:
+            await asyncio.wait_for(self._queue.put(pcm), timeout=timeout)
+        except asyncio.TimeoutError:
+            self._error = 'audio_queue_backpressure_timeout'
+            await self.stop(reason='audio_queue_backpressure_timeout')
+            raise RuntimeError('streaming audio queue did not drain before its deadline') from None
+        if self._closed or generation != self._generation:
+            raise RuntimeError('streaming generation changed while queueing audio')
+        self._queue_bytes += len(pcm)
+        self._peak_buffer_bytes = max(self._peak_buffer_bytes, self._queue_bytes)
 
     async def finish_audio(self, *, generation: int) -> None:
         if generation != self._generation:
@@ -93,6 +117,7 @@ class StreamingSessionRunner:
                     await self.stream.end_audio(self.session._token)
                     self.task_results['writer'] = 'finished'
                     return
+                self._queue_bytes = max(0, self._queue_bytes - len(frame))
                 await self.session.send_audio(frame)
         except asyncio.CancelledError:
             self.task_results['writer'] = 'cancelled'
@@ -107,6 +132,11 @@ class StreamingSessionRunner:
         try:
             async for event in self.stream.events():
                 self.event_kinds.append(event.kind.value)
+                if event.text is not None:
+                    if event.kind.value == 'end_of_turn':
+                        self.authoritative_transcript = event.text
+                    elif event.kind.value in {'interim', 'revision', 'eager_end_of_turn'}:
+                        self.interim_transcript = event.text
                 await self.session.dispatch(event)
             self.task_results['reader'] = 'finished'
         except asyncio.CancelledError:
@@ -195,6 +225,7 @@ class StreamingSessionRunner:
         self._drain_queue()
 
     def _drain_queue(self) -> None:
+        self._queue_bytes = 0
         while True:
             try:
                 self._queue.get_nowait()

@@ -293,3 +293,29 @@ prototype. Synthetic test strings and PCM are process-memory test fixtures.
 focused speculation/Flux tests passed. These are mocked protocol and coordinator
 tests only. Production remains mock-only; the historical live-turn incident
 still blocks live execution.
+
+## Phase 9.7.6A.2 — controller mock acceptance
+
+- [x] FastAPI controller can opt into the existing asynchronous runner/bridge;
+  sequential remains the default and production CloudPipeline remains intact.
+- [x] Engine changes require a stopped controller and released worker/loop.
+  The experimental engine is unavailable unless a backend factory is injected
+  and provider mode is mock.
+- [x] Accounted stream validation requires mock scope, matching turn and
+  generation, and a literal loopback Flux endpoint. Invalid factory output
+  fails before PCM/provider submission and releases the turn's unused hold.
+- [x] TestClient verifies manual captured PCM through loopback Flux, authorized
+  fake Groq/Fish, authoritative EOT, exactly one playback/history commit,
+  REST/WebSocket state, stop and post-cleanup engine switching.
+- [x] Reset during Fish synthesis, stop during claimed Groq work, dropped
+  capture rejection and unaccounted stream rejection are covered. Sequential
+  mode remains the default.
+- [x] Focused controller/runner/Flux/budget/coordinator suite: **113 passed**;
+  full applicable offline suite: **503 passed, 3 skipped**. Compileall,
+  `uv lock --check`, and `git diff --check` passed under the loopback guard.
+- [ ] Frontend controls/display, stock launcher factory injection, live
+  provider integration and physical streaming acceptance remain separate work.
+
+No live provider request, allowance creation, historical ledger modification,
+model load or dependency installation occurred. The loopback test guard is not
+an OS firewall or a sandbox for arbitrary trusted Python code.

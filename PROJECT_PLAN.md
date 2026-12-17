@@ -1382,3 +1382,49 @@ The installed Silero loader also imported PyTorch even with `onnx=True`. The ada
 **Verification status (2026-12-06):** **165 tests passed; one actual ONNX test skipped** because available RAM was below its existing 3.0 GiB gate. `compileall`, dashboard ID bindings and `git diff --check` passed. Read-only current RAM samples were **1.34 GiB** and **2.24 GiB**, below the existing 3.0 GiB speech worker requirement, 2.5 GiB runtime floor and 3.5 GiB sequential Qwen preflight. No cached Whisper inference, operator-assisted measurement, spoken phrase, Qwen inference or three-turn conversation was performed. No API request, model download, dependency installation or resource-threshold change occurred.
 
 **Operator follow-up:** restart dashboard with Ctrl+C in its original PowerShell window, then `uv run --no-sync python scripts/santa_dashboard.py`. With Santa stopped, select the currently enumerated **Microphone (Realtek(R) Audio), MME** device (device 2), measure silence for four seconds, then normal speech for four seconds saying “Hello Santa, how are you?”. Report displayed raw and gained RMS, channel levels, mono retention, clipping and SNR before considering the suggested settings. At **3.5 GiB or more free RAM**, run `uv run --no-sync python scripts/santa_stt.py transcribe artifacts/voice_comparison/am_santa_speed_1.wav --language en` to test cached English recognition separately. Only then proceed to the five operator-spoken phrases and three real Mock-TTS conversations; none is currently marked complete.
+
+## Phase 9.7.6A.2 — FastAPI controller integration (offline mock scope)
+
+The existing `SessionController` can now opt into the standalone asynchronous
+`StreamingSessionRunner` through an injected `StreamingSessionBridge`. The
+sequential `CloudPipeline` remains the default and its execution branch is
+unchanged. The engine can be changed only while stopped and after worker and
+event-loop resources have exited. The speculative option is not advertised
+when no backend factory is injected, and it is restricted to mock mode.
+
+For the experimental path, the controller retains sole microphone ownership,
+uses the existing manual capture lifecycle and converts captured samples to
+bounded little-endian PCM16 frames. One owned asyncio loop runs the bridge;
+backpressure is bounded, dropped capture frames are rejected before stream
+creation, and processing/playback remains half-duplex. Reset/stop invalidate
+the generation and wait for bounded bridge cleanup. Only coordinator-committed
+history is copied into controller history; provisional transcript and draft
+metadata are exposed separately through REST/WebSocket snapshots. The bridge
+rejects unaccounted streams, non-mock capabilities, mismatched session or
+generation, and non-loopback endpoints before transport use. A failed stream
+factory resets its just-created coordinator turn so protected capacity is not
+stranded.
+
+**Offline controller acceptance:** the focused controller, runner, Flux,
+budget, adapter and coordinator suite passed **113 tests** under the documented
+loopback network guard; the full applicable offline regression suite passed
+**503 tests, 3 skipped**. `compileall`, `uv lock --check`, and `git diff --check`
+passed. The FastAPI TestClient path verifies engine selection,
+manual capture, synthetic PCM submission, Eager and authoritative EOT,
+one authorized fake Groq request, one authorized fake Fish request, one
+committed playback/history update, REST/WebSocket state, stop and engine
+switch after cleanup. Reset during Fish work, stop during claimed Groq work,
+dropped-frame rejection, unaccounted stream rejection, and the unchanged
+sequential default are covered. No external provider or real WebSocket request
+was made; no physical audio acceptance is claimed here.
+
+The stock `scripts/olaf_api.py` launcher does not inject an experimental stream
+factory, so it continues to expose only the sequential engine. This is
+intentional: the experimental path becomes selectable only when an application
+injects an explicitly accounted mock loopback stream factory and fake provider
+transports. Next.js control surfaces, dashboard frontend display for streaming
+state, production provider wiring, and live/physical streaming acceptance are
+still out of scope. Historical live-incident status is unchanged and live
+execution remains disabled. Pytest emitted only the known plugin assertion
+rewrite warning because the offline guard was imported through `PYTHONPATH`
+and explicitly enabled as a pytest plugin.

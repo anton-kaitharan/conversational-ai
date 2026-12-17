@@ -555,3 +555,43 @@ This checkpoint does not wire the runner into FastAPI or Next.js. Controller
 ownership, engine selection while stopped, REST/WebSocket state publication,
 and frontend acceptance remain required before any dashboard exposure.
 Production remains sequential, live-disabled, and unchanged.
+
+### Phase 9.7.6A.2 — FastAPI controller bridge (offline only)
+
+`SessionController` can opt into `StreamingSessionBridge`, which owns one
+`StreamingSessionRunner` per manually finalized capture while the existing
+controller continues to own the microphone and session generation. The bridge
+reuses the existing coordinator, durable mock accounting, Flux adapter and
+provider request builders. The controller's existing sequential
+`CloudPipeline` branch remains unchanged and default. Engine selection is
+stopped-only; unavailable factories are not advertised and speculative
+selection is rejected in live mode.
+
+Captured processed samples are converted to bounded aligned PCM16 chunks and
+submitted with bounded queue backpressure. Capture drop counts are checked
+before a stream is opened. During remote/mock processing and playback, the
+controller does not read microphone blocks; it discards pending blocks before
+returning to LISTENING. Generation checks reject late results after reset/stop.
+REST and WebSocket snapshots expose stream connection, interim and
+transcription-final text, coordinator draft/commit status, provider attempts,
+queue occupancy, protected capacity, and cleanup state. Only a completed
+coordinator turn updates committed history.
+
+The bridge fails closed unless the injected stream is the accounted adapter
+with mock-scope budget and capability, matching session/turn/generation, and a
+literal loopback endpoint. Failed factory/validation resets the new turn and
+releases unused protection. This application-level check does not sandbox
+arbitrary Python code or malicious injected transports; test transports remain
+explicitly injected. Live transport authorization remains separate and is not
+reachable through the mock-only controller path.
+
+**Offline verification:** **113 focused tests and 503 full-suite tests passed**
+(3 skipped) with the offline network guard, including end-to-end FastAPI TestClient execution, reset/stop
+races, dropped-frame rejection, factory/authorization rejection, runner cleanup,
+Flux, budgets and coordinator regressions. No cloud request, real WebSocket,
+physical audio, local neural model or frontend change was involved. The stock
+`olaf_api.py` launcher does not inject this test-oriented mock stream factory;
+therefore the stock dashboard still lists sequential only. Frontend controls
+and streaming-state presentation are not part of this checkpoint. Python
+compileall, `uv lock --check`, and `git diff --check` passed. The only pytest
+warning was the guard plugin's existing assertion-rewrite warning.

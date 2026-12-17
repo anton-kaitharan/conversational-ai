@@ -24,6 +24,7 @@ class AudioConfig(BaseModel):
     gain: float = Field(default=1.0, ge=.1, le=4)
     cached_playback: bool = False
     mode: Literal['mock', 'live'] = 'mock'
+    engine: Literal['sequential', 'speculative_streaming'] = 'sequential'
 
 
 class CaptureAction(BaseModel):
@@ -78,6 +79,8 @@ def create_app(controller: SessionController | None = None) -> FastAPI:
         live_status = configuration_status()
         live_status['live_enabled'] = control._live_factory is not None
         return {'audio': control.config(), 'mode': control.config()['mode'], 'capture': 'manual', 'playback': 'buffered',
+                'engine': control.config()['engine'],
+                'engine_options': control.snapshot()['engine_options'],
                 'providers': {'stt': 'Groq whisper-large-v3-turbo', 'llm': 'Groq openai/gpt-oss-20b',
                               'tts': 'Fish Audio s3-pro-free'},
                 'live_enabled': control._live_factory is not None, 'live_configuration': live_status}
