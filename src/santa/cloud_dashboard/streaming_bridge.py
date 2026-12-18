@@ -16,6 +16,8 @@ from urllib.parse import urlsplit
 from santa.speculation.accounted_flux import _BudgetedFlux
 from santa.speculation.coordinator import SpeculationCoordinator
 from santa.speculation.session_runner import StreamingSessionRunner
+from santa.speculation.contracts import TranscriptEvent, TranscriptEventKind
+from santa.cloud_dashboard.transcript_wake import WakeDecision
 
 
 class StreamingSessionBridge:
@@ -30,6 +32,7 @@ class StreamingSessionBridge:
         self._closed = False
         self._stt_attempts = 0
         self._playback_handoffs = 0
+        self._consumed_wakes: set[tuple[int, str]] = set()
 
     async def run_turn(self, frames: Sequence[bytes]) -> StreamingSessionRunner:
         runner = await self._start_runner()
@@ -43,6 +46,36 @@ class StreamingSessionBridge:
             return runner
         except BaseException:
             await runner.stop(reason='controller_turn_failed')
+            raise
+
+    async def run_authoritative_text(self, decision: WakeDecision, *, generation: int,
+                                     valid: Callable[[], bool]) -> None:
+        """Run accepted wake text through protected final response without another STT call."""
+        if (self._closed or not valid() or not isinstance(decision, WakeDecision)
+                or not decision.accepted or not decision.turn_id or decision.generation != generation):
+            raise RuntimeError('An accepted wake from the active session is required')
+        key = (generation, decision.turn_id)
+        if key in self._consumed_wakes or len(self._consumed_wakes) >= 1024:
+            raise RuntimeError('Wake decision was already consumed or the session is full')
+        self._consumed_wakes.add(key)
+        text = decision.question or 'Hello Olaf, please greet me.'
+        turn_id, generation = await self.coordinator.begin_turn()
+        try:
+            if not valid():
+                raise RuntimeError('Accepted wake belongs to a stale session')
+            await self.coordinator.handle_event(TranscriptEvent(
+                turn_id, generation, 0, TranscriptEventKind.END_OF_TURN, text=text))
+            turn = self.coordinator._turn
+            terminal = (turn.eot_task or turn.fallback_task) if turn else None
+            if terminal is not None:
+                await asyncio.wait_for(asyncio.shield(terminal), timeout=20.0)
+            state = self.coordinator.state
+            if not state or state.status.value != 'complete' or state.playback_count != 1:
+                raise RuntimeError('Accepted wake response did not complete')
+            self._record_handoff()
+        except BaseException:
+            if self.coordinator.state and self.coordinator.state.turn_id == turn_id:
+                await self.coordinator.reset()
             raise
 
     async def run_streaming_turn(self, frames: AsyncIterable[bytes], *,

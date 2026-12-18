@@ -1,5 +1,16 @@
 # Cloud dashboard live-readiness checklist
 
+## Cloud wake controller — offline mock verification complete
+
+- [x] Mock-only controller routes candidate speech to a separately budgeted,
+  accounted loopback Flux stream before the response coordinator. Final wake
+  text is required before a greeting or question response can be generated.
+- [x] Offline tests cover accepted and rejected candidates, immediate question
+  preservation, reset/stop, dropped audio, disconnect, overflow, inactivity,
+  and wake allowance exhaustion. Full suite: 543 passed, 1 skipped.
+- [ ] Real cloud wake execution, its privacy disclosure, physical wake accuracy,
+  event-site privacy review and live authorization remain outstanding.
+
 ## Hands-free lifecycle — offline mock only (2026-12-18)
 
 - [x] Manual capture remains default; automatic mode is unavailable without an

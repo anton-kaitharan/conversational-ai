@@ -250,10 +250,11 @@ def _canonical_destination(destination: str, model: str) -> str:
     parsed = urlsplit(destination)
     query = parse_qs(parsed.query, keep_blank_values=True)
     allowed = {'model', 'encoding', 'sample_rate', 'keyterm', 'eot_threshold',
-               'eager_eot_threshold', 'eot_timeout_ms'}
+               'eager_eot_threshold', 'eot_timeout_ms', 'mip_opt_out'}
     if (parsed.path != '/v2/listen' or parsed.fragment or parsed.username or parsed.password
             or set(query) - allowed or query.get('model') != [model]
             or query.get('encoding') != ['linear16'] or query.get('sample_rate') != ['16000']
+            or ('mip_opt_out' in query and query['mip_opt_out'] != ['true'])
             or any(len(query.get(name, [])) > 1 for name in allowed - {'keyterm'})):
         raise BudgetError('Invalid streaming destination')
     if parsed.scheme == 'wss' and parsed.hostname == 'api.deepgram.com' and parsed.port is None:
@@ -272,6 +273,7 @@ def _canonical_destination(destination: str, model: str) -> str:
                 eot_threshold=float(query['eot_threshold'][0]) if 'eot_threshold' in query else None,
                 eager_eot_threshold=float(query['eager_eot_threshold'][0]) if 'eager_eot_threshold' in query else None,
                 eot_timeout_ms=int(query['eot_timeout_ms'][0]) if 'eot_timeout_ms' in query else None,
+                mip_opt_out='mip_opt_out' in query,
                 endpoint=f'{parsed.scheme}://{parsed.netloc}{parsed.path}')
             if config.websocket_url() == destination:
                 return destination

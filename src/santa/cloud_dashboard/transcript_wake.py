@@ -13,6 +13,8 @@ _WAKE = re.compile(r'^\s*(?:hi|hey)[,\s]+olaf\b[\s,!.?:;—-]*', re.IGNORECASE)
 class WakeDecision:
     accepted: bool
     question: str = ''
+    turn_id: str = ''
+    generation: int = -1
 
 
 class AuthoritativeWakeGate:
@@ -39,7 +41,7 @@ class AuthoritativeWakeGate:
         if match is None:
             return WakeDecision(False)
         self.active = True
-        return WakeDecision(True, text[match.end():].strip())
+        return WakeDecision(True, text[match.end():].strip(), event.turn_id, event.generation)
 
     def reset(self, generation: int) -> None:
         if generation <= self.generation:

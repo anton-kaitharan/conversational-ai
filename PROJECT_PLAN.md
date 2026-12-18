@@ -1,5 +1,14 @@
 # Project plan
 
+## Phase 9.7.8.2A — cloud wake controller (offline mock integration complete)
+
+The mock-only controller can route local energy-detected candidates to a
+separately budgeted loopback Flux stream with model-improvement opt-out, then
+pass an accepted final question to the existing protected response path. No
+live cloud wake path is enabled. The controller acceptance suite passes in
+mock-only scope; physical wake accuracy and privacy review remain pending.
+See `docs/cloud-wake-assessment.md`.
+
 ## Hands-free continuous conversation — mock lifecycle implemented; real wake pending
 
 **Offline mock acceptance complete; production hands-free acceptance remains

@@ -51,9 +51,12 @@ class FluxConfig:
     eot_threshold: float | None = None
     eager_eot_threshold: float | None = None
     eot_timeout_ms: int | None = None
+    mip_opt_out: bool = False
     endpoint: str = FLUX_ENDPOINT
 
     def __post_init__(self) -> None:
+        if type(self.mip_opt_out) is not bool:
+            raise ValueError('mip_opt_out must be a boolean')
         parsed_endpoint = urlsplit(self.endpoint)
         endpoint_ok = (parsed_endpoint.scheme == "wss" and parsed_endpoint.hostname == "api.deepgram.com"
                        and parsed_endpoint.path == "/v2/listen" and parsed_endpoint.port is None
@@ -94,6 +97,8 @@ class FluxConfig:
             ("sample_rate", str(self.sample_rate)),
         ]
         params.extend(("keyterm", term) for term in self.keyterms)
+        if self.mip_opt_out:
+            params.append(("mip_opt_out", "true"))
         for name in ("eot_threshold", "eager_eot_threshold", "eot_timeout_ms"):
             value = getattr(self, name)
             if value is not None:

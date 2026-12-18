@@ -83,7 +83,8 @@ class SessionController:
     """Microphone is owned by one worker. All visitor data remains in memory."""
     def __init__(self, *, capture_factory=None, providers=None, mock_ledger=None, mock_allowances=None,
                  live_ledger=None, live_allowances=None, live_factory=None, streaming_factory=None,
-                 physical_audio_mock: bool = False, handsfree_driver=None,
+                 physical_audio_mock: bool = False, handsfree_driver=None, wake_stream_factory=None,
+                 wake_budget_status=None,
                  inactivity_timeout_seconds: float = 30.0):
         from santa.cloud_dashboard.audio_checks import AudioChecks
         self.audio_checks = AudioChecks()
@@ -103,6 +104,11 @@ class SessionController:
             raise ValueError('Inactivity timeout must be between 0.01 and 3600 seconds')
         self._inactivity_timeout_seconds = float(inactivity_timeout_seconds)
         self._handsfree_driver = handsfree_driver
+        self._wake_stream_factory = wake_stream_factory
+        self._wake_budget_status = wake_budget_status
+        self._wake_metrics = {'attempts': 0, 'accepted': 0, 'rejected': 0,
+                              'audio_ms': 0, 'connection_ms': 0, 'remaining_attempts': 0,
+                              'failure': None}
         self._handsfree_state = 'STOPPED'
         self._handsfree_completed_turns = 0
         self._handsfree_wake_count = 0
@@ -177,8 +183,12 @@ class SessionController:
                     raise RuntimeError('Speculative streaming backend is unavailable on this server')
                 if updated['mode'] != 'mock':
                     raise RuntimeError('Speculative streaming is available only with mock providers')
-            if updated['capture_mode'] not in ('manual', 'automatic'):
+            if updated['capture_mode'] not in ('manual', 'automatic', 'cloud_wake_mock'):
                 raise ValueError('Unsupported capture mode')
+            if updated['capture_mode'] == 'cloud_wake_mock' and (
+                    updated['mode'] != 'mock' or self._wake_stream_factory is None
+                    or updated['engine'] != 'speculative_streaming'):
+                raise RuntimeError('Cloud wake mock requires the accounted mock streaming runtime')
             if updated['capture_mode'] == 'automatic':
                 if updated['mode'] != 'mock' or self._handsfree_driver is None:
                     raise RuntimeError('Automatic wake-word mode is unavailable; configure a supported local wake-word detector first')
@@ -192,8 +202,12 @@ class SessionController:
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
+            try:
+                wake_allowance = self._wake_budget_status() if self._wake_budget_status else None
+            except Exception:
+                wake_allowance = {'status': 'unavailable'}
             state = self._life.state.value if self._state == 'ACTIVE' and self._life else self._state
-            if self._state == 'ACTIVE' and self._config['capture_mode'] == 'automatic':
+            if self._state == 'ACTIVE' and self._config['capture_mode'] in ('automatic', 'cloud_wake_mock'):
                 state = self._handsfree_state
             streaming = dict(self._streaming_state)
             speculative_available = self._streaming_factory is not None
@@ -213,6 +227,7 @@ class SessionController:
                     'mock_wake_available': self._handsfree_driver is not None,
                     'handsfree_completed_turns': self._handsfree_completed_turns,
                     'handsfree_wake_count': self._handsfree_wake_count,
+                    'wake_diagnostics': {**self._wake_metrics, 'allowance': wake_allowance},
                     'physical_audio_mock': self._physical_audio_mock,
                     'engine_options': ['sequential'] + (['speculative_streaming']
                         if self._streaming_factory is not None else []),
@@ -286,7 +301,7 @@ class SessionController:
             if self.audio_checks.busy(): raise RuntimeError('Wait for the audio check to finish')
             if self._config['engine'] == 'speculative_streaming' and self._config['mode'] != 'mock':
                 raise RuntimeError('Speculative streaming is available only with mock providers')
-            if self._config['capture_mode'] == 'automatic' and (
+            if self._config['capture_mode'] in ('automatic', 'cloud_wake_mock') and (
                     self._handsfree_driver is None or self._config['mode'] != 'mock' or
                     self._config['engine'] != 'speculative_streaming'):
                 raise RuntimeError('Hands-free execution requires the injected mock wake driver and accounted mock stream')
@@ -310,7 +325,7 @@ class SessionController:
             self._current_turn_id = None
             self._streaming_state = {'cleanup_status': 'starting'}
             self._handsfree_state = ('WAITING_FOR_WAKE_WORD'
-                                     if self._config['capture_mode'] == 'automatic' else 'STOPPED')
+                                     if self._config['capture_mode'] in ('automatic', 'cloud_wake_mock') else 'STOPPED')
             self._handsfree_completed_turns = 0
             self._handsfree_wake_count = 0
             if self._handsfree_driver is not None:
@@ -404,7 +419,7 @@ class SessionController:
                 self._publish_streaming_state(bridge, generation=generation)
             elif engine is not None:
                 engine.reset()
-            if self._config['capture_mode'] == 'automatic' and self._handsfree_driver is not None:
+            if self._config['capture_mode'] in ('automatic', 'cloud_wake_mock') and self._handsfree_driver is not None:
                 self._handsfree_driver.rearm()
                 self._set_handsfree_state('WAITING_FOR_WAKE_WORD', reason='operator_reset')
             if self._config['capture_mode'] == 'manual':
@@ -613,7 +628,7 @@ class SessionController:
                 self._rms = 0.0
                 self._capture_id = None; self._capture_phase = 'idle'
                 self._current_turn_id = None
-                if self._state != 'ERROR': self._state = 'STOPPED'
+                if self._state not in ('ERROR', 'BUDGET_EXHAUSTED'): self._state = 'STOPPED'
                 self._event('session_stopped', generation=self._generation)
 
     def _run_speculative_session(self, mic, life) -> None:
@@ -668,7 +683,7 @@ class SessionController:
                 self._life, self._engine = life, None
                 self._state = 'ACTIVE'
                 self._streaming_state = {'cleanup_status': 'owned', 'streaming_connection': 'idle'}
-            if self._config['capture_mode'] == 'automatic':
+            if self._config['capture_mode'] in ('automatic', 'cloud_wake_mock'):
                 self._run_mock_handsfree(mic, life, bridge, loop, session_generation)
                 return
             samples, raw = array.array('f'), array.array('f')
@@ -835,6 +850,8 @@ class SessionController:
             if bridge is not None:
                 try:
                     asyncio.run_coroutine_threadsafe(bridge.stop(), loop).result(timeout=4.0)
+                    with self._lock:
+                        self._streaming_state['cleanup_status'] = 'released'
                 except Exception:
                     with self._lock:
                         self._streaming_state['cleanup_status'] = 'failed'
@@ -872,6 +889,8 @@ class SessionController:
         """
         from santa.audio.endpoint import EnergyEndpoint
         from santa.speculation.deepgram_flux import PCMFrameBuffer
+        from santa.cloud_dashboard.transcript_wake import AuthoritativeWakeGate
+        from santa.cloud_dashboard.wake_candidate import transcribe_wake_candidate
 
         driver = self._handsfree_driver
         if driver is None:
@@ -880,7 +899,16 @@ class SessionController:
         wake_pre = deque(maxlen=endpoint.config.pre_roll_ms // endpoint.config.frame_ms)
         pending = array.array('f')
         active_conversation = False
-        schedule_next = False
+        cloud_wake = self._config['capture_mode'] == 'cloud_wake_mock'
+        gate = AuthoritativeWakeGate(generation)
+        schedule_next = cloud_wake and driver.scripted
+        if cloud_wake:
+            wake_budget = self._wake_budget_status() if self._wake_budget_status else None
+            with self._lock:
+                self._wake_metrics = {'attempts': 0, 'accepted': 0, 'rejected': 0,
+                                      'audio_ms': 0, 'connection_ms': 0,
+                                      'remaining_attempts': wake_budget['remaining_requests'] if wake_budget else 0,
+                                      'failure': None}
         last_activity = 0.0
         self._set_handsfree_state('WAITING_FOR_WAKE_WORD', reason='mock_listener_armed')
 
@@ -927,6 +955,7 @@ class SessionController:
             while not self._stop.is_set():
                 if generation != self._generation:
                     generation = self._generation
+                    gate.reset(generation)
                     life.stop()
                     life.start()
                     driver.rearm()
@@ -934,7 +963,7 @@ class SessionController:
                     mic.discard_pending()
                     active_conversation = schedule_next = False
                     self._set_handsfree_state('WAITING_FOR_WAKE_WORD', reason='generation_reset')
-                if active_conversation and schedule_next:
+                if (active_conversation or cloud_wake) and schedule_next:
                     # Only the synthetic fixture schedules speech. A physical
                     # source would simply wait for the next speech onset.
                     driver.start_next_turn(mic)
@@ -954,7 +983,7 @@ class SessionController:
                 while len(pending) >= 320 and not self._stop.is_set():
                     frame = pending[:320]
                     del pending[:320]
-                    if not active_conversation:
+                    if not active_conversation and not cloud_wake:
                         wake_pre.append(frame)
                         pcm = _pcm16_frames(frame, 640)[0]
                         if driver.process_wake(pcm) is None:
@@ -973,6 +1002,8 @@ class SessionController:
                         continue
                     endpoint.feed(frame)
                     if not endpoint.active:
+                        if not active_conversation:
+                            continue
                         if time.monotonic() - last_activity >= self._inactivity_timeout_seconds:
                             asyncio.run_coroutine_threadsafe(bridge.reset(), loop).result(timeout=4.0)
                             self._publish_streaming_state(bridge, generation=generation)
@@ -984,7 +1015,14 @@ class SessionController:
                             self._event('visitor_session_expired', generation=generation,
                                         reason='inactivity_timeout')
                             driver.rearm(); endpoint.reset(); wake_pre.clear()
-                            active_conversation = schedule_next = False
+                            if cloud_wake and self._wake_metrics['remaining_attempts'] <= 0:
+                                with self._lock:
+                                    self._handsfree_state = self._state = 'BUDGET_EXHAUSTED'
+                                    self._wake_metrics['failure'] = 'wake_allowance_exhausted'
+                                return
+                            gate = AuthoritativeWakeGate(generation)
+                            active_conversation = False
+                            schedule_next = cloud_wake and driver.scripted
                             self._set_handsfree_state('WAITING_FOR_WAKE_WORD',
                                                       reason='visitor_session_cleared')
                         continue
@@ -999,8 +1037,84 @@ class SessionController:
                     started = time.monotonic()
                     valid = lambda: (not self._stop.is_set() and generation == self._generation
                                      and mic.dropped_frames == dropped)
-                    future = asyncio.run_coroutine_threadsafe(bridge.run_streaming_turn(
-                        captured_frames(initial, remainder, dropped), validate_end=valid), loop)
+                    if cloud_wake and not active_conversation:
+                        from santa.cloud_dashboard.budget import BudgetError
+                        with self._lock:
+                            if self._wake_metrics['remaining_attempts'] <= 0:
+                                self._handsfree_state = self._state = 'BUDGET_EXHAUSTED'
+                                self._wake_metrics['failure'] = 'wake_allowance_exhausted'
+                                return
+                        self._set_handsfree_state('CANDIDATE_SPEECH')
+                        ident = uuid.uuid4().hex
+                        try:
+                            stream = self._wake_stream_factory(ident, generation)
+                        except BudgetError:
+                            with self._lock:
+                                self._handsfree_state = self._state = 'BUDGET_EXHAUSTED'
+                                self._wake_metrics['failure'] = 'wake_allowance_exhausted'
+                            return
+                        with self._lock:
+                            self._wake_metrics['attempts'] += 1
+                            self._wake_metrics['remaining_attempts'] -= 1
+                        self._set_handsfree_state('WAKE_TRANSCRIPTION')
+                        future = asyncio.run_coroutine_threadsafe(transcribe_wake_candidate(
+                            stream, captured_frames(initial, remainder, dropped), gate,
+                            current_generation=lambda: self._generation, valid_audio=valid), loop)
+                        while not future.done() and valid():
+                            time.sleep(.01)
+                        if not future.done():
+                            future.cancel()
+                            if self._stop.is_set():
+                                break
+                            if generation == self._generation and mic.dropped_frames != dropped:
+                                with self._lock:
+                                    self._wake_metrics['failure'] = 'dropped_audio'
+                                self._event('capture_rejected', generation=generation, reason='dropped_audio')
+                                dropped_seen = mic.dropped_frames
+                                mic.discard_pending(); endpoint.reset(); pending = array.array('f')
+                                self._set_handsfree_state('WAITING_FOR_WAKE_WORD')
+                            continue
+                        try:
+                            decision = future.result()
+                        except Exception:
+                            if self._stop.is_set() or generation != self._generation:
+                                break
+                            if mic.dropped_frames != dropped:
+                                with self._lock:
+                                    self._wake_metrics['failure'] = 'dropped_audio'
+                                self._event('capture_rejected', generation=generation, reason='dropped_audio')
+                                dropped_seen = mic.dropped_frames
+                                mic.discard_pending(); endpoint.reset(); pending = array.array('f')
+                                self._set_handsfree_state('WAITING_FOR_WAKE_WORD')
+                                continue
+                            with self._lock:
+                                self._wake_metrics['failure'] = 'wake_transcription_failed'
+                            raise RuntimeError('Wake candidate failed') from None
+                        if not valid():
+                            break
+                        usage = stream.transport.budget.status(stream.transport.capability.reservation_id)
+                        with self._lock:
+                            self._wake_metrics['connection_ms'] += int(usage['elapsed_ms'])
+                            self._wake_metrics['audio_ms'] += int(usage['handed_bytes']) // 32
+                            self._wake_metrics['accepted' if decision.accepted else 'rejected'] += 1
+                        self._set_handsfree_state('WAKE_DECISION')
+                        mic.discard_pending(); pending = array.array('f')
+                        if not decision.accepted:
+                            with self._lock:
+                                if self._wake_metrics['remaining_attempts'] <= 0:
+                                    self._handsfree_state = self._state = 'BUDGET_EXHAUSTED'
+                                    self._wake_metrics['failure'] = 'wake_allowance_exhausted'
+                                    return
+                            self._set_handsfree_state('WAITING_FOR_WAKE_WORD')
+                            schedule_next = driver.scripted
+                            break
+                        active_conversation = True
+                        self._handsfree_wake_count += 1
+                        future = asyncio.run_coroutine_threadsafe(bridge.run_authoritative_text(
+                            decision, generation=generation, valid=valid), loop)
+                    else:
+                        future = asyncio.run_coroutine_threadsafe(bridge.run_streaming_turn(
+                            captured_frames(initial, remainder, dropped), validate_end=valid), loop)
                     while not future.done() and not self._stop.is_set() and generation == self._generation:
                         snapshot = bridge.snapshot()
                         draft = snapshot.get('draft_status')
@@ -1011,7 +1125,9 @@ class SessionController:
                         time.sleep(.01)
                     if not future.done():
                         future.cancel()
-                        break
+                        if self._stop.is_set():
+                            break
+                        continue
                     try:
                         future.result()
                     except Exception:

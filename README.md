@@ -1,6 +1,17 @@
 # Conversational Santa
 
+The experimental cloud-wake controller path is currently restricted to
+injected loopback mock infrastructure. It is under offline verification and is
+not available for live provider execution. See `docs/cloud-wake-assessment.md`.
+
 ## Hands-free continuous conversation: offline mock checkpoint
+
+The experimental cloud-wake controller path is now integrated for offline
+mock tests: a local energy candidate opens only a separately budgeted,
+accounted loopback Flux STT fixture; only its authoritative accepted wake text
+can enter the protected response path. It does not enable live Deepgram, Groq,
+or Fish requests and does not prove physical wake accuracy. See
+`docs/cloud-wake-assessment.md`.
 
 The dashboard now has a **mock-only hands-free lifecycle** for acceptance:
 activate once, simulate `Hi Olaf`/`Hey Olaf`, automatically run ten scripted

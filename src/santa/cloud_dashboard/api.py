@@ -23,7 +23,7 @@ class AudioConfig(BaseModel):
     cached_playback: bool = False
     mode: Literal['mock', 'live'] = 'mock'
     engine: Literal['sequential', 'speculative_streaming'] = 'sequential'
-    capture_mode: Literal['manual', 'automatic'] = 'manual'
+    capture_mode: Literal['manual', 'automatic', 'cloud_wake_mock'] = 'manual'
 
 
 class CaptureAction(BaseModel):

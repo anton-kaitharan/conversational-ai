@@ -144,7 +144,8 @@ class LocalFluxFixture:
 
     transcript = 'Hello Olaf, how are you?'
 
-    def __init__(self, transcripts: tuple[str, ...] | None = None, *, natural_eot: bool = False):
+    def __init__(self, transcripts: tuple[str, ...] | None = None, *, natural_eot: bool = False,
+                 eager_transcript: str | None = None):
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._run_loop, daemon=True,
                                         name='olaf-local-flux-fixture')
@@ -156,6 +157,7 @@ class LocalFluxFixture:
         self._connection_count = 0
         self._transcripts = transcripts or (self.transcript,)
         self._natural_eot = natural_eot
+        self._eager_transcript = eager_transcript
         self._thread.start()
         if not self._ready.wait(3.0):
             raise RuntimeError('Local Flux fixture did not start')
@@ -212,7 +214,8 @@ class LocalFluxFixture:
                     emitted = True
                     for sequence, event in ((1, 'EagerEndOfTurn'), (2, 'EndOfTurn')):
                         await socket.send(json.dumps({'type': 'TurnInfo', 'sequence_id': sequence,
-                            'turn_index': 0, 'event': event, 'transcript': transcript}))
+                            'turn_index': 0, 'event': event,
+                            'transcript': self._eager_transcript if event == 'EagerEndOfTurn' and self._eager_transcript else transcript}))
                 continue
             try:
                 control = json.loads(message)
@@ -296,15 +299,22 @@ class MockStreamingRuntime:
     def __init__(self, project_root: Path, *, physical_audio: bool = False,
                  input_device: int | None = None, output_device: int | None = None,
                  gain: float = 1.0, playback=None, handsfree_mock: bool = False,
+                 cloud_wake_mock: bool = False, wake_transcripts: tuple[str, ...] | None = None,
+                 wake_eager_transcript: str | None = None,
                  inactivity_timeout_seconds: float = 30.0):
         cache_root = project_root / '.cache'
         cache_root.mkdir(parents=True, exist_ok=True)
         self._temporary = tempfile.TemporaryDirectory(prefix='olaf-mock-streaming-', dir=cache_root)
         self.fixture: LocalFluxFixture | None = None
+        self.wake_fixture: LocalFluxFixture | None = None
         try:
+            handsfree_mock = handsfree_mock or cloud_wake_mock
             self.fixture = LocalFluxFixture(HANDS_FREE_MOCK_TRANSCRIPTS if handsfree_mock else None,
                                             natural_eot=handsfree_mock)
-            self.handsfree_driver = (MockHandsFreeDriver(len(HANDS_FREE_MOCK_TRANSCRIPTS),
+            if cloud_wake_mock:
+                self.wake_fixture = LocalFluxFixture(wake_transcripts or ('Hi Olaf',), natural_eot=True,
+                                                     eager_transcript=wake_eager_transcript)
+            self.handsfree_driver = (MockHandsFreeDriver(len(HANDS_FREE_MOCK_TRANSCRIPTS) + int(cloud_wake_mock),
                 scripted=not physical_audio) if handsfree_mock else None)
             ledger = BudgetLedger(Path(self._temporary.name) / 'mock-ledger.sqlite')
             allowances = {
@@ -317,6 +327,20 @@ class MockStreamingRuntime:
             }
             self.ledger = ledger
             self.allowances = allowances
+            wake_allowance = (ledger.authorize(scope='mock', provider='stt', requests=10,
+                input_units=150000, output_units=300000, confirmed=True) if cloud_wake_mock else None)
+            self.wake_allowance = wake_allowance
+
+            def wake_stream_factory(turn_id: str, generation: int):
+                config = FluxConfig(endpoint=self.wake_fixture.endpoint, mip_opt_out=True)
+                budget = StreamBudget(ledger)
+                capability = budget.reserve(wake_allowance, session=turn_id, generation=generation,
+                    max_audio_ms=15000, max_bytes=480000, max_lifetime_ms=30000,
+                    destination=config.websocket_url(), model=config.model)
+                return make_accounted_flux(transport=DeepgramWebSocketTransport(), budget=budget,
+                    capability=capability, session=turn_id, generation=generation,
+                    current_generation=lambda: self.controller._generation,
+                    api_key='local-mock-only', config=config)
             cached_wav = _cached_sample_wav(project_root) if physical_audio else None
 
             if physical_audio:
@@ -354,9 +378,13 @@ class MockStreamingRuntime:
                 mock_ledger=ledger, mock_allowances=allowances,
                 streaming_factory=streaming_factory, physical_audio_mock=physical_audio,
                 handsfree_driver=self.handsfree_driver,
+                wake_stream_factory=wake_stream_factory if cloud_wake_mock else None,
+                wake_budget_status=(lambda: ledger.status(wake_allowance)) if cloud_wake_mock else None,
                 inactivity_timeout_seconds=inactivity_timeout_seconds)
             self.controller.configure({'input_device': input_device, 'output_device': output_device, 'gain': gain})
         except BaseException:
+            if self.wake_fixture is not None:
+                self.wake_fixture.close()
             if self.fixture is not None:
                 self.fixture.close()
             self._temporary.cleanup()
@@ -379,6 +407,8 @@ class MockStreamingRuntime:
         self.close_fixtures()
 
     def close_fixtures(self):
+        if self.wake_fixture is not None:
+            self.wake_fixture.close()
         if self.fixture is not None:
             self.fixture.close()
         self._temporary.cleanup()

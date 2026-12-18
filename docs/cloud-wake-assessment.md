@@ -1,7 +1,28 @@
 # Cloud wake assessment
 
-Status: offline transcript decision prototype only. It is not connected to the
-dashboard, streaming runner, or a provider. Live execution remains disabled.
+Status: experimental mock controller integration is implemented and offline
+verified. Live providers remain disabled; actual wake recognition remains
+unverified.
+
+The isolated candidate accepts an already-reserved accounted Flux stream and
+requires `mip_opt_out=true` in its destination. Eager and resumed events do not
+invoke a coordinator. The exact query is included in the durable capability
+binding. Four loopback scenarios cover matching and diverging eager/final
+transcripts. This is not controller acceptance or physical wake validation.
+On an accepted authoritative final transcript, the controller submits the
+remaining question to the existing protected response path without another STT
+request. A wake without a question uses a synthetic greeting prompt. Rejected
+candidates never reach the coordinator. Wake STT has its own mock allowance,
+and diagnostic state exposes numeric usage. This path remains experimental and
+does not establish physical detection or live provider readiness. Controller
+tests cover unrelated speech rejection, similar phrases, immediate questions,
+duplicate events, reset/stop races, inactivity, exhausted wake allowance,
+dropped frames, queue overflow, stream disconnect, and suppression of Groq/Fish
+execution for rejected candidates. The full offline suite completed with 543
+passed and 1 skipped. These are fixture results, not acoustic recognition
+measurements.
+The official Flux v2 reference explicitly documents `mip_opt_out`:
+https://developers.deepgram.com/reference/speech-to-text/listen-flux
 
 An owner-managed microphone could feed the existing energy or WebRTC detector.
 On a local speech candidate, reserve a bounded live STT connection and maximum
