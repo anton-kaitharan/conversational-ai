@@ -44,6 +44,52 @@ def test_silence_never_opens_wake_connection(tmp_path):
         runtime.close_mock_resources()
 
 
+def test_dashboard_cloud_wake_controls_sync_diagnostics_and_cannot_bypass_gate(tmp_path):
+    runtime = MockStreamingRuntime(tmp_path, cloud_wake_mock=True,
+                                   wake_transcripts=('unrelated background speech',))
+    runtime.handsfree_driver.scripted = False
+    control = runtime.controller
+    try:
+        with TestClient(create_app(control, shutdown_hooks=runtime.shutdown_hooks(), port=8768),
+                        base_url='http://testserver') as client:
+            config = client.get('/api/config').json()
+            assert config['live_enabled'] is False
+            assert config['cloud_wake_mock_available'] is True
+            assert config['audio']['mode'] == 'mock'
+            response = client.post('/api/config', json={'engine': 'speculative_streaming',
+                'capture_mode': 'cloud_wake_mock'}, headers=HEADERS)
+            assert response.status_code == 200
+            assert response.json()['capture_mode'] == 'cloud_wake_mock'
+            assert client.post('/api/start', json={}, headers=HEADERS).status_code == 200
+            assert wait_for(lambda: control.snapshot()['state'] == 'WAITING_FOR_WAKE_WORD')
+            # Dashboard state and budget diagnostics are read from the actual controller.
+            status = client.get('/api/status').json()
+            assert status['state'] == 'WAITING_FOR_WAKE_WORD'
+            assert status['capture_mode'] == 'cloud_wake_mock'
+            assert status['wake_diagnostics']['attempts'] == 0
+            assert status['wake_diagnostics']['allowance']['used_requests'] == 0
+            assert status['wake_diagnostics']['allowance']['remaining_requests'] == 10
+            assert status['provider_attempts'] == {'stt': 0, 'llm': 0, 'tts': 0}
+            assert status['history'] == [] and status['playback_handoffs'] == 0
+            with client.websocket_connect('/api/events', headers=HEADERS) as socket:
+                event = socket.receive_json()
+                assert event['state'] == 'WAITING_FOR_WAKE_WORD'
+                assert event['wake_diagnostics']['attempts'] == 0
+                assert event['wake_diagnostics']['allowance']['remaining_requests'] == 10
+
+            # UI endpoints cannot simulate/submit conversation while in wake mode.
+            assert client.post('/api/mock/wake', json={'phrase': 'Hi Olaf'}, headers=HEADERS).status_code == 409
+            assert client.post('/api/capture', json={'action': 'start', 'generation': status['generation']},
+                               headers=HEADERS).status_code == 409
+            assert client.post('/api/config', json={'capture_mode': 'manual'}, headers=HEADERS).status_code == 409
+            assert client.post('/api/stop', json={}, headers=HEADERS).status_code == 200
+            assert control.snapshot()['resource_cleanup'] == 'released'
+            assert client.post('/api/config', json={'capture_mode': 'manual'}, headers=HEADERS).status_code == 200
+            assert client.get('/api/status').json()['capture_mode'] == 'manual'
+    finally:
+        runtime.close_mock_resources()
+
+
 @pytest.mark.parametrize(('transcripts', 'expected'), [
     (('Hello there', 'Hi Olaf, tell me a story?'), 'tell me a story?'),
     (('Hi Olaf',), 'Hello Olaf, please greet me.'),
@@ -111,6 +157,8 @@ def test_rejected_candidates_exhaust_budget_without_response(tmp_path):
                 'capture_mode': 'cloud_wake_mock'}, headers=HEADERS).status_code == 200
             assert client.post('/api/start', json={}, headers=HEADERS).status_code == 200
             assert wait_for(lambda: control.snapshot()['wake_diagnostics']['rejected'] >= 1)
+            status = client.get('/api/status').json()
+            assert status['wake_diagnostics']['rejection_reasons']['wake_phrase_not_recognized'] >= 1
             result = control.snapshot()
             assert result['provider_attempts'] == {'stt': 0, 'llm': 0, 'tts': 0}
             assert result['history'] == [] and result['playback_handoffs'] == 0

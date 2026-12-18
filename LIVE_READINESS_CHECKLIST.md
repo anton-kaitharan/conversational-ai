@@ -7,9 +7,17 @@
   text is required before a greeting or question response can be generated.
 - [x] Offline tests cover accepted and rejected candidates, immediate question
   preservation, reset/stop, dropped audio, disconnect, overflow, inactivity,
-  and wake allowance exhaustion. Full suite: 543 passed, 1 skipped.
+  duplicate/stale events, and wake allowance exhaustion. Full suite after
+  dashboard integration: **544 passed, 1 skipped**.
+- [x] Dashboard exposes an offline fixture selector while stopped, mirrors
+  controller state over REST/WebSocket, displays numeric wake and allowance
+  diagnostics, and prevents manual-capture or simulated-wake endpoint bypass.
+- [x] UI warns that future live wake recognition may transmit candidate speech
+  to Deepgram before the wake phrase is confirmed.
 - [ ] Real cloud wake execution, its privacy disclosure, physical wake accuracy,
   event-site privacy review and live authorization remain outstanding.
+
+Phase 9.7.8.2B remains offline-only. No physical wake accuracy is claimed.
 
 ## Hands-free lifecycle — offline mock only (2026-12-18)
 

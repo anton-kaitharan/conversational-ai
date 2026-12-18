@@ -18,9 +18,28 @@ does not establish physical detection or live provider readiness. Controller
 tests cover unrelated speech rejection, similar phrases, immediate questions,
 duplicate events, reset/stop races, inactivity, exhausted wake allowance,
 dropped frames, queue overflow, stream disconnect, and suppression of Groq/Fish
-execution for rejected candidates. The full offline suite completed with 543
-passed and 1 skipped. These are fixture results, not acoustic recognition
-measurements.
+execution for rejected candidates. The current full offline suite completed
+with 544 passed and 1 skipped. These are fixture results, not acoustic
+recognition measurements.
+
+## Dashboard control and diagnostics
+
+Phase 9.7.8.2B adds a stopped-only `Wake transcription · offline mock fixture`
+conversation mode. Selecting it also selects the experimental mock streaming
+engine and forces mock provider mode; backend validation rejects the mode if
+the accounted fixture is unavailable. While active, session activation and
+Stop control the listener. Manual capture and simulated-wake HTTP actions are
+not accepted as a way to enter the cloud-wake path. REST and WebSocket state
+show attempts, acceptances, rejections, reason-code counts, transmitted
+loopback audio duration, connection time, allowance consumption and remaining
+requests/audio units. Rejected transcript content is not surfaced.
+
+The dashboard says that the mode sends audio only to the local loopback
+fixture, that fixture transcripts are synthetic, and that a future separately
+authorized live mode could send candidate speech to Deepgram before wake
+confirmation. Stop releases owned session resources; capture-mode changes are
+accepted only after the controller is stopped. Live provider execution stays
+disabled.
 The official Flux v2 reference explicitly documents `mip_opt_out`:
 https://developers.deepgram.com/reference/speech-to-text/listen-flux
 

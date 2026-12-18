@@ -1,8 +1,12 @@
 # Conversational Santa
 
-The experimental cloud-wake controller path is currently restricted to
-injected loopback mock infrastructure. It is under offline verification and is
-not available for live provider execution. See `docs/cloud-wake-assessment.md`.
+The experimental cloud-wake controller path is restricted to injected loopback
+mock infrastructure and is not available for live provider execution. The
+dashboard can select the offline fixture while stopped and shows wake attempts,
+accept/reject reasons, fixture audio duration, and remaining mock allowance.
+It warns that a future live wake path would send candidate speech to Deepgram
+before wake confirmation. Fixture transcripts are synthetic; no physical
+wake-word accuracy is claimed. See `docs/cloud-wake-assessment.md`.
 
 ## Hands-free continuous conversation: offline mock checkpoint
 

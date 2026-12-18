@@ -16,9 +16,12 @@ def test_authoritative_wake(text):
 
 def test_question_preserved_and_interim_cannot_authorize():
     gate = AuthoritativeWakeGate()
-    assert not gate.accept(event('Hi Olaf', kind=TranscriptEventKind.EAGER_END_OF_TURN)).accepted
+    interim = gate.accept(event('Hi Olaf', kind=TranscriptEventKind.EAGER_END_OF_TURN))
+    assert not interim.accepted and interim.reason == 'stale_duplicate_or_non_authoritative'
     result = gate.accept(event('Hi Olaf, can you tell me a story?'))
     assert result.accepted and result.question == 'can you tell me a story?'
+    duplicate = gate.accept(event('Hi Olaf, can you tell me a story?'))
+    assert not duplicate.accepted and duplicate.reason == 'stale_duplicate_or_non_authoritative'
     assert not gate.accept(event('Hi Olaf', turn='two')).accepted
 
 
@@ -26,7 +29,9 @@ def test_question_preserved_and_interim_cannot_authorize():
 def test_background_and_similar_sounds_do_not_authorize(text):
     attempts = []
     gate = AuthoritativeWakeGate()
-    if gate.accept(event(text)).accepted:
+    result = gate.accept(event(text))
+    assert result.reason == 'wake_phrase_not_recognized'
+    if result.accepted:
         attempts.append('provider')
     assert attempts == []
     assert not gate.accept(event(text)).accepted

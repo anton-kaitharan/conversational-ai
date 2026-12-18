@@ -9,6 +9,19 @@ live cloud wake path is enabled. The controller acceptance suite passes in
 mock-only scope; physical wake accuracy and privacy review remain pending.
 See `docs/cloud-wake-assessment.md`.
 
+## Phase 9.7.8.2B — dashboard integration (offline readiness)
+
+The dashboard exposes a stopped-only “Wake transcription · offline mock
+fixture” mode when the backend provides it. Live controller snapshots and
+WebSocket updates show wake attempts, accept/reject counts, reason codes,
+actual fixture audio duration, connection time, reserved allowance use, and
+remaining budget. The view states that fixture transcripts are synthetic and
+discloses that a future live wake mode would transmit candidate audio to
+Deepgram before confirmation. Manual capture and simulated-wake modes remain
+available; Stop ends the active listener. Mode switching cannot authorize a
+provider call or bypass the authoritative transcript gate. Physical wake
+accuracy and live execution remain unverified and disabled.
+
 ## Hands-free continuous conversation — mock lifecycle implemented; real wake pending
 
 **Offline mock acceptance complete; production hands-free acceptance remains

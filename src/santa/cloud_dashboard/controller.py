@@ -108,7 +108,7 @@ class SessionController:
         self._wake_budget_status = wake_budget_status
         self._wake_metrics = {'attempts': 0, 'accepted': 0, 'rejected': 0,
                               'audio_ms': 0, 'connection_ms': 0, 'remaining_attempts': 0,
-                              'failure': None}
+                              'failure': None, 'rejection_reasons': {}}
         self._handsfree_state = 'STOPPED'
         self._handsfree_completed_turns = 0
         self._handsfree_wake_count = 0
@@ -225,6 +225,7 @@ class SessionController:
                     'capture_mode': self._config['capture_mode'],
                     'inactivity_timeout_seconds': self._inactivity_timeout_seconds,
                     'mock_wake_available': self._handsfree_driver is not None,
+                    'cloud_wake_mock_available': self._wake_stream_factory is not None,
                     'handsfree_completed_turns': self._handsfree_completed_turns,
                     'handsfree_wake_count': self._handsfree_wake_count,
                     'wake_diagnostics': {**self._wake_metrics, 'allowance': wake_allowance},
@@ -908,9 +909,22 @@ class SessionController:
                 self._wake_metrics = {'attempts': 0, 'accepted': 0, 'rejected': 0,
                                       'audio_ms': 0, 'connection_ms': 0,
                                       'remaining_attempts': wake_budget['remaining_requests'] if wake_budget else 0,
-                                      'failure': None}
+                                      'failure': None, 'rejection_reasons': {}}
         last_activity = 0.0
         self._set_handsfree_state('WAITING_FOR_WAKE_WORD', reason='mock_listener_armed')
+
+        def account_wake_usage(stream) -> None:
+            """Expose only bounded transport duration/byte counters for this candidate."""
+            try:
+                usage = stream.transport.budget.status(stream.transport.capability.reservation_id)
+            except Exception:
+                with self._lock:
+                    self._wake_metrics['failure'] = 'wake_budget_diagnostics_unavailable'
+                return
+            with self._lock:
+                self._wake_metrics['connection_ms'] += int(usage['elapsed_ms'])
+                # 16 kHz mono PCM16 is 32 bytes per millisecond.
+                self._wake_metrics['audio_ms'] += int(usage['handed_bytes']) // 32
 
         async def captured_frames(initial, remainder, dropped_at_start):
             buffer = PCMFrameBuffer(max_bytes=64 * 1024)
@@ -1064,6 +1078,7 @@ class SessionController:
                             time.sleep(.01)
                         if not future.done():
                             future.cancel()
+                            account_wake_usage(stream)
                             if self._stop.is_set():
                                 break
                             if generation == self._generation and mic.dropped_frames != dropped:
@@ -1077,6 +1092,7 @@ class SessionController:
                         try:
                             decision = future.result()
                         except Exception:
+                            account_wake_usage(stream)
                             if self._stop.is_set() or generation != self._generation:
                                 break
                             if mic.dropped_frames != dropped:
@@ -1091,12 +1107,17 @@ class SessionController:
                                 self._wake_metrics['failure'] = 'wake_transcription_failed'
                             raise RuntimeError('Wake candidate failed') from None
                         if not valid():
+                            account_wake_usage(stream)
                             break
-                        usage = stream.transport.budget.status(stream.transport.capability.reservation_id)
+                        account_wake_usage(stream)
                         with self._lock:
-                            self._wake_metrics['connection_ms'] += int(usage['elapsed_ms'])
-                            self._wake_metrics['audio_ms'] += int(usage['handed_bytes']) // 32
                             self._wake_metrics['accepted' if decision.accepted else 'rejected'] += 1
+                            if not decision.accepted:
+                                reasons = self._wake_metrics['rejection_reasons']
+                                code = decision.reason if decision.reason in (
+                                    'wake_phrase_not_recognized',
+                                    'stale_duplicate_or_non_authoritative') else 'other_rejection'
+                                reasons[code] = reasons.get(code, 0) + 1
                         self._set_handsfree_state('WAKE_DECISION')
                         mic.discard_pending(); pending = array.array('f')
                         if not decision.accepted:
