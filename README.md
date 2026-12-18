@@ -1,5 +1,63 @@
 # Conversational Santa
 
+## Hands-free continuous conversation: offline mock checkpoint
+
+The dashboard now has a **mock-only hands-free lifecycle** for acceptance:
+activate once, simulate `Hi Olaf`/`Hey Olaf`, automatically run ten scripted
+synthetic turns through the existing accounted loopback coordinator, then
+clear in-memory visitor history and return to wake mode after inactivity (30
+seconds by default). The dashboard shows wake, active, processing, speaking,
+cooldown, and stop states. Manual capture remains the default and diagnostic
+fallback. Reset is generation-bound; Stop releases the session.
+
+This is not real wake-word recognition or real continuous conversation: the
+wake is simulated and turn audio/transcripts/responses are fixtures. No real
+microphone wake model or live provider is enabled. The offline acceptance
+launcher is:
+
+```powershell
+uv run --no-sync python scripts/olaf_api.py --enable-mock-streaming --handsfree-mock --port 8768
+```
+
+Open `http://127.0.0.1:8768`, select **Hands-free · mock simulation only** in
+Audio setup, activate, and use the simulated wake control. To stop, select
+Stop Olaf or press Ctrl+C in the server terminal. The launcher is mock-only;
+it does not accept live provider allowances.
+
+For an optional physical audio exercise, enumerate and verify the current
+device IDs first, then use the existing cached speaker sample and explicit
+device selections with `--enable-physical-mock-streaming --handsfree-mock`.
+For example, if input 2 and output 6 still identify the desired devices:
+
+```powershell
+uv run --no-sync python scripts/olaf_api.py --enable-physical-mock-streaming --handsfree-mock --input-device 2 --output-device 6 --gain 4.0 --port 8768
+```
+
+Activate and use the simulated wake control once. Speak naturally after
+LISTENING and wait for cooldown before following up. The loopback transcript
+and response are fixtures, and the wake button remains necessary until a real
+local detector is approved and integrated. The cached voice is not a generated
+answer. This physical route has not been operator-verified for hands-free use.
+
+Wake technology assessment and the production blockers are in
+[`docs/hands-free-conversation.md`](docs/hands-free-conversation.md). Porcupine
+is the leading local candidate pending license/account review and physical
+testing; openWakeWord's included pretrained models have a non-commercial
+license, and continuous cloud-transcript wake detection is not recommended.
+No package or model was installed or downloaded.
+
+Offline verification on 2026-12-18: **517 tests passed, 1 skipped** under the
+loopback-only network guard; hands-free tests cover one simulated wake, ten
+automatic mock turns/playback handoffs, inactivity history clearing, reset
+generation invalidation, and clean Stop. The running FastAPI mock server also
+completed ten turns and returned to wake mode after the default 30-second
+timeout. Its sampled working set was 52.74 MiB idle and 58.39 MiB maximum over
+the 61.79-second run, with 6.75 process CPU seconds. Browser memory was excluded.
+TypeScript, the static production build, Python compilation, `uv lock --check`,
+and `git diff --check` passed. Browser controls confirmed activation, ten
+turns, inactivity reset and Stop. No
+physical wake detection or real speaker output is claimed.
+
 ## Phase 9.7.5 — Offline Deepgram Flux WebSocket transport
 
 The isolated experimental Flux adapter now has a concrete WebSocket transport
@@ -2147,3 +2205,40 @@ The dashboard reads engine capabilities from FastAPI, keeps Sequential selected 
 **2026-12-18 verification:** 506 tests passed and 3 skipped under the offline network guard; the focused dashboard/controller tests passed 31. Next.js 16.5.2 typecheck and static production build passed. Chrome loaded the exported app from FastAPI on ports 8767 (explicit mock-streaming) and 8768 (standard launcher). The experimental UI selected the streaming engine, activated, accepted manual synthetic capture, showed matching provisional/authoritative transcript, and committed exactly one response/history turn. Backend evidence: one STT stream, one LLM attempt, one TTS attempt; one speculative hit; one playback handoff; 109 ms synthetic EOT-to-handoff; 194,560 PCM bytes accepted and handed; peak queue 23,040 bytes; no clipping/dropped frames; transport closed and cleanup released. These numbers are mock/synthetic and are not real conversation latency. The standard launcher reported only Sequential and explained that the explicit mock streaming option is required. Stop and engine switching after cleanup were verified. A too-fast synthetic microphone implementation was corrected to pace 1024 samples at 16 kHz rather than producing 6.4x real-time data; the first UI capture was correctly discarded at the 15-second cap and made no provider attempts.
 
 The browser screenshots were inspected in the live Chrome window; this automation surface does not provide a supported way to save screenshots as image files. No physical audio acceptance, real provider request, live allowance use, external WebSocket, or physical-device streaming is claimed. ARM64 remains unverified. The offline guard blocks external Python socket connections during tests but is not an OS firewall or a sandbox for arbitrary native/trusted Python code.
+
+### Phase 9.7.6C — physical audio with mock providers
+
+The explicitly opt-in `--enable-physical-mock-streaming` launcher opens the
+selected microphone for manual capture and plays the existing cached Fish WAV
+sample through the selected output device, while retaining the accounted
+loopback Flux fixture and fake Groq/Fish providers. Speech is captured and
+converted to 16 kHz mono PCM16 in memory, but the displayed transcript and Olaf
+reply are deterministic mock data and do not recognize or reflect what was
+spoken. No provider endpoint is contacted and no audio or conversation is
+written to disk. Playback occurs only after authoritative EOT commitment; the
+microphone callback queue is not consumed during provider work/playback and is
+discarded before an 800 ms cooldown ends. Dropped frames reject the capture
+before transport submission.
+
+After verifying device IDs in the dashboard, launch on a separate port so an
+existing local server is left alone:
+
+```powershell
+uv run --no-sync python scripts/olaf_api.py --enable-physical-mock-streaming --input-device 2 --output-device 6 --gain 4.0 --port 8767
+```
+
+Open [http://127.0.0.1:8767](http://127.0.0.1:8767), select the experimental
+streaming engine while STOPPED, save it, and activate Olaf. Start and finish a
+manual capture for each turn. The UI labels physical input and cached playback
+separately from mock transcript/response. Stop the session before closing the
+server. The launcher requires explicit input/output indices and checks 16 kHz
+mono capture and 44.1 kHz mono playback support before startup. Device IDs can
+change after reconnection.
+
+Device preflight on 2026-12-18 found Realtek MME microphone 2 and Realtek MME
+speakers 6; 16 kHz mono float32 input and 44.1 kHz mono float32 output passed
+capability checks. Output index 4 is currently the Microsoft Sound Mapper, so
+the launcher command was corrected before any capture or playback. Airdopes
+121v2 appears at another index and is not selected. Physical operator acceptance is pending until the first turn
+and ten consecutive turns complete with audible playback confirmed. Automated
+fixtures do not establish physical acceptance.

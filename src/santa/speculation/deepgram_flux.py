@@ -263,13 +263,13 @@ class DeepgramFluxAdapter:
                 if task is not None:
                     self._receive_tasks.discard(task)
             if raw is None:
-                self.diagnostics['last_event_received_monotonic_ns'] = time.monotonic_ns()
+                self.diagnostics['last_event_received_perf_counter_ns'] = time.perf_counter_ns()
                 self._closed = True
                 await self._release_transport()
                 yield self._event(TranscriptEventKind.CLOSED)
                 return
             try:
-                self.diagnostics['last_event_received_monotonic_ns'] = time.monotonic_ns()
+                self.diagnostics['last_event_received_perf_counter_ns'] = time.perf_counter_ns()
                 message = _decode_message(raw)
                 mapped = self._map_message(message)
             except FluxProtocolError as exc:

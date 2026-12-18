@@ -188,6 +188,23 @@ class EndpointTests(unittest.TestCase):
         session.feed([0.0] * self.n)
         self.assertEqual(session.state, State.LISTENING)
 
+    def test_streaming_playback_uses_quiet_rearm_and_rejects_stale_generation(self):
+        now = [0.0]
+        session = CloudAudioSession(clock=lambda: now[0], quiet_seconds=0.8, rearm_quiet_seconds=0.3)
+        generation = session.start()
+        self.assertTrue(session.streaming_playback_complete(generation))
+        now[0] = 0.8
+        for _ in range(14):
+            session.feed([0.0] * self.n)
+        session.feed([0.1] * self.n)
+        for _ in range(14):
+            session.feed([0.0] * self.n)
+        self.assertEqual(session.state, State.COOLDOWN)
+        session.feed([0.0] * self.n)
+        self.assertEqual(session.state, State.LISTENING)
+        session.reset()
+        self.assertFalse(session.streaming_playback_complete(generation))
+
     def test_manual_capture_rejects_weak_and_accepts_speech(self):
         from array import array
         session = CloudAudioSession()

@@ -23,6 +23,7 @@ class AudioConfig(BaseModel):
     cached_playback: bool = False
     mode: Literal['mock', 'live'] = 'mock'
     engine: Literal['sequential', 'speculative_streaming'] = 'sequential'
+    capture_mode: Literal['manual', 'automatic'] = 'manual'
 
 
 class CaptureAction(BaseModel):
@@ -30,6 +31,11 @@ class CaptureAction(BaseModel):
     action: Literal['start', 'finish']
     generation: int = Field(ge=0)
     capture_id: str | None = Field(default=None, pattern=r'^[0-9a-f]{32}$')
+
+
+class MockWakeRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    phrase: Literal['Hi Olaf', 'Hey Olaf']
 
 
 def create_app(controller: SessionController | None = None, *,
@@ -94,8 +100,11 @@ def create_app(controller: SessionController | None = None, *,
         from santa.cloud_dashboard.live_config import configuration_status
         live_status = configuration_status()
         live_status['live_enabled'] = control._live_factory is not None
-        return {'audio': control.config(), 'mode': control.config()['mode'], 'capture': 'manual', 'playback': 'buffered',
+        return {'audio': control.config(), 'mode': control.config()['mode'],
+                'capture': control.config()['capture_mode'], 'playback': 'buffered',
                 'engine': control.config()['engine'],
+                'inactivity_timeout_seconds': control._inactivity_timeout_seconds,
+                'handsfree_mock_available': control.snapshot()['mock_wake_available'],
                 'engine_options': control.snapshot()['engine_options'],
                 'engine_capabilities': control.snapshot()['engine_capabilities'],
                 'providers': {'stt': 'Groq whisper-large-v3-turbo', 'llm': 'Groq openai/gpt-oss-20b',
@@ -147,6 +156,11 @@ def create_app(controller: SessionController | None = None, *,
     @app.post('/api/capture')
     def capture(body: CaptureAction):
         try: return control.capture(body.action, body.generation, body.capture_id)
+        except (RuntimeError, ValueError) as exc: raise HTTPException(409, str(exc)) from None
+
+    @app.post('/api/mock/wake')
+    def mock_wake(body: MockWakeRequest):
+        try: return control.simulate_mock_wake(body.phrase)
         except (RuntimeError, ValueError) as exc: raise HTTPException(409, str(exc)) from None
 
     @app.post('/api/reset')

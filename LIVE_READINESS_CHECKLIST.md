@@ -1,5 +1,34 @@
 # Cloud dashboard live-readiness checklist
 
+## Hands-free lifecycle — offline mock only (2026-12-18)
+
+- [x] Manual capture remains default; automatic mode is unavailable without an
+  explicitly injected wake driver and mock streaming backend.
+- [x] Mock-only simulated `Hi Olaf`/`Hey Olaf` starts ten scripted automatic
+  turns without per-turn capture controls.
+- [x] Accounted loopback Flux and existing mock Groq/Fish coordinator commit
+  one response per turn; playback handoff count is exposed separately from
+  physical playback.
+- [x] Inactivity reset clears bounded in-memory history and returns to wake
+  mode; reset generation blocks another scripted turn; stop cleans up.
+- [x] Mock dashboard live status is `live_enabled=false`; no provider requests,
+  live allowances, or historical ledger records were used.
+- [ ] Real local detector, capture pre-roll, actual EOT, acoustic false/missed
+  wake rates, playback suppression, and physical hands-free testing are not
+  verified. Do not enable real automatic mode based on the simulated control.
+- [x] Frontend typecheck and static production build pass. Browser controls
+  confirmed activation, ten turns, inactivity clearing, and Stop.
+- [x] Full guarded offline suite: **517 passed, 1 skipped**. `uv lock --check`,
+  Python compilation, and `git diff --check` pass.
+- [x] Mock server working set sampled at 52.74 MiB idle and 58.39 MiB maximum
+  across 61.79 seconds, with 6.75 process CPU seconds. Browser memory was not measured.
+- [ ] No live cloud run is authorized by this checkpoint.
+
+See `docs/hands-free-conversation.md` for options and the implementation
+boundary. Recommended candidate: assess Porcupine after account, licensing,
+privacy, phrase-quality, and target-device review. Do not install a wake
+dependency or model until separately approved.
+
 ## Phase 9.7.5 — offline Flux transport acceptance
 
 - [x] Concrete asyncio WebSocket transport uses the existing locked
@@ -329,6 +358,7 @@ an OS firewall or a sandbox for arbitrary trusted Python code.
 - [x] Standard launcher reports speculative streaming unavailable with an actionable reason.
 - [x] Mock turn counts: one STT session, one LLM attempt, one TTS attempt; one speculation hit; one history update/playback. Synthetic handoff 109 ms, PCM peak queue 23,040 bytes; not representative of real conversation latency or audible onset.
 - [x] Focused tests **31 passed**; full offline regression **506 passed, 3 skipped**; frontend typecheck/build, compile, lock check and diff check passed.
-- [ ] Physical microphone/speaker acceptance, all real-provider execution, ARM64, sustained performance, and physical barge-in remain unverified/out of scope. No live execution is enabled.
+- [ ] Phase 9.7.6C physical mock acceptance: one physical manual turn with operator-confirmed playback followed by ten consecutive turns and lifecycle checks. Launcher is `--enable-physical-mock-streaming`; it uses fake providers and cannot authorize cloud requests. Current preflight: Realtek MME input 2/output 6 and 16 kHz mono input/44.1 kHz mono output supported; gain 4.0 retained. Output 4 is Microsoft Sound Mapper. Await operator acceptance.
+- [ ] All real-provider execution, ARM64, sustained performance and physical barge-in remain unverified/out of scope. No live execution is enabled.
 
 Chrome screenshots were inspected live; the available browser automation cannot save them as files. The local test network guard is not an OS-level firewall or a sandbox for arbitrary trusted Python/native code.

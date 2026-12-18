@@ -1,5 +1,39 @@
 # Project plan
 
+## Hands-free continuous conversation — mock lifecycle implemented; real wake pending
+
+**Offline mock acceptance complete; production hands-free acceptance remains
+blocked on a real local wake adapter.** A mock-only `WakeWordDetector` seam,
+bounded simulated wake queue, and bounded scripted turn source now run inside
+the existing `SessionController` and `StreamingSessionBridge`. One simulated
+wake runs ten loopback Flux → speculative coordinator → fake Groq → response
+validation → fake Fish → commitment/playback-handoff turns without per-turn
+record buttons. Inactivity clears only in-memory visitor history and returns
+to wake mode; reset invalidates the session generation; stop cleans up. The
+manual sequential route remains the default. The mock dashboard endpoint is
+port 8768 with `--enable-mock-streaming --handsfree-mock`.
+
+The mock trigger does not inspect microphone audio. Synthetic frames and
+provider fixtures do not establish real wake-word accuracy, real endpointing,
+physical speaker audibility, live provider behavior, or live costs. Live
+execution remains disabled. A documented wake assessment in
+`docs/hands-free-conversation.md` recommends evaluating Porcupine first after
+license/account review. No package, model, or account was added. Complete the
+local detector and physical noise/false-activation validation before enabling
+automatic mode outside mock acceptance.
+
+Verification on 2026-12-18: focused hands-free, endpoint, launcher and physical
+mock tests **30 passed**. The running dashboard browser controls confirmed one
+activation, one simulated wake, ten committed turns and ten playback handoffs,
+then `WAITING_FOR_WAKE_WORD` with history and transcript diagnostics cleared
+after the default 30-second timeout. Stop reported released resources. A
+separate API-driven run recorded 10 mock attempts per provider; the server
+working set sampled 52.74 MiB idle and 58.39 MiB maximum, with 6.75 process CPU
+seconds over 61.79 seconds. Browser memory and physical audio were not measured.
+Live remained disabled. The complete guarded offline suite passed **517 tests
+with 1 skipped**. Frontend typecheck, static build, Python compilation, lock
+check and diff check passed.
+
 ## Phase 9.7.5 — real Flux transport, offline acceptance
 
 **Offline transport acceptance complete.** The existing locked
@@ -1438,3 +1472,28 @@ and explicitly enabled as a pytest plugin.
 **Verification (2026-12-18):** focused launcher/controller/API tests **31 passed**; applicable full offline suite **506 passed, 3 skipped**. Frontend TypeScript check and Next.js static production build passed; Python compile, `uv lock --check`, and `git diff --check` passed. The test-only network guard remained enabled for Python tests. A synthetic PCM pacing issue discovered during real browser interaction was corrected; after correction the dashboard path completed successfully. No dependency installation, model download, cloud request, live allowance creation, or historical ledger operation occurred.
 
 **Remaining limitations:** experimental mode is only an offline dashboard acceptance fixture and cannot be used for real microphone/speaker or real provider conversations. Live Deepgram speculative streaming is not implemented or authorized. Physical barge-in, ARM64 runtime behavior, and sustained real-world streaming latency remain unverified. Live execution remains disabled.
+
+## Phase 9.7.6C — physical mock dashboard acceptance
+
+**Implemented, physical acceptance pending:** `--enable-physical-mock-streaming`
+uses the existing real microphone capture adapter and selected output device,
+but keeps the accounted Flux server loopback-only and Groq/Fish execution fake.
+The transcript and generated reply are deterministic mock values. The cached
+Fish sample is normalized to bounded 44.1 kHz mono PCM16 WAV in memory and is
+passed through the existing coordinator's post-authoritative-commit playback
+gate. Per-capture dropped frames are rejected; callback audio is not consumed
+during provider simulation/playback, is discarded after the turn, then the
+physical mode waits an 800 ms cooldown before returning to LISTENING. No
+recordings or conversation content are persisted. Existing sequential Cloud
+Pipeline and synthetic mock launcher remain available.
+
+The current preflight found Realtek MME input 2 and output 6, and confirmed
+16 kHz mono float32 input and 44.1 kHz mono float32 output support. Output 4 is
+currently Microsoft Sound Mapper. The Airdopes
+121v2 is currently enumerated on WDM-KS index 30, so it is not the selected
+microphone. Automated physical-adapter/controller tests are passing. Operator
+acceptance remains pending: one manual turn with audible uninterrupted cached
+playback, followed by ten consecutive physical turns, then reset/stop/restart
+and device-release checks. No claims about actual microphone signal, audible
+quality, CPU/memory during physical operation, or long-duration stability are
+made until those tests are performed. Live cloud execution remains disabled.

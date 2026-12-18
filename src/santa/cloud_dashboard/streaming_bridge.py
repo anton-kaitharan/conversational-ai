@@ -1,14 +1,15 @@
 """Small sync-controller bridge to the isolated accounted streaming runner.
 
 The bridge owns a coordinator for one dashboard session and creates a fresh
-accounted Flux runner for each explicitly finished manual capture. Factories
-must supply only mock-scope streams and fake provider/playback transports.
+accounted Flux runner for each submitted turn, whether that turn came from an
+explicit manual capture or the isolated scripted hands-free mock. Dashboard
+factories supply only mock-scope streams and fake provider/playback transports.
 """
 from __future__ import annotations
 
 import asyncio
 import inspect
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterable, Callable, Sequence
 import ipaddress
 from urllib.parse import urlsplit
 
@@ -28,8 +29,65 @@ class StreamingSessionBridge:
         self.current_runner: StreamingSessionRunner | None = None
         self._closed = False
         self._stt_attempts = 0
+        self._playback_handoffs = 0
 
     async def run_turn(self, frames: Sequence[bytes]) -> StreamingSessionRunner:
+        runner = await self._start_runner()
+        try:
+            for frame in frames:
+                await runner.submit_pcm_backpressured(frame, generation=runner.generation, timeout=5.0)
+                await asyncio.sleep(0)
+            await runner.finish_audio(generation=runner.generation)
+            await runner.wait_complete(timeout=15.0)
+            self._record_handoff()
+            return runner
+        except BaseException:
+            await runner.stop(reason='controller_turn_failed')
+            raise
+
+    async def run_streaming_turn(self, frames: AsyncIterable[bytes], *,
+                                 validate_end: Callable[[], bool]) -> StreamingSessionRunner:
+        """Stream captured frames until authoritative EOT, without forcing it.
+
+        The producer is cancelled as soon as the reader terminates. Its owner
+        must bound any blocking capture read and discard pending device audio
+        before rearming after playback.
+        """
+        runner = await self._start_runner(validate_end=validate_end)
+
+        async def pump() -> None:
+            async for frame in frames:
+                await runner.submit_pcm_backpressured(frame, generation=runner.generation, timeout=5.0)
+
+        producer = asyncio.create_task(pump(), name='olaf-capture-producer')
+        try:
+            done, _ = await asyncio.wait(
+                {producer, runner._reader, runner._writer}, timeout=20.0,
+                return_when=asyncio.FIRST_COMPLETED)
+            if not done:
+                raise TimeoutError('Streaming capture exceeded its deadline')
+            if runner._reader not in done:
+                for task in done:
+                    task.result()
+                raise RuntimeError('Capture or transport ended before authoritative EOT')
+            producer.cancel()
+            await asyncio.gather(producer, return_exceptions=True)
+            await runner.wait_natural_complete(timeout=20.0)
+            self._record_handoff()
+            return runner
+        except BaseException:
+            await runner.stop(reason='controller_turn_failed')
+            raise
+        finally:
+            producer.cancel()
+            await asyncio.gather(producer, return_exceptions=True)
+
+    def _record_handoff(self) -> None:
+        state = self.coordinator.state
+        if state is not None and state.playback_count == 1:
+            self._playback_handoffs += 1
+
+    async def _start_runner(self, *, validate_end: Callable[[], bool] | None = None) -> StreamingSessionRunner:
         if self._closed:
             raise RuntimeError('Streaming session is stopped')
         turn_id, generation = await self.coordinator.begin_turn()
@@ -43,20 +101,13 @@ class StreamingSessionBridge:
             # capacity or leave a usable coordinator turn behind.
             await self.coordinator.reset()
             raise
-        runner = StreamingSessionRunner(self.coordinator, stream)
+        runner = StreamingSessionRunner(self.coordinator, stream, validate_end=validate_end)
         self.current_runner = runner
         # A one-use accounted stream capability is claimed during open(); even
         # a rejected/failed connection consumes that bounded request attempt.
         self._stt_attempts += 1
-        await runner.start()
         try:
-            for frame in frames:
-                await runner.submit_pcm_backpressured(frame, generation=generation, timeout=5.0)
-                # Give the bounded sender task an opportunity to drain without
-                # delaying provider/network work on the controller thread.
-                await asyncio.sleep(0)
-            await runner.finish_audio(generation=generation)
-            await runner.wait_complete(timeout=15.0)
+            await runner.start()
             return runner
         except BaseException:
             await runner.stop(reason='controller_turn_failed')
@@ -119,12 +170,16 @@ class StreamingSessionBridge:
         state = self.coordinator.state
         runner = self.current_runner
         pcm_transport = None
+        audio = None
         if runner is not None:
             wrapped = runner.stream.transport
             try:
                 pcm_transport = wrapped.budget.status(wrapped.capability.reservation_id)
             except Exception:
                 pcm_transport = {'status': 'unavailable'}
+        audio_transport = getattr(self.coordinator, '_audio', None)
+        if callable(getattr(audio_transport, 'snapshot', None)):
+            audio = audio_transport.snapshot()
         return {
             'streaming_connection': ('closed' if runner and runner.stream._transport_closed
                                     else 'connected' if runner and runner._reader is not None
@@ -144,7 +199,9 @@ class StreamingSessionBridge:
                                   + self.coordinator.telemetry.get('final_llm_attempts', 0),
                                   'tts': self.coordinator.telemetry.get('speculative_tts_attempts', 0)
                                   + self.coordinator.telemetry.get('final_tts_attempts', 0)}),
+            'playback_handoffs': self._playback_handoffs,
             'capacity': self.coordinator._budget.capacity_snapshot(),
             'cleanup_status': 'released' if runner and runner.stream._transport_closed else 'owned',
             'stream_error': state.reason_code if state and state.status.value == 'failed' else None,
+            **(audio or {}),
         }

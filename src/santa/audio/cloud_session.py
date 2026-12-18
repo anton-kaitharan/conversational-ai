@@ -192,6 +192,22 @@ class CloudAudioSession:
             self.state = State.COOLDOWN
             return True
 
+    def streaming_playback_complete(self, generation: int) -> bool:
+        """Arm the same quiet-period gate after an externally managed stream."""
+        with self._lock:
+            if not self.current(generation):
+                return False
+            if self.state != State.LISTENING:
+                raise RuntimeError('Streaming playback cannot complete in this state')
+            self.endpoint.reset()
+            self._discard()
+            self.last_playback_complete = self._clock()
+            self._until = self.last_playback_complete + self.quiet_seconds
+            self._quiet_samples = 0
+            self._awaiting_playback = False
+            self.state = State.COOLDOWN
+            return True
+
     def playback_stopped(self) -> None:
         with self._lock:
             if self.state == State.COOLDOWN and self._awaiting_playback:

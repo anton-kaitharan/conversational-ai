@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 
 from .accounted_flux import _BudgetedFlux
+from .contracts import TranscriptEventKind
 from .accounted_session import AccountedSpeculationSession
 from .coordinator import SpeculationCoordinator
 
@@ -16,7 +18,8 @@ class StreamingSessionRunner:
     """
 
     def __init__(self, coordinator: SpeculationCoordinator, stream: _BudgetedFlux,
-                 *, queue_frames: int = 8, frame_bytes: int = 2560):
+                 *, queue_frames: int = 8, frame_bytes: int = 2560,
+                 validate_end: Callable[[], bool] | None = None):
         if type(queue_frames) is not int or not 1 <= queue_frames <= 128:
             raise ValueError('queue_frames must be in [1, 128]')
         if type(frame_bytes) is not int or frame_bytes != 2560:
@@ -40,6 +43,7 @@ class StreamingSessionRunner:
         self.task_results: dict[str, str] = {}
         self._queue_bytes = 0
         self._peak_buffer_bytes = 0
+        self._validate_end = validate_end
 
     @property
     def turn_id(self) -> str:
@@ -131,6 +135,9 @@ class StreamingSessionRunner:
     async def _read_events(self) -> None:
         try:
             async for event in self.stream.events():
+                if (event.kind is TranscriptEventKind.END_OF_TURN and self._validate_end is not None
+                        and not self._validate_end()):
+                    raise RuntimeError('Captured audio is incomplete or belongs to a stale session')
                 self.event_kinds.append(event.kind.value)
                 if event.text is not None:
                     if event.kind.value == 'end_of_turn':
@@ -153,32 +160,53 @@ class StreamingSessionRunner:
         try:
             await asyncio.wait_for(asyncio.shield(self._writer), timeout)
             await asyncio.wait_for(asyncio.shield(self._reader), timeout)
-            # END_OF_TURN dispatch may deliberately schedule a task that waits
-            # for an in-flight speculative draft before committing. The reader
-            # can therefore finish before playback/history finalization does.
-            turn = self.coordinator._turn
-            terminal_task = (turn.eot_task or turn.fallback_task) if turn else None
-            if terminal_task is not None:
-                self._terminal_waiting.set()
-                try:
-                    await asyncio.wait_for(asyncio.shield(terminal_task), timeout)
-                finally:
-                    self._terminal_waiting.clear()
-            state = self.coordinator.state
-            # A closed Flux connection before authoritative EOT is a failed
-            # turn, not a successful end of the runner. In particular, do not
-            # let an exhausted reader make a speculative draft look complete.
-            if self._error or state is None or state.status.value != 'complete':
-                detail = self._error or (state.reason_code or state.status.value
-                                          if state else 'missing_state')
-                detail += f'; events={self.event_kinds}; tasks={self.task_results}'
-                raise RuntimeError(f'Flux turn did not complete: {detail}')
+            await self._wait_for_commit(timeout)
         except BaseException:
             await self.stop(reason=self._error or 'turn_failed')
             raise
         finally:
             if self.coordinator.state and self.coordinator.state.status.value == 'complete':
                 await self._close_stream()
+
+    async def wait_natural_complete(self, *, timeout: float = 20.0) -> None:
+        """Wait for provider EOT without sending ForceEndTurn.
+
+        The capture owner must stop its producer when the reader finishes.
+        Pending audio is discarded before closing the stream.
+        """
+        if self._reader is None or self._writer is None or self._finishing:
+            raise RuntimeError('natural completion requires an active streaming turn')
+        try:
+            await asyncio.wait_for(asyncio.shield(self._reader), timeout)
+            self._finishing = True
+            if not self._writer.done():
+                self._writer.cancel()
+            await asyncio.gather(self._writer, return_exceptions=True)
+            self._drain_queue()
+            await self._wait_for_commit(timeout)
+        except BaseException:
+            await self.stop(reason=self._error or 'turn_failed')
+            raise
+        finally:
+            if self.coordinator.state and self.coordinator.state.status.value == 'complete':
+                await self._close_stream()
+
+    async def _wait_for_commit(self, timeout: float) -> None:
+        # The reader can finish before an EOT task finalizes playback.
+        turn = self.coordinator._turn
+        terminal_task = (turn.eot_task or turn.fallback_task) if turn else None
+        if terminal_task is not None:
+            self._terminal_waiting.set()
+            try:
+                await asyncio.wait_for(asyncio.shield(terminal_task), timeout)
+            finally:
+                self._terminal_waiting.clear()
+        state = self.coordinator.state
+        if self._error or state is None or state.status.value != 'complete':
+            detail = self._error or (state.reason_code or state.status.value
+                                     if state else 'missing_state')
+            detail += f'; events={self.event_kinds}; tasks={self.task_results}'
+            raise RuntimeError(f'Flux turn did not complete: {detail}')
 
     async def stop(self, *, reason: str = 'stop') -> None:
         if self._closed:

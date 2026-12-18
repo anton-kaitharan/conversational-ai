@@ -59,9 +59,10 @@ class AccountedSpeculationSession:
             raise
 
     async def dispatch(self, event: TranscriptEvent) -> None:
-        received_at = self.stream.diagnostics.pop('last_event_received_monotonic_ns', None)
-        if isinstance(received_at, int) and received_at <= time.monotonic_ns():
-            delay_ns = time.monotonic_ns() - received_at
+        received_at = self.stream.diagnostics.pop('last_event_received_perf_counter_ns', None)
+        now = time.perf_counter_ns()
+        if isinstance(received_at, int) and received_at <= now:
+            delay_ns = now - received_at
             self.dispatch_metrics['events'] += 1
             self.dispatch_metrics['total_delay_ns'] += delay_ns
             self.dispatch_metrics['max_delay_ns'] = max(self.dispatch_metrics['max_delay_ns'], delay_ns)

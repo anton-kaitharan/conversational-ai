@@ -1,5 +1,41 @@
 # Olaf speculative voice architecture assessment
 
+## Hands-free lifecycle mock boundary
+
+The FastAPI controller has a separate mock-only automatic-capture mode. It
+injects `MockWakeWordDetector` and `MockTurnSource`, which exercise the
+existing `StreamingSessionBridge` and coordinator without creating a second
+session manager. The detector only accepts an explicit simulated `Hi Olaf` or
+`Hey Olaf`; it does not inspect microphone samples. The scripted source emits
+bounded synthetic PCM and the local Flux fixture supplies deterministic EOT
+events. Provider calls remain the existing durable mock-authorized Groq/Fish
+transports. Only after authoritative commitment does the fake audio transport
+receive one handoff. The dashboard exposes total `playback_handoffs`
+separately from physical playback counters.
+
+The controller defaults to manual capture and refuses automatic mode unless
+the mock driver and mock streaming runtime are explicitly injected. The
+`--handsfree-mock` launcher requires an explicit mock streaming launcher and
+rejects live execution. The physical-mock launcher can use real audio devices
+with cached playback while retaining simulated wake and provider responses.
+Reset changes the generation and
+re-arms wake mode; an integration test checks that another scripted turn
+cannot start after reset. After ten scripted turns, inactivity clears
+in-memory history and transcript diagnostics and returns to
+`WAITING_FOR_WAKE_WORD` (30 seconds by default). Stop invalidates the generation and the existing controller/bridge
+cleanup path releases resources. No user media or conversation text is
+persisted.
+
+The capture path uses the existing energy endpoint detector and bounded
+pre-roll; the local Flux fixture emits EOT from those frames. Physical audio
+is available in the mock launcher, but real wake detection, physical
+hands-free acceptance, and live provider requests remain unverified. See
+[`hands-free-conversation.md`](hands-free-conversation.md) for the wake-engine
+assessment and production acceptance gaps. Real automatic mode must wait for a
+licensed local wake adapter, captured-speech pre-roll, continuous stream
+ownership, acoustic false/missed activation tests, physical half-duplex tests,
+and separate live authorization.
+
 ## Phase 9.7.5 — concrete transport, loopback-only acceptance
 
 This current checkpoint supersedes earlier 9.7.3 statements that no concrete
@@ -635,3 +671,63 @@ audio, real provider latency, provider-side cancellation/billing, live Flux,
 real TTS playback, or Raspberry Pi ARM64. The test network guard restricts
 supported Python socket paths to loopback during tests but cannot sandbox
 arbitrary trusted code or native extensions. Live execution stays disabled.
+
+## Phase 9.7.6C — physical audio acceptance boundary
+
+The separate `--enable-physical-mock-streaming` launcher changes only the
+audio adapters. The microphone is the existing bounded `MicrophoneCapture`
+adapter; its gained/resampled float32 mono blocks are converted to little-endian
+PCM16 and submitted in bounded frames to the accounted loopback Flux fixture.
+That fixture emits a deterministic transcript regardless of speech content.
+Groq and Fish remain payload-authorized fake transports. Fake Fish returns a
+bounded, normalized copy of the cached WAV sample. The coordinator buffers this
+audio privately and the physical playback adapter invokes
+`SoundDevicePlayback` only after authoritative EOT commits the response. This
+is not speech recognition and is not a live-provider path.
+
+During the complete mock pipeline, the controller does not consume additional
+microphone callback blocks. It rejects capture-local dropped frames, disposes
+pending audio after the turn, and in physical mode waits 800 ms before exposing
+LISTENING again. Stop/reset invalidates the coordinator generation and the
+playback token; the playback adapter aborts the output stream and awaits bounded
+cleanup. A callback already handed to the audio driver cannot be retracted;
+operator confirmation is still needed for audible outcome and no-self-trigger.
+Ten consecutive turns can expose immediate leaks or state errors but do not
+prove long-duration stability.
+
+### Physical mock launch
+
+Use currently enumerated audio-device IDs; the preflight on 2026-12-18 found
+Realtek MME input 2 and output 6. Output 4 had changed to Microsoft Sound
+Mapper between two enumerations. Both selected formats passed the installed
+PortAudio checks (16 kHz mono float32 input, 44.1 kHz mono float32 output).
+Launch on a separate local port:
+
+```powershell
+uv run --no-sync python scripts/olaf_api.py --enable-physical-mock-streaming --input-device 2 --output-device 6 --gain 4.0 --port 8767
+```
+
+The launcher explicitly rejects live flags, external allowance identifiers,
+missing audio indices and unsupported selected formats. It leaves the normal
+synthetic `--enable-mock-streaming` mode and sequential default unchanged.
+Physical acceptance requires an operator to verify one capture/playback turn,
+then ten consecutive capture/playback turns, and stop/reset/restart behavior.
+
+### Future live validation order (not authorized or executed)
+
+1. Deepgram Flux transcription-only: authorize one narrowly bounded streaming
+   STT allowance, connect only after explicit operator approval, verify actual
+   transcript/EOT behavior and cancellation semantics, then stop and inspect
+   consumed/remaining application allowance.
+2. Ordinary streaming without speculation: separately authorize bounded Groq
+   LLM and Fish Audio requests, run sequential final-only turns, and compare
+   end-to-end timing/quality against the existing buffered sequential baseline.
+3. Full speculation: only after the historical unmatched STT reservation
+   incident is reconciled or explicitly accepted as an unresolved risk; require
+   separate allowances for speculative and protected final requests, report
+   hits, misses, wasted reservations, transcript divergence and cancellation.
+
+Each stage requires fresh explicit operator consent at the durable allowance
+creation boundary, exact request/audio/text ceilings, zero automatic retries
+and a post-run ledger audit. Application estimates are not provider invoices.
+No such allowance or external connection exists in this physical mock phase.
