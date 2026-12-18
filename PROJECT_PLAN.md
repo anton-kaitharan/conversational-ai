@@ -22,6 +22,27 @@ available; Stop ends the active listener. Mode switching cannot authorize a
 provider call or bypass the authoritative transcript gate. Physical wake
 accuracy and live execution remain unverified and disabled.
 
+## Phase 9.7.8.2C — privacy, security, and live-readiness review
+
+Offline review complete; live wake remains disabled and is not ready. The
+controller wake path is mock-only, loopback-only and separately mock-budgeted.
+Candidate PCM can include nearby speech before confirmation in any future live
+design; the UI discloses this. `mip_opt_out=true` is bound into the mock stream
+destination/capability, but is a model-improvement/retention setting, not
+operator consent or a guarantee that usage metadata is not retained. Deepgram
+currently documents no post-response audio/transcript retention for opted-out
+STT, while request/usage metadata remains available for 90 days and summarized
+usage may persist longer; the global endpoint has no residency guarantee.
+
+The generic live ledger does not implement authorization expiry or revocation,
+and its consent prompt does not bind wake purpose, destination or disclosed
+audio scope. The generic launcher enables the full provider factory; there is
+no STT-only prerecorded wake runner. These are blocking requirements before a
+separately approved live test. See
+[`docs/cloud-wake-privacy-security-review.md`](docs/cloud-wake-privacy-security-review.md)
+and the non-executable
+[`docs/live-deepgram-wake-validation-runbook.md`](docs/live-deepgram-wake-validation-runbook.md).
+
 ## Hands-free continuous conversation — mock lifecycle implemented; real wake pending
 
 **Offline mock acceptance complete; production hands-free acceptance remains

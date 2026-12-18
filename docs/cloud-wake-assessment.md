@@ -63,10 +63,14 @@ live allowances isolated, reserve before connection, bound duration and retain
 consumed reservations after cancellation or failed requests.
 
 Each detected speech burst can send nearby conversations before a wake phrase
-is established. Site notice, privacy review, microphone placement, retention
-settings, and a decision about children and bystanders are needed. Deepgram
-documents that audio and transcripts are retained for model improvement by
-default; its opt-out is request-specific and retains operational metadata.
+is established. Site notice, privacy review, microphone placement, and a
+decision about children and bystanders are needed. Deepgram currently documents
+that audio and transcripts are retained for model improvement by default;
+`mip_opt_out=true` opts an individual STT request out and Deepgram states the
+request audio/transcript are not retained after processing. Request/usage
+metadata remains retrievable for 90 days, with summarized usage retained
+longer. This is distinct from operator consent and does not establish a data
+residency guarantee for the global endpoint.
 https://developers.deepgram.com/trust-security/your-data
 
 Deepgram's published Flux English pay-as-you-go price is $0.0065 per processed

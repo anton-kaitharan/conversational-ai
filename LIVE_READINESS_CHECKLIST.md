@@ -19,6 +19,31 @@
 
 Phase 9.7.8.2B remains offline-only. No physical wake accuracy is claimed.
 
+## Phase 9.7.8.2C — privacy/security review
+
+- [x] Verified the deployed cloud-wake dashboard path is mock-only,
+  loopback-only, one listener per controller, and rejects live mode for
+  `cloud_wake_mock` even when a generic live response factory is injected.
+- [x] Verified the isolated wake candidate accepts only accounted mock-scope
+  streams, requires `mip_opt_out=true`, and fails before transport if scope is
+  live. Rejected candidates cannot reach response providers or history.
+- [x] Documented transmitted-data scope, bystander risk, in-memory handling,
+  dashboard/log boundaries, current bounded candidate/connection/queue and
+  mock allowance limits, and provider retention disclosures.
+- [x] Prepared a consented prerecorded-audio live Deepgram runbook with one
+  request, 5-second / 160,000-byte audio limit, 30-second connection limit,
+  no retries, and an estimated maximum $0.00065 at current published rates.
+- [ ] Live wake is blocked: no live wake controller/runner, no purpose- and
+  destination-bound authorization, no consent expiry/revocation, no emergency
+  stop/revocation workflow, and no physical false-trigger or echo validation.
+- [ ] Do not use `scripts/olaf_api.py --enable-live` for wake-only testing; it
+  configures the general Groq/Fish response pipeline. Do not authorize or
+  execute live wake until blockers above are resolved and separate approval is
+  given.
+
+See `docs/cloud-wake-privacy-security-review.md` and
+`docs/live-deepgram-wake-validation-runbook.md`.
+
 ## Hands-free lifecycle — offline mock only (2026-12-18)
 
 - [x] Manual capture remains default; automatic mode is unavailable without an

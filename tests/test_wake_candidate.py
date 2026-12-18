@@ -57,3 +57,40 @@ def test_accounted_wake_requires_final(tmp_path, eager, final, expected, questio
             assert 'mip_opt_out=true' in received[0] and received[1] == 2560
             assert ledger.status(allowance)['used_requests'] == 1
     asyncio.run(scenario())
+
+
+def test_wake_candidate_rejects_live_scope_before_transport_use(tmp_path, monkeypatch):
+    """The isolated gate is not a live authorization or live STT entry point."""
+    class NeverConnect:
+        connected = False
+        async def connect(self, _url, _headers):
+            self.connected = True
+            raise AssertionError('transport must not be invoked')
+        async def send_binary(self, _data): raise AssertionError('transport must not be invoked')
+        async def send_text(self, _data): raise AssertionError('transport must not be invoked')
+        async def receive(self): raise AssertionError('transport must not be invoked')
+        async def close(self): pass
+
+    async def scenario():
+        ledger = BudgetLedger(tmp_path / 'scope.sqlite3')
+        allowance = ledger.authorize(scope='mock', provider='stt', requests=1,
+                                     input_units=1000, output_units=3000, confirmed=True)
+        budget = StreamBudget(ledger)
+        config = FluxConfig(endpoint='ws://127.0.0.1:8765/v2/listen', mip_opt_out=True)
+        capability = budget.reserve(allowance, session='wake', generation=1,
+            max_audio_ms=1000, max_bytes=32000, max_lifetime_ms=3000,
+            destination=config.websocket_url(), model=config.model)
+        transport = NeverConnect()
+        stream = make_accounted_flux(transport=transport, budget=budget,
+            capability=capability, session='wake', generation=1,
+            current_generation=lambda: 1, api_key='local-test-only', config=config)
+        # Simulate a live-scope adapter at the boundary without creating a live
+        # allowance or opening a socket.
+        monkeypatch.setattr(StreamBudget, 'scope', 'live')
+        with pytest.raises(ValueError, match='accounted mock stream'):
+            await transcribe_wake_candidate(stream, (), AuthoritativeWakeGate(1),
+                current_generation=lambda: 1, valid_audio=lambda: True)
+        assert not transport.connected
+        assert ledger.status(allowance)['used_requests'] == 1  # mock reservation only
+
+    asyncio.run(scenario())

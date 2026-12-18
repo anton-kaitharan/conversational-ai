@@ -62,6 +62,9 @@ def test_dashboard_cloud_wake_controls_sync_diagnostics_and_cannot_bypass_gate(t
             assert response.json()['capture_mode'] == 'cloud_wake_mock'
             assert client.post('/api/start', json={}, headers=HEADERS).status_code == 200
             assert wait_for(lambda: control.snapshot()['state'] == 'WAITING_FOR_WAKE_WORD')
+            # One controller-owned listener; parallel starts cannot create a
+            # second candidate/stream pipeline.
+            assert client.post('/api/start', json={}, headers=HEADERS).status_code == 409
             # Dashboard state and budget diagnostics are read from the actual controller.
             status = client.get('/api/status').json()
             assert status['state'] == 'WAITING_FOR_WAKE_WORD'
@@ -86,6 +89,31 @@ def test_dashboard_cloud_wake_controls_sync_diagnostics_and_cannot_bypass_gate(t
             assert control.snapshot()['resource_cleanup'] == 'released'
             assert client.post('/api/config', json={'capture_mode': 'manual'}, headers=HEADERS).status_code == 200
             assert client.get('/api/status').json()['capture_mode'] == 'manual'
+    finally:
+        runtime.close_mock_resources()
+
+
+def test_dashboard_cannot_select_live_cloud_wake_even_with_live_factory(tmp_path):
+    """A generic live response factory must not authorize the wake-only route."""
+    runtime = MockStreamingRuntime(tmp_path, cloud_wake_mock=True)
+    control = runtime.controller
+    # This fake is deliberately inert; it proves mode validation is independent
+    # of whether another live pipeline has been injected.
+    control._live_factory = lambda _device: (_ for _ in ()).throw(AssertionError('must not execute'))
+    try:
+        with TestClient(create_app(control, shutdown_hooks=runtime.shutdown_hooks(), port=8768),
+                        base_url='http://testserver') as client:
+            response = client.post('/api/config', json={
+                'mode': 'live', 'engine': 'speculative_streaming',
+                'capture_mode': 'cloud_wake_mock'}, headers=HEADERS)
+            assert response.status_code == 409
+            assert control.config()['mode'] == 'mock'
+            assert control.config()['capture_mode'] == 'manual'
+            assert client.get('/api/config').json()['live_enabled'] is True
+            assert control.snapshot()['provider_attempts'] == {'stt': 0, 'llm': 0, 'tts': 0}
+            assert runtime.ledger.status(runtime.wake_allowance)['used_requests'] == 0
+            assert runtime.ledger.status(runtime.allowances['llm'])['used_requests'] == 0
+            assert runtime.ledger.status(runtime.allowances['tts'])['used_requests'] == 0
     finally:
         runtime.close_mock_resources()
 
